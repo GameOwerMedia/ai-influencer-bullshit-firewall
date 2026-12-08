@@ -1410,6 +1410,14 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def _trace():
+    spec = importlib.util.spec_from_file_location("aibf_trace", Path(__file__).resolve().parent / "aibf_trace.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["aibf_trace"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def main(argv: list[str] | None = None):
     # Windows consoles default to a legacy code page; captions are full of emoji and CJK.
     for stream in (sys.stdout, sys.stderr):
@@ -1418,7 +1426,11 @@ def main(argv: list[str] | None = None):
                 stream.reconfigure(encoding="utf-8", errors="replace")
             except (ValueError, OSError):
                 pass
-    args = build_parser().parse_args(argv)
+    trace = _trace()
+    parser = build_parser()
+    trace.register(parser._subparsers._group_actions[0])
+    argv = trace.rewrite_argv(list(sys.argv[1:] if argv is None else argv))
+    args = parser.parse_args(argv)
     args.fn(args)
 
 

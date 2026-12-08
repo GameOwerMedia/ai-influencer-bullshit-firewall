@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- One-link pipeline: `aibf <url>` (same as `aibf check <url>`) fetches the post, the public clip, keyframes and OCR,
+  extracts clues, matches GitHub, Hugging Face and optional web search, audits the best match statically and prints a
+  BULLSHIT LEVEL report. Accepts pasted text, a screenshot or a saved video as fallbacks.
+- Pluggable page-text backends with auto-fallback: Peektopus CLI, Lightpanda (CDP or CLI), Scrapling plain Fetcher,
+  plain HTTP. Chosen with `--browser auto|peektopus|lightpanda|scrapling|http`.
+- Commands `clip`, `frames`, `match` and `deep-audit`.
+- Curated YARA ruleset `scripts/rules/aibf.yar` with a Python mirror when `yara` is not installed.
+- `BLOCKED_BY_SITE` when a site blocks or needs a login, with a request for pasted text or a screenshot.
+
 ## [0.1.0] - 2026-12-08
 
 ### Added

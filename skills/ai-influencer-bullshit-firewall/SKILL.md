@@ -20,7 +20,7 @@ description: >-
   /ai-influencer-bullshit-firewall, says "aibf" or "bullshit firewall", pastes
   social links and asks "is this legit", "is this real", "what repo is
   this", "what is actually useful here", "do I already have this", "check
-  these reels", or wants a found repository audited before installing it.
+  these reels", "check this post: <url>", "aibf <url>", or wants a found repository audited before installing it.
 argument-hint: "[links... | forge <theme> | audit <owner/repo> | ledger | accounts]"
 ---
 
@@ -90,6 +90,12 @@ python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" audit <local directory>          # 
 python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" ledger check <urls>   |   ledger add verdicts.json
 python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" accounts
 python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" bans                          # which blocklist is enforced
+python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" <url>                            # one link in, BULLSHIT LEVEL out (same as: check <url>)
+python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" check <url | video | screenshot | text...> [--browser auto|peektopus|lightpanda|scrapling|http] [--caption "<pasted post text>"] [--offline] [--no-audit]
+python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" clip <url | video file>          # public clip via yt-dlp, or a local file
+python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" frames <video>                   # scene-change keyframes, dedupe, OCR, clues
+python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" match "<clues or clues.json>"    # GitHub, Hugging Face, optional web search
+python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" deep-audit <directory>           # static audit by category, never executed
 python "${CLAUDE_SKILL_DIR}/scripts/aibf_verify.py" check --claim "<claim>" --source <url> [--source <url> ...]
 python "${CLAUDE_SKILL_DIR}/scripts/aibf_verify.py" selftest                 # offline
 ```
@@ -132,6 +138,29 @@ focus slide), and writes `<home>/items/<id>/`:
 
 Items already fetched come from cache; links already judged show their
 prior verdict; `--refresh` re-fetches and reuses downloaded transcripts.
+
+## One link in: `aibf <url>`
+
+The main entry is the link to the post. When the user says "check this post: <url>", "aibf <url>" or just pastes a
+"comment X / DM me for the link" post, run:
+
+```
+python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" "<url>"
+```
+
+The pipeline runs by itself and writes `report.md` and `report.json` into `<home>/checks/<stamp>_<post>/`:
+
+1. Post text: the page through the fetch backends (Peektopus CLI, Lightpanda, Scrapling plain Fetcher, plain HTTP, in that order, see README).
+2. Clip: the public video with yt-dlp (no cookies, no login) plus its subtitles; a local video file works too. If there are no subtitles and faster-whisper is installed, a local transcript.
+3. Frames: scene-change keyframes plus a fixed interval, near-duplicates removed, OCR (tesseract, rapidocr or easyocr, whichever is installed). A screenshot given by the user is OCR'd the same way.
+4. Clues: GitHub and Hugging Face links, owner/repo, install commands (npm, pip, brew ...), CLI commands, README-like phrases, model names, and @handles from the post body. Handles are only search terms, never an accusation.
+5. Match: GitHub repository and code search, Hugging Face models, spaces and datasets, and web search only if a provider is configured (`AIBF_SEARXNG_URL`, `BRAVE_API_KEY`, or `GOOGLE_CSE_KEY` + `GOOGLE_CSE_CX`). Candidates are ranked with a confidence and the evidence of which clue matched where.
+6. Static audit of the best GitHub candidate, cloned into quarantine, never executed: malware-pattern categories, obfuscation, install hooks, miners, stealers, telemetry, paid locks, typosquatting, trust signals.
+7. BULLSHIT LEVEL 0-9000 made of named parts (bait phrasing, no repository found, source only inferred, audit flags) and a verdict.
+
+If the site blocks the fetch or wants a login, the status is `BLOCKED_BY_SITE`. Do not try another route around it:
+ask the user to paste the post text (`--caption "..."`) or attach a screenshot, then run `check` again with it.
+Fallbacks the user can give instead of a link: pasted text, a screenshot, a saved video.
 
 ## Workflow
 

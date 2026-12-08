@@ -1,0 +1,1295 @@
+"""Trace: one link in, evidence and a BULLSHIT LEVEL out.
+
+Sub-commands added to aibf.py (and the bare form "aibf <url>"):
+  check <url | video | image | text...>   the whole pipeline
+  clip <url | video file>                 download a public clip (yt-dlp) or take a local file
+  frames <video>                          scene-change keyframes, dedupe, OCR
+  match <clues.json | text>               GitHub, Hugging Face and optional web search, ranked
+
+Read-only. No login, no cookies, no session reuse, no CAPTCHA or anti-bot bypass. A site that
+blocks or wants a login gives BLOCKED_BY_SITE and the pipeline asks for pasted text or a screenshot.
+Nothing from a matched repository is executed.
+"""
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import difflib
+import hashlib
+import html
+import importlib.util
+import json
+import os
+import re
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+BACKENDS = ("peektopus", "lightpanda", "scrapling", "http")
+VIDEO_EXT = {".mp4", ".webm", ".mkv", ".mov", ".m4v", ".avi"}
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
+MAX_PAGE_BYTES = 5_000_000
+
+
+def _engine():
+    if "aibf" in sys.modules:
+        return sys.modules["aibf"]
+    spec = importlib.util.spec_from_file_location("aibf", HERE / "aibf.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["aibf"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+E = _engine()
+
+
+def _which(name: str) -> str | None:
+    return shutil.which(name)
+
+
+def _stamp() -> str:
+    return dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+
+
+def _safe_name(s: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "-", s)[:60].strip("-") or "item"
+
+
+# ============================================================== fetch backends
+
+BLOCK_PATTERNS = [
+    (r"captcha|verify (that )?you are (a )?human|are you a robot|unusual traffic|checking your browser|cf-chl|turnstile|access denied|attention required", "captcha or bot check"),
+    (r"log ?in to continue|sign in to continue|log in to see|you must be logged in|please log in|create an account to|join linkedin|sign up to see", "login required"),
+    (r"subscribe to (read|continue)|this content is for subscribers|paywall|become a member to read", "paywall"),
+    (r"video (is )?unavailable|this post is unavailable|page not found|content isn.t available|account is private|this account is private", "unavailable"),
+]
+
+
+def classify_block(text: str, status: int | None = None) -> str | None:
+    """Reason string when the page is a wall (captcha, login, paywall) or an HTTP refusal, else None."""
+    if status in (401, 402, 403, 407, 429, 451):
+        return f"HTTP {status}"
+    low = (text or "")[:20000].lower()
+    if len(low.strip()) < 40 and status and status >= 400:
+        return f"HTTP {status}"
+    for pat, why in BLOCK_PATTERNS:
+        if re.search(pat, low):
+            # A long article that merely mentions "captcha" is not a wall.
+            if len(low) > 6000 and why != "captcha or bot check":
+                continue
+            if why == "captcha or bot check" and len(low) > 6000:
+                continue
+            return why
+    return None
+
+
+def html_to_text(raw: str) -> tuple[str, dict]:
+    """Visible text plus the metadata a social post puts in <meta> (og:, twitter:, description)."""
+    meta = {}
+    for m in re.finditer(r"<meta\s+[^>]*>", raw, re.I):
+        tag = m.group(0)
+        key = re.search(r'(?:property|name)\s*=\s*["\']([^"\']+)["\']', tag, re.I)
+        val = re.search(r'content\s*=\s*["\']([^"\']*)["\']', tag, re.I)
+        if key and val and key.group(1).lower() in ("og:title", "og:description", "description", "twitter:title", "twitter:description", "og:video", "og:image"):
+            meta.setdefault(key.group(1).lower(), html.unescape(val.group(1)))
+    body = re.sub(r"(?is)<(script|style|noscript|svg|template)[^>]*>.*?</\1>", " ", raw)
+    body = re.sub(r"(?s)<!--.*?-->", " ", body)
+    body = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</li>|</h[1-6]>", "\n", body)
+    body = re.sub(r"<[^>]+>", " ", body)
+    body = html.unescape(body)
+    body = re.sub(r"[ \t\r\f\v]+", " ", body)
+    body = re.sub(r"\n\s*\n+", "\n", body).strip()
+    return body, meta
+
+
+def _peektopus_argv() -> list[str] | None:
+    """The public Peektopus CLI: $AIBF_PEEKTOPUS (a path or a command), else peektopus on PATH, else npx peektopus."""
+    custom = os.environ.get("AIBF_PEEKTOPUS")
+    if custom:
+        p = Path(custom)
+        if p.suffix == ".mjs" or p.suffix == ".js":
+            return ["node", str(p)]
+        return [custom]
+    if _which("peektopus"):
+        return ["peektopus"]
+    return None
+
+
+def backend_available(name: str) -> bool:
+    if name == "peektopus":
+        return _peektopus_argv() is not None or (_which("npx") is not None and os.environ.get("AIBF_PEEKTOPUS_NPX") == "1")
+    if name == "lightpanda":
+        return bool(_which("lightpanda") or os.environ.get("LIGHTPANDA_CDP"))
+    if name == "scrapling":
+        return E.have_module("scrapling")
+    return True
+
+
+def _run(cmd, timeout=90):
+    return E.run(cmd, timeout=timeout)
+
+
+def fetch_peektopus(url: str) -> dict:
+    argv = _peektopus_argv()
+    if argv is None and _which("npx") and os.environ.get("AIBF_PEEKTOPUS_NPX") == "1":
+        argv = ["npx", "-y", "peektopus"]
+    if argv is None:
+        return {"ok": False, "backend": "peektopus", "error": "peektopus not installed (set AIBF_PEEKTOPUS or put peektopus on PATH)"}
+    code, out, err = _run([*argv, "text", url], 120)
+    text = out.strip()
+    if code != 0 or not text:
+        return {"ok": False, "backend": "peektopus", "error": (err or "no text").strip()[-300:]}
+    if text.startswith("{"):
+        try:
+            j = json.loads(text)
+            text = j.get("text") or j.get("content") or text
+        except ValueError:
+            pass
+    return {"ok": True, "backend": "peektopus", "text": text, "meta": {}}
+
+
+# --- minimal CDP client (stdlib only) for a Lightpanda server the user started with "lightpanda serve" ---
+
+class _WS:
+    def __init__(self, url: str, timeout: float = 30):
+        u = urllib.parse.urlsplit(url)
+        self.sock = socket.create_connection((u.hostname, u.port or 80), timeout=timeout)
+        key = base64.b64encode(os.urandom(16)).decode()
+        path = u.path or "/"
+        req = (f"GET {path} HTTP/1.1\r\nHost: {u.hostname}:{u.port or 80}\r\nUpgrade: websocket\r\n"
+               f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n")
+        self.sock.sendall(req.encode())
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise OSError("websocket handshake failed")
+            buf += chunk
+        if b" 101 " not in buf.split(b"\r\n", 1)[0]:
+            raise OSError("websocket upgrade refused")
+        self.rest = buf.split(b"\r\n\r\n", 1)[1]
+
+    def _read(self, n: int) -> bytes:
+        while len(self.rest) < n:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise OSError("websocket closed")
+            self.rest += chunk
+        out, self.rest = self.rest[:n], self.rest[n:]
+        return out
+
+    def send(self, text: str):
+        data = text.encode()
+        mask = os.urandom(4)
+        n = len(data)
+        head = bytes([0x81])
+        if n < 126:
+            head += bytes([0x80 | n])
+        elif n < 65536:
+            head += bytes([0x80 | 126]) + struct.pack(">H", n)
+        else:
+            head += bytes([0x80 | 127]) + struct.pack(">Q", n)
+        self.sock.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+    def recv(self) -> str:
+        parts = []
+        while True:
+            b1, b2 = self._read(2)
+            n = b2 & 0x7F
+            if n == 126:
+                n = struct.unpack(">H", self._read(2))[0]
+            elif n == 127:
+                n = struct.unpack(">Q", self._read(8))[0]
+            if b2 & 0x80:
+                mask = self._read(4)
+                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(self._read(n)))
+            else:
+                payload = self._read(n)
+            op = b1 & 0x0F
+            if op == 8:
+                raise OSError("websocket closed by peer")
+            if op in (9, 10):
+                continue
+            parts.append(payload)
+            if b1 & 0x80:
+                return b"".join(parts).decode("utf-8", "replace")
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def fetch_lightpanda(url: str) -> dict:
+    cdp = os.environ.get("LIGHTPANDA_CDP")
+    if cdp:
+        ws = None
+        try:
+            with urllib.request.urlopen(cdp.rstrip("/") + "/json/version", timeout=10) as r:
+                ws_url = json.loads(r.read().decode())["webSocketDebuggerUrl"]
+            ws = _WS(ws_url)
+            seq = [0]
+
+            def call(method, params=None, session=None):
+                seq[0] += 1
+                msg = {"id": seq[0], "method": method, "params": params or {}}
+                if session:
+                    msg["sessionId"] = session
+                ws.send(json.dumps(msg))
+                while True:
+                    got = json.loads(ws.recv())
+                    if got.get("id") == seq[0]:
+                        return got
+
+            t = call("Target.createTarget", {"url": "about:blank"})
+            target = t["result"]["targetId"]
+            s = call("Target.attachToTarget", {"targetId": target, "flatten": True})
+            sid = s["result"]["sessionId"]
+            call("Page.enable", session=sid)
+            call("Page.navigate", {"url": url}, session=sid)
+            import time
+            deadline = time.time() + 20
+            while time.time() < deadline:
+                st = call("Runtime.evaluate", {"expression": "document.readyState", "returnByValue": True}, session=sid)
+                if ((st.get("result") or {}).get("result") or {}).get("value") == "complete":
+                    break
+                time.sleep(0.5)
+            res = call("Runtime.evaluate", {"expression": "document.documentElement.outerHTML", "returnByValue": True}, session=sid)
+            raw = (((res.get("result") or {}).get("result") or {}).get("value")) or ""
+            text, meta = html_to_text(raw)
+            return {"ok": bool(text or meta), "backend": "lightpanda", "text": text, "meta": meta, "via": "cdp"}
+        except Exception as e:
+            return {"ok": False, "backend": "lightpanda", "error": f"cdp: {type(e).__name__}: {e}"[:300]}
+        finally:
+            if ws:
+                ws.close()
+    exe = _which("lightpanda")
+    if not exe:
+        return {"ok": False, "backend": "lightpanda", "error": "lightpanda not installed"}
+    code, out, err = _run([exe, "fetch", "--dump", "markdown", url], 90)
+    if code != 0 or not out.strip():
+        return {"ok": False, "backend": "lightpanda", "error": (err or "no output").strip()[-300:]}
+    return {"ok": True, "backend": "lightpanda", "text": out.strip(), "meta": {}, "via": "cli"}
+
+
+def fetch_scrapling(url: str) -> dict:
+    """Plain Fetcher only, with its stealth headers switched off. Never StealthyFetcher."""
+    try:
+        from scrapling.fetchers import Fetcher
+    except Exception as e:
+        return {"ok": False, "backend": "scrapling", "error": f"scrapling not installed ({type(e).__name__})"}
+    try:
+        page = Fetcher.get(url, stealthy_headers=False, timeout=30)
+        raw = getattr(page, "html_content", None) or str(getattr(page, "body", "") or "")
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", "replace")
+        status = getattr(page, "status", None)
+        text, meta = html_to_text(raw)
+        return {"ok": bool(text or meta), "backend": "scrapling", "text": text, "meta": meta, "status": status}
+    except Exception as e:
+        return {"ok": False, "backend": "scrapling", "error": f"{type(e).__name__}: {e}"[:300]}
+
+
+def fetch_http(url: str) -> dict:
+    if urllib.parse.urlsplit(url).scheme.lower() not in ("http", "https"):
+        return {"ok": False, "backend": "http", "error": "only http(s)"}
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": E.BROWSER_UA, "Accept": "text/html,application/xhtml+xml"})
+        with E._OPENER.open(req, timeout=30) as r:
+            raw = r.read(MAX_PAGE_BYTES).decode(r.headers.get_content_charset() or "utf-8", "replace")
+            status = r.status
+    except urllib.error.HTTPError as e:
+        e.close()
+        return {"ok": False, "backend": "http", "status": e.code, "error": f"HTTP {e.code}",
+                "blocked": classify_block("", e.code) or f"HTTP {e.code}"}
+    except Exception as e:
+        return {"ok": False, "backend": "http", "error": f"{type(e).__name__}: {e}"[:300]}
+    text, meta = html_to_text(raw)
+    return {"ok": True, "backend": "http", "text": text, "meta": meta, "status": status}
+
+
+FETCHERS = {"peektopus": fetch_peektopus, "lightpanda": fetch_lightpanda, "scrapling": fetch_scrapling, "http": fetch_http}
+
+
+def fetch_page(url: str, browser: str = "auto") -> dict:
+    """Try the backends in order; stop at the first that returns usable text. Walls are reported, not bypassed."""
+    order = list(BACKENDS) if browser == "auto" else [browser]
+    tried = []
+    blocked_reason = None
+    for name in order:
+        if browser == "auto" and not backend_available(name):
+            tried.append({"backend": name, "result": "not installed"})
+            continue
+        r = FETCHERS[name](url)
+        if r.get("ok"):
+            joined = "\n".join([*(r.get("meta") or {}).values(), r.get("text") or ""])
+            wall = r.get("blocked") or classify_block(joined, r.get("status"))
+            if wall:
+                tried.append({"backend": name, "result": f"blocked: {wall}"})
+                blocked_reason = wall
+                continue
+            if len((r.get("text") or "") + "".join((r.get("meta") or {}).values())) < 20:
+                tried.append({"backend": name, "result": "empty"})
+                continue
+            tried.append({"backend": name, "result": "ok"})
+            r["tried"] = tried
+            return r
+        tried.append({"backend": name, "result": r.get("blocked") or r.get("error") or "failed"})
+        if r.get("blocked"):
+            blocked_reason = r["blocked"]
+    return {"ok": False, "tried": tried, "blocked": blocked_reason}
+
+
+# ============================================================== clip
+
+SITE_BLOCK_WORDS = re.compile(r"login|log in|sign in|cookies|captcha|not a bot|private|rate.?limit|http error 4\d\d|requested content is not available|members-only|confirm your age", re.I)
+
+
+def clip(source: str, out_dir: Path, caption: str | None = None) -> dict:
+    """Download a public clip with yt-dlp, or take a local video file. Never uses cookies or a login."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    src = Path(source)
+    if src.is_file():
+        if src.suffix.lower() not in VIDEO_EXT:
+            return {"status": "NOT_A_VIDEO", "source": source}
+        dst = out_dir / ("clip" + src.suffix.lower())
+        if src.resolve() != dst.resolve():
+            shutil.copyfile(src, dst)
+        return {"status": "LOCAL", "video": dst.as_posix(), "duration_s": round(E.ffprobe_duration(dst), 1)}
+    why = E.blocked(source)
+    if why:
+        return {"status": "BLOCK", "note": why}
+    if not E.have_module("yt_dlp"):
+        return {"status": "NO_YTDLP", "hint": "pip install yt-dlp", "caption_fallback": caption}
+    out = out_dir / "clip.%(ext)s"
+    code, so, err = _run(E.ytdlp_cmd("-f", "bv*[height<=720]+ba/b[height<=720]/bv*+ba/b", "--merge-output-format", "mp4",
+                                     "--max-filesize", E.MAX_VIDEO_SIZE, "--no-playlist",
+                                     "--write-subs", "--write-auto-subs", "--sub-langs", "en.*,en", "--sub-format", "vtt/srt/best",
+                                     "--write-info-json", "-o", str(out), url=source), 900)
+    vids = sorted(p for p in out_dir.glob("clip.*") if p.suffix.lower() in VIDEO_EXT)
+    info = {}
+    ij = out_dir / "clip.info.json"
+    if ij.exists():
+        try:
+            info = json.loads(ij.read_text(encoding="utf-8"))
+        except ValueError:
+            info = {}
+    subs = sorted(str(p.name) for p in out_dir.glob("clip*.vtt")) + sorted(str(p.name) for p in out_dir.glob("clip*.srt"))
+    if vids:
+        return {"status": "DOWNLOADED", "video": vids[0].as_posix(), "duration_s": round(E.ffprobe_duration(vids[0]), 1),
+                "title": info.get("title"), "description": info.get("description"), "uploader": info.get("uploader"),
+                "subtitles": subs}
+    msg = (err or so).strip()[-400:]
+    if SITE_BLOCK_WORDS.search(msg) or code != 0:
+        return {"status": "BLOCKED_BY_SITE", "detail": msg, "caption_fallback": caption,
+                "ask_user": "The site did not give the clip without a login or check. Paste the post text or attach a screenshot."}
+    return {"status": "NO_VIDEO", "detail": msg, "caption_fallback": caption}
+
+
+def subtitles_text(d: Path) -> str:
+    lines = []
+    for p in sorted(d.glob("clip*.vtt")) + sorted(d.glob("clip*.srt")):
+        for l in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            l = l.strip()
+            if not l or "-->" in l or l.isdigit() or l.startswith(("WEBVTT", "Kind:", "Language:")):
+                continue
+            l = re.sub(r"<[^>]+>", "", l)
+            if not lines or lines[-1] != l:
+                lines.append(l)
+    return "\n".join(lines)
+
+
+# ============================================================== frames + OCR
+
+def _scene_times(video: Path, threshold: float = 0.30) -> list[float]:
+    code, _, err = _run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(video), "-an",
+                         "-vf", f"select='gt(scene,{threshold})',showinfo", "-f", "null", "-"], 600)
+    return [float(x) for x in re.findall(r"pts_time:\s*([0-9.]+)", err)]
+
+
+def _ahash_bytes(video_or_img: Path) -> bytes:
+    r = subprocess.run(["ffmpeg", "-v", "error", "-i", str(video_or_img), "-vf", "scale=8:8,format=gray", "-frames:v", "1",
+                        "-f", "rawvideo", "-"], capture_output=True, timeout=60)
+    return r.stdout[:64]
+
+
+def _hamming(a: bytes, b: bytes) -> int:
+    if len(a) < 64 or len(b) < 64:
+        return 64
+    ma, mb = sum(a) / 64, sum(b) / 64
+    x = 0
+    for i in range(64):
+        if (a[i] > ma) != (b[i] > mb):
+            x += 1
+    return x
+
+
+def extract_frames(video: Path, out_dir: Path, interval: float = 2.0, cap: int = 40) -> dict:
+    """Scene-change keyframes plus a fixed-interval fallback, near-duplicates removed."""
+    fd = out_dir / "keyframes"
+    fd.mkdir(parents=True, exist_ok=True)
+    dur = E.ffprobe_duration(video)
+    times = [0.0] + _scene_times(video)
+    t = 0.0
+    while dur and t < dur:
+        times.append(round(t, 2))
+        t += interval
+    times = sorted({round(x, 2) for x in times if x >= 0 and (not dur or x < dur)})
+    kept, hashes, dropped = [], [], 0
+    for i, ts in enumerate(times):
+        if len(kept) >= cap:
+            break
+        p = fd / f"k{i:03d}_at{int(ts // 60):02d}m{int(ts % 60):02d}s.jpg"
+        _run(["ffmpeg", "-v", "error", "-y", "-ss", f"{ts:.2f}", "-i", str(video), "-frames:v", "1", "-vf", "scale=1280:-2", "-q:v", "3", str(p)], 120)
+        if not p.exists():
+            continue
+        h = _ahash_bytes(p)
+        if any(_hamming(h, o) <= 4 for o in hashes):
+            p.unlink(missing_ok=True)
+            dropped += 1
+            continue
+        hashes.append(h)
+        kept.append({"file": p.name, "t_s": ts})
+    return {"duration_s": round(dur, 1), "scene_changes": len(times), "kept": kept, "near_duplicates_dropped": dropped, "dir": fd.as_posix()}
+
+
+def ocr_engine_name() -> str | None:
+    if _which("tesseract"):
+        return "tesseract"
+    if E.have_module("rapidocr"):
+        return "rapidocr"
+    if E.have_module("easyocr"):
+        return "easyocr"
+    return None
+
+
+_EASY = None
+
+
+def ocr_file(p: Path) -> str:
+    eng = ocr_engine_name()
+    if eng == "tesseract":
+        code, out, _ = _run(["tesseract", str(p), "stdout"], 120)
+        return out if code == 0 else ""
+    if eng == "rapidocr":
+        try:
+            from rapidocr import RapidOCR
+            r = RapidOCR()(str(p))
+            return "\n".join(t for t, s in zip(r.txts or [], r.scores or []) if s >= 0.6)
+        except Exception:
+            return ""
+    if eng == "easyocr":
+        global _EASY
+        try:
+            import easyocr
+            if _EASY is None:
+                _EASY = easyocr.Reader(["en"], gpu=False, verbose=False)
+            return "\n".join(_EASY.readtext(str(p), detail=0))
+        except Exception:
+            return ""
+    return ""
+
+
+def ocr_frames(frames_dir: Path, names: list[str]) -> dict:
+    eng = ocr_engine_name()
+    per = []
+    if eng:
+        for n in names:
+            txt = ocr_file(frames_dir / n).strip()
+            if txt:
+                per.append({"frame": n, "text": txt})
+    return {"engine": eng, "frames": per, "text": "\n".join(x["text"] for x in per),
+            "note": None if eng else "no OCR engine (install tesseract, rapidocr or easyocr); frames are saved for a person or model to look at"}
+
+
+# ============================================================== clues
+
+CLUE_PATTERNS = [
+    ("github_repo", 10, re.compile(r"github\.com/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/([A-Za-z0-9_.-]{1,100})", re.I)),
+    ("huggingface", 9, re.compile(r"huggingface\.co/(?:(spaces|datasets)/)?([A-Za-z0-9][\w.-]{0,60})/([\w.-]{1,100})", re.I)),
+    ("url", 4, re.compile(r"https?://[^\s<>\"')\]]+")),
+    ("npm_install", 7, re.compile(r"\b(?:npm\s+(?:i|install)|npx|yarn\s+add|pnpm\s+(?:add|dlx)|bunx)\s+(?:-[\w-]+\s+)*(@?[\w.-]+(?:/[\w.-]+)?)")),
+    ("pip_install", 7, re.compile(r"\b(?:pip3?\s+install|uv\s+(?:pip\s+install|add)|uvx|pipx\s+install)\s+(?:-[\w-]+\s+)*([A-Za-z0-9][\w.-]*)")),
+    ("other_install", 5, re.compile(r"\b(?:brew\s+install|cargo\s+install|go\s+install|gem\s+install|docker\s+pull)\s+([\w./:-]+)")),
+    ("cli_command", 3, re.compile(r"(?m)^\s*[$>]\s+([a-z][\w.-]{1,30})\b")),
+    ("owner_repo", 6, re.compile(r"(?<![\w/.@-])([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9_.-]{2,100})(?![\w/])")),
+    ("readme_phrase", 2, re.compile(r"(?i)\b(getting started|installation|quick ?start|features|usage|licen[cs]e)\b")),
+    ("model_name", 5, re.compile(r"\b((?:GPT|Claude|Gemini|Llama|Mistral|Mixtral|Qwen|DeepSeek|Grok|Phi|Command|Sora|Veo|Kling|Runway|Flux|Stable\s?Diffusion|SDXL|Wan|Hunyuan)[\s-]?\d*(?:\.\d+)?(?:[\s-]?(?:Turbo|Pro|Mini|Max|Sonnet|Opus|Haiku|Flash|Ultra|Lite|Omni))?)\b")),
+]
+STOP_SLUGS = {"and/or", "his/her", "km/h", "w/e", "i/o", "24/7", "in/out", "on/off", "n/a", "he/she", "y/n"}
+
+
+def extract_clues(sources: dict[str, str]) -> list[dict]:
+    """Clues with a score. sources: {"caption": ..., "ocr": ..., "transcript": ..., "page": ...}.
+    Handles (@name) in the post body are kept only as search terms, never as an accusation."""
+    found: dict[tuple[str, str], dict] = {}
+
+    def add(kind, value, score, src):
+        key = (kind, value.lower())
+        if key in found:
+            found[key]["score"] = min(10, found[key]["score"] + 1)
+            if src not in found[key]["sources"]:
+                found[key]["sources"].append(src)
+        else:
+            found[key] = {"kind": kind, "value": value, "score": score, "sources": [src]}
+
+    for src, text in sources.items():
+        if not text:
+            continue
+        for kind, score, rx in CLUE_PATTERNS:
+            for m in rx.finditer(text):
+                if kind == "github_repo":
+                    v = f"{m.group(1)}/{m.group(2).removesuffix('.git').rstrip('.')}"
+                elif kind == "huggingface":
+                    v = f"{(m.group(1) + '/') if m.group(1) else ''}{m.group(2)}/{m.group(3).rstrip('.')}"
+                elif kind == "owner_repo":
+                    v = f"{m.group(1)}/{m.group(2)}"
+                    if v.lower() in STOP_SLUGS or re.match(r"^\d+/\d+$", v) or "." in m.group(1):
+                        continue
+                    if "github.com/" in text[max(0, m.start() - 12):m.start() + 1] or "huggingface.co/" in text[max(0, m.start() - 20):m.start() + 1]:
+                        continue
+                elif kind == "url":
+                    v = m.group(0).rstrip(".,;:")
+                    if "github.com/" in v or "huggingface.co/" in v:
+                        continue
+                elif kind == "model_name":
+                    v = re.sub(r"\s+", " ", m.group(1)).strip()
+                    if len(v) < 3:
+                        continue
+                elif kind == "readme_phrase":
+                    v = m.group(1).lower()
+                else:
+                    v = m.group(1)
+                add(kind, v, score, src)
+        for h in sorted(set(E.HANDLE.findall(text))):
+            add("handle_search_term", "@" + h, 2, src)
+    return sorted(found.values(), key=lambda c: (-c["score"], c["kind"], c["value"].lower()))
+
+
+def search_terms(clues: list[dict], limit: int = 5) -> list[str]:
+    terms, seen = [], set()
+    for c in clues:
+        if c["kind"] in ("github_repo",):
+            t = c["value"].split("/")[-1]
+        elif c["kind"] in ("huggingface", "npm_install", "pip_install", "other_install", "owner_repo", "cli_command"):
+            t = c["value"].split("/")[-1]
+        elif c["kind"] == "handle_search_term":
+            t = c["value"].lstrip("@")
+        else:
+            continue
+        t = t.strip(".-_")
+        if len(t) < 3 or t.lower() in seen or t.lower() in ("install", "https", "http", "www"):
+            continue
+        seen.add(t.lower())
+        terms.append(t)
+        if len(terms) >= limit:
+            break
+    return terms
+
+
+# ============================================================== matching
+
+def _http_json(url: str, headers: dict | None = None, timeout: float = 20):
+    if urllib.parse.urlsplit(url).scheme.lower() not in ("http", "https"):
+        return None
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": E.API_UA, **(headers or {})})
+        with E._OPENER.open(req, timeout=timeout) as r:
+            return json.loads(r.read(MAX_PAGE_BYTES).decode("utf-8", "replace"))
+    except Exception as e:
+        if isinstance(e, urllib.error.HTTPError):
+            e.close()
+        return None
+
+
+def github_search(term: str, limit: int = 5) -> list[dict]:
+    rows = []
+    if shutil.which("gh"):
+        code, out, _ = _run(["gh", "search", "repos", "--limit", str(limit), "--sort", "stars", "--json",
+                             "fullName,stargazersCount,description,updatedAt", "--", term], 60)
+        if code == 0:
+            try:
+                rows = json.loads(out)
+            except ValueError:
+                rows = []
+    if not rows:
+        data = _http_json(f"https://api.github.com/search/repositories?q={urllib.parse.quote(term)}&sort=stars&per_page={limit}",
+                          {"Accept": "application/vnd.github+json"}) or {}
+        rows = [{"fullName": r["full_name"], "stargazersCount": r.get("stargazers_count"), "description": r.get("description"),
+                 "updatedAt": r.get("pushed_at")} for r in data.get("items", [])]
+    return [{"source": "github", "id": r["fullName"], "url": f"https://github.com/{r['fullName']}",
+             "stars": r.get("stargazersCount"), "description": r.get("description")} for r in rows if r.get("fullName")]
+
+
+def github_code_search(term: str, limit: int = 5) -> list[dict]:
+    if not shutil.which("gh"):
+        return []
+    code, out, _ = _run(["gh", "search", "code", "--limit", str(limit), "--json", "repository,path", "--", term], 60)
+    if code != 0:
+        return []
+    try:
+        rows = json.loads(out)
+    except ValueError:
+        return []
+    res = []
+    for r in rows:
+        full = (r.get("repository") or {}).get("nameWithOwner")
+        if full:
+            res.append({"source": "github-code", "id": full, "url": f"https://github.com/{full}", "path": r.get("path")})
+    return res
+
+
+def hf_search(term: str, limit: int = 4) -> list[dict]:
+    out = []
+    for kind in ("models", "spaces", "datasets"):
+        data = _http_json(f"https://huggingface.co/api/{kind}?search={urllib.parse.quote(term)}&limit={limit}")
+        if not isinstance(data, list):
+            continue
+        for r in data:
+            rid = r.get("id") or r.get("modelId")
+            if rid:
+                prefix = "" if kind == "models" else kind + "/"
+                out.append({"source": "huggingface-" + kind, "id": prefix + rid, "url": f"https://huggingface.co/{prefix}{rid}",
+                            "likes": r.get("likes"), "downloads": r.get("downloads")})
+    return out
+
+
+def web_provider() -> str | None:
+    if os.environ.get("AIBF_SEARXNG_URL"):
+        return "searxng"
+    if os.environ.get("BRAVE_API_KEY"):
+        return "brave"
+    if os.environ.get("GOOGLE_CSE_KEY") and os.environ.get("GOOGLE_CSE_CX"):
+        return "google-cse"
+    return None
+
+
+def web_search(term: str, limit: int = 5) -> list[dict]:
+    p = web_provider()
+    rows = []
+    if p == "searxng":
+        base = os.environ["AIBF_SEARXNG_URL"].rstrip("/")
+        data = _http_json(f"{base}/search?q={urllib.parse.quote(term)}&format=json") or {}
+        rows = [(r.get("url"), r.get("title")) for r in data.get("results", [])]
+    elif p == "brave":
+        data = _http_json(f"https://api.search.brave.com/res/v1/web/search?q={urllib.parse.quote(term)}&count={limit}",
+                          {"X-Subscription-Token": os.environ["BRAVE_API_KEY"], "Accept": "application/json"}) or {}
+        rows = [(r.get("url"), r.get("title")) for r in (data.get("web") or {}).get("results", [])]
+    elif p == "google-cse":
+        data = _http_json("https://www.googleapis.com/customsearch/v1?key=" + urllib.parse.quote(os.environ["GOOGLE_CSE_KEY"])
+                          + "&cx=" + urllib.parse.quote(os.environ["GOOGLE_CSE_CX"]) + "&q=" + urllib.parse.quote(term)) or {}
+        rows = [(r.get("link"), r.get("title")) for r in data.get("items", [])]
+    return [{"source": "web-" + p, "id": u, "url": u, "title": t} for u, t in rows[:limit] if u] if p else []
+
+
+def _norm_name(s: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", s.lower())
+
+
+def rank_candidates(clues: list[dict], results_by_term: dict[str, list[dict]]) -> list[dict]:
+    """Score candidates by which clue matched where: exact repo slug in the post beats a name similarity."""
+    cands: dict[str, dict] = {}
+    direct = {c["value"].lower(): c for c in clues if c["kind"] == "github_repo"}
+    for slug, c in direct.items():
+        cands["github:" + slug] = {"source": "github", "id": slug, "url": f"https://github.com/{slug}", "score": 0,
+                                   "evidence": [f"link in {', '.join(c['sources'])}: github.com/{slug}"]}
+        cands["github:" + slug]["score"] += 60 + 4 * c["score"]
+    for term, rows in results_by_term.items():
+        for r in rows:
+            key = r["source"].split("-")[0] + ":" + r["id"].lower()
+            c = cands.setdefault(key, {"source": r["source"], "id": r["id"], "url": r.get("url"), "score": 0, "evidence": []})
+            name = r["id"].rstrip("/").split("/")[-1]
+            nt, nn = _norm_name(term), _norm_name(name)
+            if nt and nt == nn:
+                pts, how = 35, "exact name"
+            elif nt and (nt in nn or nn in nt) and min(len(nt), len(nn)) >= 4:
+                pts, how = 18, "name contains the clue"
+            else:
+                pts, how = 6, "search hit"
+            if r["source"].startswith("web"):
+                pts = min(pts, 12)
+            c["score"] += pts
+            c["evidence"].append(f"{how}: clue '{term}' -> {r['source']} result {r['id']}" + (f" ({r['path']})" if r.get("path") else ""))
+            for k in ("stars", "description", "likes", "downloads", "title"):
+                if r.get(k) is not None and k not in c:
+                    c[k] = r[k]
+    out = []
+    for c in cands.values():
+        if E.blocked(c["id"]) or (c.get("url") and E.blocked(c["url"])):
+            continue
+        c["confidence"] = round(min(0.99, c["score"] / 100), 2)
+        c["evidence"] = list(dict.fromkeys(c["evidence"]))[:6]
+        out.append(c)
+    return sorted(out, key=lambda c: -c["score"])
+
+
+def match(clues: list[dict], offline: bool = False, limit_terms: int = 4) -> dict:
+    terms = search_terms(clues, limit_terms)
+    results: dict[str, list[dict]] = {}
+    skipped = []
+    if offline:
+        skipped.append("offline: no GitHub, Hugging Face or web search")
+    else:
+        for t in terms:
+            rows = github_search(t) + github_code_search(t, 3) + hf_search(t)
+            results[t] = rows
+        if web_provider():
+            for t in terms[:2]:
+                results.setdefault(t, []).extend(web_search(t))
+        else:
+            skipped.append("web search: no provider configured (AIBF_SEARXNG_URL, BRAVE_API_KEY, or GOOGLE_CSE_KEY + GOOGLE_CSE_CX)")
+    ranked = rank_candidates(clues, results)
+    return {"terms": terms, "candidates": ranked[:10], "web_provider": web_provider(), "skipped": skipped}
+
+
+# ============================================================== deep static audit
+
+RULES_FILE = HERE / "rules" / "aibf.yar"
+
+# Python mirrors of the shipped YARA rules, used when the yara binary is not installed.
+PY_RULES = {
+    "AIBF_EICAR_Test_File": [r"EICAR-STANDARD-ANTIVIRUS-TEST-FILE"],
+    "AIBF_Ransomware_Note_And_Encryption": [r"(?i)your files (have been|are) encrypted", r"(?i)decrypt(ion)? (key|tool)", r"(?i)\.(locked|encrypted|crypted)\b"],
+    "AIBF_Credential_Stealer_Browser_Data": [r"(?i)Login Data", r"(?i)Local State", r"(?i)wallet\.dat|keystore", r"(?i)cookies\.sqlite|moz_cookies"],
+    "AIBF_RAT_Remote_Control": [r"(?i)keylog", r"(?i)reverse[_ ]?shell", r"(?i)remote desktop|screen ?capture"],
+    "AIBF_Dropper_Download_And_Execute": [r"(?i)(DownloadString|DownloadFile|URLDownloadToFile)", r"(?i)(Invoke-Expression|iex\s*\(|Start-Process)"],
+    "AIBF_Crypto_Miner": [r"(?i)stratum\+(tcp|ssl)://", r"(?i)xmrig|cryptonight"],
+}
+
+CATEGORY_PATTERNS = {
+    "ransomware": [r"(?i)your files (have been|are) encrypted", r"(?i)\.(locked|encrypted|crypt)\b.{0,40}(ransom|decrypt)", r"(?i)pay.{0,30}(bitcoin|btc|monero).{0,30}decrypt"],
+    "trojan_dropper": [r"(?i)\b(DownloadString|DownloadFile|URLDownloadToFile)\b", r"(?i)certutil(\.exe)?\s+.{0,40}-urlcache", r"(?i)bitsadmin(\.exe)?\s+/transfer",
+                       r"(?i)mshta(\.exe)?\s+https?://", r"(?i)regsvr32(\.exe)?\s+.{0,40}/i:https?://"],
+    "spyware_rat": [r"(?i)\bkeylog(ger|ging)?\b", r"(?i)reverse[_ ]?shell", r"(?i)GetAsyncKeyState", r"(?i)\bngrok\b.{0,60}\b(tcp|tunnel)\b"],
+    "password_protected_archive": [],
+    "obfuscation": [r"(?i)(eval|exec)\s*\(\s*(atob|base64\.b64decode|Buffer\.from\([^)\n]{0,80}base64)", r"(?i)(\\x[0-9a-f]{2}){25,}", r"_0x[a-f0-9]{4,}.{0,200}_0x[a-f0-9]{4,}"],
+    "install_hooks": [r"(?i)cmdclass\s*=", r"(?i)class\s+\w+\((install|develop)\):"],
+    "crypto_miner": [r"(?i)stratum\+(tcp|ssl)://", r"(?i)\bxmrig\b", r"(?i)cryptonight", r"(?i)coinhive"],
+    "credential_stealer": [r"(?i)Login Data", r"(?i)cookies\.sqlite", r"(?i)wallet\.dat", r"(?i)(Chrome|Brave|Edge)\\+User Data", r"(?i)discord(app)?[/\\]+Local Storage[/\\]+leveldb"],
+    "telemetry_phone_home": [r"(?i)\b(posthog|mixpanel|amplitude|segment\.io|sentry\.io|google-analytics|googletagmanager|hotjar|fullstory)\b"],
+    "paid_lock": [r"(?i)licen[cs]e[_ -]?key", r"(?i)(enter|activate) your (licen[cs]e|serial)", r"(?i)(requires?|need)s? (an? )?(paid|premium|pro) (plan|account|subscription|api key)",
+                  r"(?i)free tier.{0,60}(limit|upgrade)", r"(?i)upgrade to (pro|premium)", r"(?i)(api[_ -]?key) (is )?required"],
+}
+ARCHIVE_EXT = {".zip", ".7z", ".rar"}
+EXEC_EXT = {".exe", ".dll", ".msi", ".scr", ".dmg", ".pkg", ".apk", ".bin"}
+DECOY_WORDS = re.compile(r"(?i)(setup|install|installer|crack|keygen|activator|patch|loader|free[-_ ]?download|update)")
+POPULAR = ["requests", "numpy", "pandas", "flask", "django", "react", "lodash", "express", "tensorflow", "torch", "openai", "anthropic",
+           "langchain", "transformers", "pillow", "scipy", "matplotlib", "fastapi", "pytest", "axios", "chalk", "typescript", "webpack",
+           "comfyui", "ollama", "discord", "telegram", "whatsapp", "selenium", "playwright", "beautifulsoup4", "opencv-python"]
+
+
+def _lev1(a: str, b: str) -> bool:
+    """True when a and b differ by exactly one edit (insert, delete, substitute or adjacent swap)."""
+    if a == b:
+        return False
+    la, lb = len(a), len(b)
+    if abs(la - lb) > 1:
+        return False
+    if la == lb:
+        diff = [i for i in range(la) if a[i] != b[i]]
+        if len(diff) == 1:
+            return True
+        return len(diff) == 2 and diff[1] == diff[0] + 1 and a[diff[0]] == b[diff[1]] and a[diff[1]] == b[diff[0]]
+    if la > lb:
+        a, b, la, lb = b, a, lb, la
+    for i in range(lb):
+        if b[:i] + b[i + 1:] == a:
+            return True
+    return False
+
+
+def _zip_encrypted(p: Path) -> bool:
+    try:
+        with zipfile.ZipFile(p) as z:
+            return any(i.flag_bits & 0x1 for i in z.infolist())
+    except Exception:
+        return False
+
+
+def yara_scan(root: Path) -> dict:
+    exe = _which("yara")
+    if not exe or not RULES_FILE.exists():
+        return {"engine": "python-mirror" if not exe else "rules-missing", "matches": []}
+    files = [p for p in root.rglob("*") if p.is_file() and not p.is_symlink() and ".git" not in p.relative_to(root).parts]
+    matches = []
+    for p in files[:3000]:
+        code, out, _ = _run([exe, "-w", str(RULES_FILE), str(p)], 60)
+        for line in out.splitlines():
+            rule = line.split(" ", 1)[0].strip()
+            if rule:
+                matches.append({"rule": rule, "file": p.relative_to(root).as_posix()})
+    return {"engine": "yara", "matches": matches}
+
+
+def clamav_scan(root: Path) -> dict:
+    exe = _which("clamscan")
+    if not exe:
+        return {"engine": None, "note": "clamscan not installed (optional)"}
+    code, out, _ = _run([exe, "-r", "--no-summary", str(root)], 600)
+    found = [l.rsplit(":", 1)[0].strip() + ": " + l.rsplit(":", 1)[1].replace("FOUND", "").strip() for l in out.splitlines() if l.endswith("FOUND")]
+    return {"engine": "clamscan", "found": found}
+
+
+def _package_names(root: Path) -> list[tuple[str, str]]:
+    names = []
+    for pj in root.rglob("package.json"):
+        if "node_modules" in pj.parts:
+            continue
+        j = E.load_json(pj)
+        if isinstance(j.get("name"), str):
+            names.append((j["name"], pj.relative_to(root).as_posix()))
+        for k in ("dependencies", "devDependencies"):
+            if isinstance(j.get(k), dict):
+                names += [(n, pj.relative_to(root).as_posix()) for n in j[k]]
+    for rq in list(root.rglob("requirements*.txt")):
+        for i, l in enumerate(rq.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            m = re.match(r"\s*([A-Za-z0-9][\w.-]*)", l)
+            if m and not l.strip().startswith(("#", "-")):
+                names.append((m.group(1), f"{rq.relative_to(root).as_posix()}:{i}"))
+    pp = root / "pyproject.toml"
+    if pp.exists():
+        m = re.search(r'(?m)^\s*name\s*=\s*"([^"]+)"', pp.read_text(encoding="utf-8", errors="replace"))
+        if m:
+            names.append((m.group(1), "pyproject.toml"))
+    return names
+
+
+def deep_audit(root: Path, facts: dict | None = None) -> dict:
+    """Static, read-only: categories of risky patterns with file:line evidence, plus trust signals and a score."""
+    root = Path(root)
+    base = E.audit_tree(root)
+    cats: dict[str, list[str]] = {}
+    compiled = {k: [re.compile(p) for p in v] for k, v in CATEGORY_PATTERNS.items()}
+    files = []
+    for dp, dns, fns in os.walk(root):
+        dns[:] = [d for d in dns if d != ".git" and not (Path(dp) / d).is_symlink()]
+        for n in fns:
+            p = Path(dp) / n
+            if not p.is_symlink():
+                files.append(p)
+    binaries, archives = [], []
+    for p in files:
+        rel = p.relative_to(root).as_posix()
+        ext = p.suffix.lower()
+        if ext in EXEC_EXT:
+            binaries.append(rel)
+        if ext in ARCHIVE_EXT:
+            archives.append(rel)
+            if ext == ".zip" and _zip_encrypted(p):
+                cats.setdefault("password_protected_archive", []).append(f"{rel}: zip entries are encrypted")
+        if ext in (".7z", ".rar"):
+            cats.setdefault("password_protected_archive", []).append(f"{rel}: archive format that can hide encrypted content; not opened")
+        try:
+            if p.stat().st_size > E.MAX_SCAN_BYTES or ext in EXEC_EXT or ext in ARCHIVE_EXT:
+                continue
+            raw = p.read_bytes()
+        except OSError:
+            continue
+        if b"\x00" in raw[:4096]:
+            continue
+        t = raw.decode("utf-8", "replace")
+        is_doc = ext in E.DOC_EXT
+        for k, rxs in compiled.items():
+            for rx in rxs:
+                for m in rx.finditer(t):
+                    if is_doc and k in ("ransomware", "trojan_dropper", "spyware_rat", "credential_stealer", "crypto_miner"):
+                        bucket = k + "_mentioned_in_docs"
+                    else:
+                        bucket = k
+                    lst = cats.setdefault(bucket, [])
+                    if len(lst) < 15:
+                        line = t.count("\n", 0, m.start()) + 1
+                        lst.append(f"{rel}:{line}: {t[max(0, m.start() - 30):m.end() + 30].strip()[:140]!r}")
+                    break
+        for rule, pats in PY_RULES.items():
+            if all(re.search(pp, t) for pp in pats):
+                cats.setdefault("yara_mirror", [])
+                if len(cats["yara_mirror"]) < 15:
+                    cats["yara_mirror"].append(f"{rule}: {rel}")
+    # decoys: executable-looking files with installer names, binaries with no source next to them
+    src_ext = {".py", ".js", ".ts", ".go", ".rs", ".c", ".cpp", ".java", ".rb", ".cs"}
+    has_source = any(p.suffix.lower() in src_ext for p in files)
+    for b in binaries:
+        if DECOY_WORDS.search(Path(b).name):
+            cats.setdefault("dropper_decoy", []).append(f"{b}: executable with an installer-like name")
+        elif not has_source:
+            cats.setdefault("binary_without_source", []).append(f"{b}: binary committed, no source files in the repository")
+    # typosquatting
+    for name, where in _package_names(root):
+        short = name.split("/")[-1].lower()
+        for pop in POPULAR:
+            if _lev1(short, pop):
+                cats.setdefault("typosquatting", []).append(f"{where}: '{name}' is one edit away from '{pop}'")
+                break
+    # hooks from base audit
+    if base.get("install_scripts"):
+        for f, sc in base["install_scripts"].items():
+            cats.setdefault("install_hooks", []).append(f"{f}: " + ", ".join(sorted(sc)))
+    yara = yara_scan(root)
+    if yara["matches"]:
+        cats["yara"] = [f"{m['rule']}: {m['file']}" for m in yara["matches"][:15]]
+    clam = clamav_scan(root)
+    if clam.get("found"):
+        cats["clamav"] = clam["found"][:15]
+    trust = trust_signals(facts or {}, binaries, has_source)
+    score = bullshit_from_audit(cats, trust)
+    verdict = "BLOCK" if score >= 70 else ("CAUTION" if score >= 30 else "CLEAN")
+    return {"path": root.as_posix(), "executed": False, "verdict": verdict, "risk_score": score,
+            "categories": {k: v for k, v in sorted(cats.items()) if v}, "trust_signals": trust,
+            "yara": {"engine": yara["engine"]}, "clamav": clam, "base_audit": base,
+            "note": "A static scan finds obvious patterns only. CLEAN means nothing on these lists was found, not that the code is safe."}
+
+
+def trust_signals(facts: dict, binaries: list[str], has_source: bool) -> list[dict]:
+    out = []
+    today = dt.date.today()
+    created = facts.get("created")
+    if created:
+        try:
+            age = (today - dt.date.fromisoformat(created)).days
+            if age < 30:
+                out.append({"signal": "very young repository", "detail": f"created {created} ({age} days ago)", "weight": 10})
+        except ValueError:
+            pass
+    stars, forks = facts.get("stars"), facts.get("forks")
+    if isinstance(stars, int) and stars >= 1000 and isinstance(forks, int) and forks * 50 < stars:
+        out.append({"signal": "stars far above forks", "detail": f"{stars} stars, {forks} forks: check whether the stars are organic", "weight": 10})
+    if facts.get("archived"):
+        out.append({"signal": "archived", "detail": "read-only repository", "weight": 5})
+    if facts.get("license") in (None, "NOASSERTION") and facts.get("exists"):
+        out.append({"signal": "no recognised licence", "detail": "reuse rights unclear", "weight": 5})
+    if binaries and not has_source:
+        out.append({"signal": "release binaries without source", "detail": f"{len(binaries)} binary file(s)", "weight": 15})
+    return out
+
+
+CATEGORY_WEIGHT = {
+    "ransomware": 60, "trojan_dropper": 40, "spyware_rat": 40, "credential_stealer": 45, "crypto_miner": 40,
+    "dropper_decoy": 30, "password_protected_archive": 25, "obfuscation": 20, "install_hooks": 15,
+    "binary_without_source": 15, "typosquatting": 25, "telemetry_phone_home": 8, "paid_lock": 10,
+    "yara": 40, "yara_mirror": 30, "clamav": 60,
+}
+
+
+def bullshit_from_audit(cats: dict, trust: list[dict]) -> int:
+    s = 0
+    for k in cats:
+        s += CATEGORY_WEIGHT.get(k, 3 if k.endswith("_mentioned_in_docs") else 5)
+    s += sum(t.get("weight", 0) for t in trust)
+    return min(100, s)
+
+
+# ============================================================== BULLSHIT LEVEL
+
+BAIT_RX = re.compile(r"(?i)comment\s+[\"'“]?[A-Z0-9]{2,}[\"'”]?\b.{0,40}(dm|send|link)|dm (me|you) (for )?the link|this changes everything|"
+                     r"\brip\b.{0,30}(job|developer|designer)|99\s?% of (people|developers)|\$\d+\s?k\s?(/|per )\s?(mo|month)|in \d+ (minutes|seconds)|thread\s*🧵|\b\d+/\d+\s*$")
+
+
+def bullshit_level(post_text: str, clues: list[dict], candidates: list[dict], audit: dict | None, blocked_site: bool) -> dict:
+    """0..9000, a meme scale built from named parts so every point can be explained."""
+    parts = []
+    bait = sorted({m.group(0).strip()[:60] for m in BAIT_RX.finditer(post_text or "")})
+    if bait:
+        parts.append({"part": "bait phrasing in the post", "points": min(2500, 1200 + 400 * (len(bait) - 1)), "evidence": bait[:4]})
+    direct = [c for c in clues if c["kind"] in ("github_repo", "huggingface")]
+    top = candidates[0] if candidates else None
+    if not direct and not (top and top["confidence"] >= 0.35):
+        parts.append({"part": "no repository or model found behind the post", "points": 2500, "evidence": []})
+    elif not direct:
+        parts.append({"part": "source only inferred from search, no direct link", "points": 1000, "evidence": [top["id"]]})
+    if audit:
+        risk = audit.get("risk_score", 0)
+        if risk:
+            parts.append({"part": "static audit flags", "points": min(3500, risk * 40),
+                          "evidence": sorted(k for k in audit.get("categories", {}))[:8]})
+    total = min(9000, sum(p["points"] for p in parts))
+    if total >= 6500:
+        verdict = "BULLSHIT"
+    elif total >= 3500:
+        verdict = "OVERSOLD"
+    elif direct or (top and top["confidence"] >= 0.6):
+        verdict = "LIKELY REAL (check the evidence)"
+    else:
+        verdict = "UNVERIFIABLE"
+    if blocked_site and not post_text:
+        verdict = "UNREACHABLE"
+    return {"bullshit_level": total, "scale_max": 9000, "verdict": verdict, "parts": parts}
+
+
+# ============================================================== pipeline
+
+def _is_url(s: str) -> bool:
+    return bool(re.match(r"^https?://", s.strip(), re.I))
+
+
+def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = None, offline: bool = False,
+             do_audit: bool = True, out_dir: Path | None = None) -> dict:
+    urls = [x for x in inputs if _is_url(x)]
+    files = [Path(x) for x in inputs if not _is_url(x) and Path(x).is_file()]
+    texts = [x for x in inputs if not _is_url(x) and not Path(x).is_file()]
+    key = urls[0] if urls else (files[0].name if files else "pasted-text")
+    d = out_dir or (E.home() / "checks" / f"{_stamp()}_{_safe_name(key.split('/')[-1] or key)}")
+    d.mkdir(parents=True, exist_ok=True)
+    report: dict = {"input": inputs, "dir": d.as_posix(), "notes": [], "steps": []}
+    sources: dict[str, str] = {}
+    blocked_site = False
+
+    for u in urls:
+        why = E.blocked(u)
+        if why:
+            report.update({"status": "BLOCK", "note": why})
+            return report
+
+    if caption:
+        sources["pasted_caption"] = caption
+    if texts:
+        sources["pasted_text"] = "\n".join(texts)
+
+    # 1. post text through the fetch backends
+    if urls and not offline:
+        pg = fetch_page(urls[0], browser)
+        report["fetch"] = {"tried": pg.get("tried")}
+        if pg.get("ok"):
+            meta = pg.get("meta") or {}
+            sources["page"] = "\n".join([v for k, v in meta.items() if isinstance(v, str)] + [pg.get("text") or ""])[:60000]
+            report["fetch"]["backend"] = pg["backend"]
+        else:
+            blocked_site = True  # the post text could not be read; the report asks for pasted text or a screenshot
+            report["fetch"]["status"] = "BLOCKED_BY_SITE" if pg.get("blocked") else "NO_TEXT"
+            if pg.get("blocked"):
+                report["fetch"]["reason"] = pg["blocked"]
+    elif urls and offline:
+        report["notes"].append("offline: page not fetched")
+
+    # 2. clip
+    video = None
+    local_videos = [f for f in files if f.suffix.lower() in VIDEO_EXT]
+    images = [f for f in files if f.suffix.lower() in IMAGE_EXT]
+    if local_videos:
+        c = clip(str(local_videos[0]), d / "clip")
+    elif urls and not offline:
+        c = clip(urls[0], d / "clip", caption)
+    else:
+        c = {"status": "SKIPPED"}
+    report["clip"] = {k: v for k, v in c.items() if k not in ("description",)}
+    if c.get("video"):
+        video = Path(c["video"])
+    if c.get("status") == "BLOCKED_BY_SITE":
+        blocked_site = True
+    if c.get("description"):
+        sources["clip_description"] = c["description"]
+    st = subtitles_text(d / "clip")
+    if st:
+        sources["subtitles"] = st
+    elif video and E.have_module("faster_whisper"):
+        try:
+            if E.transcribe(video, d / "clip", "small"):
+                sources["transcript"] = (d / "clip" / "transcript.txt").read_text(encoding="utf-8", errors="replace")
+        except Exception as e:
+            report["notes"].append(f"transcript skipped: {type(e).__name__}")
+
+    # 3. frames + OCR
+    ocr_all = []
+    if video:
+        fr = extract_frames(video, d)
+        o = ocr_frames(Path(fr["dir"]), [k["file"] for k in fr["kept"]])
+        report["frames"] = {"kept": len(fr["kept"]), "near_duplicates_dropped": fr["near_duplicates_dropped"], "ocr_engine": o["engine"]}
+        if o["note"]:
+            report["notes"].append(o["note"])
+        ocr_all.append(o["text"])
+    if images:
+        eng = ocr_engine_name()
+        for im in images:
+            ocr_all.append(ocr_file(im))
+        report["screenshot"] = {"files": [i.name for i in images], "ocr_engine": eng}
+        if not eng:
+            report["notes"].append("no OCR engine for the screenshot; the model can read the image directly")
+    if any(ocr_all):
+        sources["ocr"] = "\n".join(ocr_all)
+
+    # 4. clues
+    clues = extract_clues(sources)
+    report["clues"] = clues[:40]
+    post_text = "\n".join(sources.values())
+
+    # 5. match
+    m = match(clues, offline=offline)
+    report["match"] = m
+
+    # 6. audit the best GitHub candidate if asked and possible
+    audit = None
+    top_gh = next((c for c in m["candidates"] if c["source"].startswith("github") and c["confidence"] >= 0.35), None)
+    if do_audit and top_gh and not offline:
+        try:
+            slug = E.parse_repo(top_gh["id"])
+            q = E.home() / "quarantine" / slug.replace("/", "__")
+            if not q.exists():
+                env = {**E.ENV, "GIT_LFS_SKIP_SMUDGE": "1", "GIT_TERMINAL_PROMPT": "0"}
+                code, _, err = E.run(["git", "-c", "core.symlinks=false", "clone", "--depth", "1", "--no-tags", "--recurse-submodules=no",
+                                      f"https://github.com/{slug}.git", str(q)], timeout=600, env=env)
+                if code != 0:
+                    report["notes"].append(f"quarantine clone failed: {err.strip()[-200:]}")
+            if q.exists():
+                audit = deep_audit(q, E.repo_facts(slug))
+                audit["repo"] = slug
+        except SystemExit as e:
+            report["notes"].append(str(e))
+    report["audit"] = None if audit is None else {k: audit[k] for k in ("repo", "verdict", "risk_score", "categories", "trust_signals", "executed", "note") if k in audit}
+
+    # 7. level
+    lvl = bullshit_level(post_text, clues, m["candidates"], audit, blocked_site)
+    report.update(lvl)
+    if blocked_site and not post_text.strip():
+        report["status"] = "BLOCKED_BY_SITE"
+        report["ask_user"] = "The site did not give the post without a login or check. Paste the post text (aibf check --caption \"...\") or attach a screenshot."
+    else:
+        report["status"] = "OK"
+    (d / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    (d / "report.md").write_text(render_markdown(report), encoding="utf-8")
+    return report
+
+
+def render_markdown(r: dict) -> str:
+    L = ["# AIBF report", ""]
+    if r.get("status") == "BLOCK":
+        return f"# AIBF report\n\nBLOCK: {r.get('note')}\n"
+    L.append(f"**BULLSHIT LEVEL: {r.get('bullshit_level', 0)} / 9000**. Verdict: **{r.get('verdict')}**")
+    L.append("")
+    if r.get("status") == "BLOCKED_BY_SITE":
+        L += ["BLOCKED_BY_SITE. " + r.get("ask_user", ""), ""]
+    if r.get("parts"):
+        L += ["| Part | Points | Evidence |", "|---|---|---|"]
+        for p in r["parts"]:
+            L.append(f"| {p['part']} | {p['points']} | {'; '.join(p['evidence'])[:200]} |")
+        L.append("")
+    cands = (r.get("match") or {}).get("candidates") or []
+    if cands:
+        L += ["## Candidates", "", "| # | Source | Candidate | Confidence | Evidence |", "|---|---|---|---|---|"]
+        for i, c in enumerate(cands[:5], 1):
+            L.append(f"| {i} | {c['source']} | {c['id']} | {c['confidence']} | {'; '.join(c['evidence'])[:220]} |")
+        L.append("")
+    a = r.get("audit")
+    if a:
+        L += [f"## Static audit of {a.get('repo')}: {a.get('verdict')} (risk {a.get('risk_score')}/100, executed: {a.get('executed')})", ""]
+        for k, v in (a.get("categories") or {}).items():
+            L.append(f"- **{k}** ({len(v)}): " + "; ".join(x[:120] for x in v[:3]))
+        for t in a.get("trust_signals") or []:
+            L.append(f"- trust: {t['signal']}: {t['detail']}")
+        L.append("")
+    if r.get("notes"):
+        L += ["## Notes", ""] + [f"- {n}" for n in r["notes"]]
+    return "\n".join(L) + "\n"
+
+
+# ============================================================== CLI
+
+def _add_common(p):
+    p.add_argument("--browser", choices=("auto",) + BACKENDS, default="auto", help="page-text backend (default: auto fallback)")
+    p.add_argument("--caption", help="post text you pasted; used when the site blocks the fetch")
+    p.add_argument("--offline", action="store_true", help="no network: use only local files and pasted text")
+    p.add_argument("--no-audit", action="store_true", help="skip the quarantine audit of the best match")
+    p.add_argument("--json", action="store_true", help="print JSON instead of the markdown report")
+    p.add_argument("--out", help="output folder")
+
+
+def cmd_check(args):
+    inputs = list(args.inputs)
+    if getattr(args, "file", None):
+        inputs.append(args.file)
+    if not inputs and not args.caption:
+        raise SystemExit("give a link, a video, a screenshot or pasted text")
+    r = pipeline(inputs, args.browser, args.caption, args.offline, not args.no_audit, Path(args.out) if args.out else None)
+    print(json.dumps(r, ensure_ascii=False, indent=2) if args.json else render_markdown(r))
+
+
+def cmd_clip(args):
+    d = Path(args.out) if args.out else E.home() / "clips" / f"{_stamp()}_{_safe_name(Path(args.source).name)}"
+    print(json.dumps(clip(args.source, d, args.caption), ensure_ascii=False, indent=2))
+
+
+def cmd_frames(args):
+    v = Path(args.video)
+    d = Path(args.out) if args.out else E.home() / "frames" / f"{_stamp()}_{_safe_name(v.stem)}"
+    fr = extract_frames(v, d, args.interval, args.cap)
+    o = ocr_frames(Path(fr["dir"]), [k["file"] for k in fr["kept"]])
+    clues = extract_clues({"ocr": o["text"]})
+    print(json.dumps({"frames": fr, "ocr": {"engine": o["engine"], "note": o["note"], "frames_with_text": len(o["frames"])}, "clues": clues}, ensure_ascii=False, indent=2))
+
+
+def cmd_match(args):
+    text = " ".join(args.terms)
+    p = Path(args.terms[0]) if len(args.terms) == 1 else None
+    if p and p.is_file():
+        raw = p.read_text(encoding="utf-8")
+        try:
+            j = json.loads(raw)
+            clues = j["clues"] if isinstance(j, dict) else j
+        except ValueError:
+            clues = extract_clues({"file": raw})
+    else:
+        clues = extract_clues({"text": text})
+    print(json.dumps(match(clues, offline=args.offline), ensure_ascii=False, indent=2))
+
+
+def cmd_deep_audit(args):
+    root = Path(args.path)
+    if not root.is_dir():
+        raise SystemExit(f"not a directory: {root}")
+    facts = {}
+    if args.repo and not args.offline:
+        facts = E.repo_facts(E.parse_repo(args.repo))
+    print(json.dumps(deep_audit(root, facts), ensure_ascii=False, indent=2))
+
+
+def register(sub):
+    c = sub.add_parser("check", help="one link in: fetch, clip, frames, OCR, clues, match, audit, BULLSHIT LEVEL")
+    c.add_argument("inputs", nargs="*")
+    _add_common(c)
+    c.set_defaults(fn=cmd_check)
+    k = sub.add_parser("clip", help="download a public clip with yt-dlp, or take a local video")
+    k.add_argument("source")
+    k.add_argument("--caption")
+    k.add_argument("--out")
+    k.set_defaults(fn=cmd_clip)
+    f = sub.add_parser("frames", help="scene-change keyframes, dedupe, OCR, clues")
+    f.add_argument("video")
+    f.add_argument("--interval", type=float, default=2.0)
+    f.add_argument("--cap", type=int, default=40)
+    f.add_argument("--out")
+    f.set_defaults(fn=cmd_frames)
+    m = sub.add_parser("match", help="rank GitHub, Hugging Face and web candidates for clues")
+    m.add_argument("terms", nargs="+")
+    m.add_argument("--offline", action="store_true")
+    m.set_defaults(fn=cmd_match)
+    d = sub.add_parser("deep-audit", help="static audit by category: malware patterns, telemetry, paid locks, typosquatting, trust")
+    d.add_argument("path")
+    d.add_argument("--repo", help="owner/name, to add trust signals from GitHub")
+    d.add_argument("--offline", action="store_true")
+    d.set_defaults(fn=cmd_deep_audit)
+
+
+KNOWN = {"fetch", "signals", "inventory", "have", "search", "repo", "quarantine", "audit", "ledger", "accounts", "doctor", "bans",
+         "check", "clip", "frames", "match", "deep-audit"}
+
+
+def rewrite_argv(argv: list[str]) -> list[str]:
+    """'aibf <url>' and 'aibf --browser http <url>' mean 'aibf check ...'."""
+    a = list(argv)
+    i = 0
+    while i < len(a) and a[i].startswith("-"):
+        if a[i] in ("-h", "--help", "--version"):
+            return a
+        i += 2 if a[i] in ("--browser", "--caption", "--out") else 1
+    if i < len(a) and a[i] not in KNOWN:
+        a.insert(i, "check")
+    return a

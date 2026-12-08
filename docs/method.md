@@ -117,6 +117,36 @@ An optional JSON blocklist (`AIBF_BLOCKLIST` file and/or `blocklist` in `config.
 
 `check` takes a claim and sources (URLs or `text_file` entries). It fetches public pages as text (loopback and private hosts refused, 3 MB cap, every URL through the blocklist gate) and does two mechanical things. First, it clusters sources into origins: same canonical URL, same publisher, wire or syndication markers with the same opening, near-duplicate or contained text, or one source that only re-reports another. Second, per source it checks that every number in the claim appears (units normalised, so 14T equals 14 trillion) and that the best two-sentence window covers the claim's content words, flagging contradiction cues in that window. Output is the number of supporting independent origins and a READ queue for anything not clearly supported; a person or the model reads each quoted window before a verdict. `selftest` runs offline.
 
+## One-link pipeline (`aibf_trace.py`)
+
+`check` (also the bare `aibf <url>`) chains: page text, clip, frames and OCR, clues, match, static audit, BULLSHIT LEVEL.
+
+**Fetch backends.** Order: Peektopus CLI (`text <url>`), Lightpanda (CDP when `LIGHTPANDA_CDP` is set, else its
+`fetch --dump markdown`), Scrapling plain `Fetcher` with `stealthy_headers=False`, plain HTTP. Only public CLI calls;
+no backend code is copied in. Walls are detected from HTTP 401/402/403/407/429/451 and from short pages with captcha,
+login, paywall or unavailable wording, and reported as `BLOCKED_BY_SITE`. Nothing retries with cookies or a different identity.
+
+**Frames.** Scene changes (`select='gt(scene,0.30)'`) plus a fixed interval (2 s), capped at 40 frames; near-duplicates
+removed by a 64-bit average hash (Hamming distance 4 or less).
+
+**Clues.** Regular expressions for GitHub and Hugging Face links, URLs, npm/pip/other install commands, CLI commands,
+owner/repo, README-like phrases and model names, each with a score; repeated clues gain a point per extra source.
+@handles are kept as `handle_search_term` only.
+
+**Ranking.** A direct GitHub link in the post scores highest; then an exact name match, then a name that contains the
+clue, then a plain search hit. Web results are capped lower than GitHub and Hugging Face results.
+
+**Deep audit.** Extends the base audit. Categories: ransomware, trojan/dropper, spyware/RAT, password-protected archive,
+obfuscation, install hooks, crypto miner, credential stealer, telemetry/phone-home, paid lock, decoy executables,
+binaries without source, typosquatting (one edit away from a popular package name), plus YARA and ClamAV when installed.
+Trust signals: very young repository, stars far above forks, archived, no recognised licence, binaries without source.
+Risk 0-100: BLOCK at 70, CAUTION at 30. Files are read, never run.
+
+**BULLSHIT LEVEL.** 0-9000, sum of named parts: bait phrasing (up to 2500), no repository or model found (2500) or
+source only inferred from search (1000), static audit flags (risk x 40, up to 3500). Verdicts: BULLSHIT from 6500,
+OVERSOLD from 3500, LIKELY REAL when a direct link or a confident match exists, otherwise UNVERIFIABLE; UNREACHABLE
+when the site blocked and no text was given.
+
 ## Figures
 
 `assets/hero.svg`, `assets/architecture.svg` and `assets/icon.svg` are hand-written SVG; the

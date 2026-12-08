@@ -147,6 +147,40 @@ The skill splits the job in two. `scripts/aibf.py` is a single-file Python engin
 
 The audit also lists `package.json` install hooks (`preinstall`, `install`, `postinstall`, `prepare`, `prepublish`), binaries, `SKILL.md` files, and `hooks.json`, `settings.json` and `plugin.json` files.
 
+## One link in: `aibf <url>`
+
+Paste the link to the post. The pipeline fetches the post text, grabs the public clip, takes keyframes, OCRs them,
+pulls out clues (repository names, install commands, text fragments, @handles as search terms only), matches them on
+GitHub, Hugging Face and optionally the web, runs a static audit on the best match in quarantine, and prints a
+BULLSHIT LEVEL from 0 to 9000 with the evidence behind every point.
+
+```bash
+python $A https://social.example/posts/123                 # same as: python $A check <url>
+python $A check <url> --browser http                       # force one backend
+python $A check --caption "pasted post text" --offline     # no network: pasted text only
+python $A check screenshot.png                             # a screenshot of the post
+python $A check saved-clip.mp4                             # a saved video
+```
+
+If the site blocks the request or asks for a login, the report says `BLOCKED_BY_SITE` and asks you for the pasted
+post text or a screenshot. AIBF does not log in, reuse cookies or sessions, solve CAPTCHAs or get around anti-bot checks.
+
+### Page-text backends
+
+`--browser auto` (default) tries the backends in this order and uses the first one that returns usable text. Each is
+optional. A backend that is not installed is skipped; one that hits a wall is recorded in the report and the next is tried.
+
+| Order | Backend | Install | How AIBF calls it |
+|---|---|---|---|
+| 1 | Peektopus (open core) | install the Peektopus CLI so `peektopus` is on `PATH`, or point `AIBF_PEEKTOPUS` at its script (a `.mjs` file is run with `node`). `npx` is used only if you set `AIBF_PEEKTOPUS_NPX=1` | `peektopus text <url>` |
+| 2 | Lightpanda | install the `lightpanda` binary. For CDP, start `lightpanda serve` and set `LIGHTPANDA_CDP=http://localhost:9222` | CDP (`Page.navigate`, then the page HTML) when `LIGHTPANDA_CDP` is set, else `lightpanda fetch --dump markdown <url>` |
+| 3 | Scrapling | `pip install scrapling` | plain `Fetcher.get(url, stealthy_headers=False)` only. Never `StealthyFetcher`, no Cloudflare/Turnstile solving, no fingerprint spoofing |
+| 4 | plain HTTP | built in (Python standard library) | one GET, http(s) only, 5 MB cap |
+
+Other optional tools: `yt-dlp` (clip and subtitles), `ffmpeg` (keyframes), `tesseract`, `rapidocr` or `easyocr` (OCR),
+`faster-whisper` (transcript when the clip has no subtitles), `gh` (GitHub search), `yara` (the curated rules in
+`scripts/rules/aibf.yar`; without it a Python mirror of the same rules runs), `clamscan` (optional).
+
 ## Configuration
 
 | Setting | Where | Default |
