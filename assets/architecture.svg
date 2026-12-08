@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 780" width="1200" height="780" role="img" aria-labelledby="t d">
+  <title id="t">How the firewall works</title>
+  <desc id="d">Pasted links go to fetch (engine), then look, resolve and verify (model), then compare with the inventory (engine). The model writes an integration plan; wanted repositories go to a quarantine with a static audit (engine); the user decides; only then the model forges. Verdicts are appended to a ledger that later fetches read.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#8a94a3"/>
+    </marker>
+    <style>
+      .h { font: 700 16px ui-sans-serif, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #f2f4f7; }
+      .b { font: 13.5px ui-sans-serif, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #c4ccd7; }
+      .m { font: 13px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #c4ccd7; }
+      .s { font: 12.5px ui-sans-serif, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #8a94a3; }
+      .box { fill: #1c232d; stroke-width: 2; }
+      .eng { stroke: #3fb5a3; }
+      .mod { stroke: #9b8cff; }
+      .usr { stroke: #f0b45b; }
+      .ar { stroke: #8a94a3; stroke-width: 2; fill: none; marker-end: url(#a); }
+    </style>
+  </defs>
+  <rect width="1200" height="780" rx="18" fill="#11151c"/>
+  <text x="30" y="50" class="h" style="font-size:22px">How it works</text>
+  <text x="30" y="74" class="s">Engine = scripts/aibf.py (deterministic, no model). Model = the SKILL.md workflow run by Claude. Nothing crosses the user gate without an explicit go.</text>
+
+  <!-- row A -->
+  <rect x="30" y="120" width="130" height="200" rx="12" class="box usr"/>
+  <text x="46" y="150" class="h">links</text>
+  <text x="46" y="176" class="b">pasted text,</text>
+  <text x="46" y="196" class="b">glued URLs are</text>
+  <text x="46" y="216" class="b">split, tracking</text>
+  <text x="46" y="236" class="b">params dropped</text>
+
+  <rect x="185" y="120" width="330" height="200" rx="12" class="box eng"/>
+  <text x="201" y="150" class="h">1 fetch</text>
+  <text x="201" y="176" class="b">yt-dlp: caption, public comments, media</text>
+  <text x="201" y="198" class="b">ffmpeg: frames, 3x3 contact sheets</text>
+  <text x="201" y="220" class="b">RapidOCR: text frames (up to 1 fps), slides</text>
+  <text x="201" y="242" class="b">faster-whisper: local transcript</text>
+  <text x="201" y="264" class="b">signals: bait, GitHub, installs, handles</text>
+  <text x="201" y="296" class="m">items/&lt;id&gt;/summary.json</text>
+
+  <rect x="540" y="120" width="300" height="200" rx="12" class="box mod"/>
+  <text x="556" y="150" class="h">2-4 look, resolve, verify</text>
+  <text x="556" y="176" class="b">text first, images second</text>
+  <text x="556" y="198" class="b">search, repo: gh CLI or GitHub API</text>
+  <text x="556" y="220" class="b">claim table: holds / partly / fails</text>
+  <text x="556" y="242" class="b">REAL, OVERSOLD, BULLSHIT,</text>
+  <text x="556" y="264" class="b">UNVERIFIABLE, UNREACHABLE</text>
+  <text x="556" y="296" class="m">verdict + value 0-10</text>
+
+  <rect x="865" y="120" width="305" height="200" rx="12" class="box eng"/>
+  <text x="881" y="150" class="h">5 compare</text>
+  <text x="881" y="176" class="b">inventory: skills, plugins, agents,</text>
+  <text x="881" y="198" class="b">MCP server names (never values),</text>
+  <text x="881" y="220" class="b">docs of configured project roots</text>
+  <text x="881" y="242" class="b">have &lt;keyword&gt;: where it already is</text>
+  <text x="881" y="296" class="m">HAVE / PARTIAL / NEW</text>
+
+  <path d="M160 220 H181" class="ar"/>
+  <path d="M515 220 H536" class="ar"/>
+  <path d="M840 220 H861" class="ar"/>
+  <path d="M1017 320 V360 H165 V396" class="ar"/>
+
+  <!-- row B -->
+  <rect x="30" y="400" width="270" height="180" rx="12" class="box mod"/>
+  <text x="46" y="430" class="h">6 integration plan</text>
+  <text x="46" y="456" class="b">grouped by theme</text>
+  <text x="46" y="478" class="b">TAKE WHOLE, CHERRY-PICK,</text>
+  <text x="46" y="500" class="b">EXTEND, MERGE N-&gt;1,</text>
+  <text x="46" y="522" class="b">WATCH, SKIP</text>
+
+  <rect x="325" y="400" width="345" height="180" rx="12" class="box eng"/>
+  <text x="341" y="430" class="h">7 quarantine + static audit</text>
+  <text x="341" y="456" class="b">git clone --depth 1, no tags, no submodules</text>
+  <text x="341" y="478" class="b">pattern hits split into code and docs</text>
+  <text x="341" y="500" class="b">vendored, minified, large, symlinked and</text>
+  <text x="341" y="522" class="b">OS-blocked files listed, not scanned</text>
+  <text x="341" y="556" class="m">"executed": false</text>
+
+  <rect x="695" y="400" width="200" height="180" rx="12" class="box usr"/>
+  <text x="711" y="430" class="h">user decides</text>
+  <text x="711" y="456" class="b">numbered decisions,</text>
+  <text x="711" y="478" class="b">recommendation first,</text>
+  <text x="711" y="500" class="b">pros and cons each</text>
+
+  <rect x="920" y="400" width="250" height="180" rx="12" class="box mod"/>
+  <text x="936" y="430" class="h">8 forge (only on go)</text>
+  <text x="936" y="456" class="b">one skill, an extension</text>
+  <text x="936" y="478" class="b">or a dedicated agent,</text>
+  <text x="936" y="500" class="b">built from the audited copy</text>
+  <text x="936" y="556" class="m">NOTICE.md</text>
+
+  <path d="M300 490 H321" class="ar"/>
+  <path d="M670 490 H691" class="ar"/>
+  <path d="M895 490 H916" class="ar"/>
+  <text x="907" y="478" text-anchor="middle" class="s">go</text>
+
+  <!-- ledger -->
+  <rect x="30" y="630" width="1140" height="80" rx="12" class="box" style="stroke:#4b5668"/>
+  <text x="46" y="660" class="h">9 ledger + account reputation</text>
+  <text x="46" y="686" class="b">ledger.jsonl in $AIBF_HOME. Verdicts are appended after the report; later fetches show the prior verdict and the account's history.</text>
+  <path d="M795 580 V626" class="ar"/>
+  <text x="805" y="610" class="s">ledger add</text>
+  <path d="M30 670 H14 V96 H350 V116" class="ar" stroke-dasharray="5 5"/>
+  <text x="360" y="112" class="s">prior verdicts</text>
+
+  <!-- legend -->
+  <rect x="30" y="738" width="14" height="14" rx="3" fill="#1c232d" stroke="#3fb5a3" stroke-width="2"/>
+  <text x="52" y="750" class="s">engine (aibf.py)</text>
+  <rect x="190" y="738" width="14" height="14" rx="3" fill="#1c232d" stroke="#9b8cff" stroke-width="2"/>
+  <text x="212" y="750" class="s">model (SKILL.md workflow)</text>
+  <rect x="400" y="738" width="14" height="14" rx="3" fill="#1c232d" stroke="#f0b45b" stroke-width="2"/>
+  <text x="422" y="750" class="s">user</text>
+</svg>

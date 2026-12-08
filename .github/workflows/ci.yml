@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Test
+        run: python -m pytest -ra
+      - name: Smoke run (offline)
+        run: |
+          export AIBF_HOME="$RUNNER_TEMP/aibf-home"
+          A=skills/ai-influencer-bullshit-firewall/scripts/aibf.py
+          python $A --version
+          python $A doctor
+          python $A bans
+          python skills/ai-influencer-bullshit-firewall/scripts/aibf_verify.py selftest
+          python $A signals --file examples/sample-post.txt
+          python examples/demo.py --check
+      - name: URL patterns against the current yt-dlp
+        run: |
+          python -m pip install yt-dlp
+          python -m pytest -ra tests/test_urls.py

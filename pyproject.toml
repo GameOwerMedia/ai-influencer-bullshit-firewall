@@ -1,0 +1,6 @@
+# Test configuration only. The skill is not a Python package: the engine is the single file
+# skills/ai-influencer-bullshit-firewall/scripts/aibf.py and has no required dependencies.
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# A leaked socket or file handle fails the run instead of printing a warning.
+filterwarnings = ["error::ResourceWarning"]

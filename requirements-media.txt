@@ -1,0 +1,7 @@
+# Optional media tools. Versions are the ones the engine was last run with.
+# yt-dlp is deliberately a floor, not a pin: platform extractors break and get fixed often,
+# so keep it current (pip install -U yt-dlp).
+yt-dlp>=2026.08.19
+faster-whisper>=1.2.1
+rapidocr>=3.10.0
+onnxruntime>=1.24.4

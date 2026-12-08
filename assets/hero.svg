@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 380" width="1200" height="380" role="img" aria-labelledby="t d">
+  <title id="t">AI Influencer Bullshit Firewall</title>
+  <desc id="d">A social post that says "Comment MOTION and I'll DM you the link" hits a firewall. On the other side: the real repository, a verdict with evidence, and a quarantine audit.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#11151c"/>
+      <stop offset="1" stop-color="#1a2029"/>
+    </linearGradient>
+    <pattern id="bricks" width="40" height="24" patternUnits="userSpaceOnUse">
+      <rect width="40" height="24" fill="#2a1f1c"/>
+      <path d="M0 0.5H40M0 12.5H40M20 0.5V12.5M0.5 12.5V24.5M40 12.5V24.5" stroke="#c2553a" stroke-width="1.4" fill="none"/>
+    </pattern>
+  </defs>
+  <rect width="1200" height="380" rx="18" fill="url(#bg)"/>
+
+  <!-- title -->
+  <text x="60" y="78" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="38" font-weight="700" fill="#f2f4f7">AI Influencer Bullshit Firewall</text>
+  <text x="60" y="114" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="18" fill="#a9b3c1">Read the post so you do not have to comment. Find the real repository. Judge it on evidence. Audit before install.</text>
+
+  <!-- post card -->
+  <g transform="translate(60 150)">
+    <rect width="330" height="190" rx="14" fill="#232a35" stroke="#3a4453"/>
+    <circle cx="30" cy="30" r="13" fill="#4b5668"/>
+    <text x="52" y="35" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15" fill="#d7dde6">@acme.studio</text>
+    <rect x="18" y="56" width="294" height="62" rx="8" fill="#2d3542"/>
+    <text x="32" y="82" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15" fill="#f2f4f7">"This free skill replaces</text>
+    <text x="32" y="104" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15" fill="#f2f4f7">your whole motion team"</text>
+    <text x="18" y="146" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#f0b45b">Comment "MOTION" and</text>
+    <text x="18" y="168" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#f0b45b">I'll DM you the link</text>
+  </g>
+
+  <!-- arrow into wall -->
+  <path d="M400 245 H470" stroke="#6b7686" stroke-width="3" fill="none" stroke-dasharray="6 6"/>
+  <path d="M466 237 L478 245 L466 253" stroke="#6b7686" stroke-width="3" fill="none"/>
+
+  <!-- firewall -->
+  <rect x="490" y="150" width="96" height="190" rx="6" fill="url(#bricks)" stroke="#c2553a" stroke-width="2"/>
+  <text x="538" y="365" text-anchor="middle" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#a9b3c1">read-only, no login</text>
+
+  <!-- arrow out -->
+  <path d="M596 245 H660" stroke="#6b7686" stroke-width="3" fill="none"/>
+  <path d="M656 237 L668 245 L656 253" stroke="#6b7686" stroke-width="3" fill="none"/>
+
+  <!-- verdict card -->
+  <g transform="translate(680 150)">
+    <rect width="460" height="190" rx="14" fill="#1f2a2a" stroke="#2f5d57"/>
+    <text x="22" y="36" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" fill="#7fb8ad">source</text>
+    <text x="112" y="36" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" fill="#cfe8e2">github.com/acme-fictional/motion-kit</text>
+    <text x="22" y="64" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" fill="#7fb8ad">evidence</text>
+    <text x="112" y="64" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" fill="#cfe8e2">ocr at00m14s, README line 12</text>
+    <text x="22" y="92" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" fill="#7fb8ad">have</text>
+    <text x="112" y="92" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" fill="#cfe8e2">PARTIAL (skill: frame-maker)</text>
+    <text x="22" y="120" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" fill="#7fb8ad">audit</text>
+    <text x="112" y="120" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" fill="#cfe8e2">CAUTION: spawns ffmpeg</text>
+    <rect x="22" y="140" width="112" height="32" rx="6" fill="#f0b45b"/>
+    <text x="78" y="162" text-anchor="middle" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1a1a1a">OVERSOLD</text>
+    <text x="150" y="162" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15" fill="#cfe8e2">value 6/10 · plan: CHERRY-PICK</text>
+  </g>
+  <text x="1140" y="365" text-anchor="end" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7686">fictional example</text>
+</svg>

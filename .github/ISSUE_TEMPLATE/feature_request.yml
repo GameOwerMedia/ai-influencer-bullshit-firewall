@@ -1,0 +1,27 @@
+name: Feature request
+description: Suggest an improvement to the engine, the audit or the workflow.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what gets in the way?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: For new audit patterns, include an inert example string that should match and one that should not.
+    validations:
+      required: true
+  - type: checkboxes
+    id: rules
+    attributes:
+      label: Hard rules
+      options:
+        - label: The proposal keeps the skill read-only on social platforms (no login, no posting, no messaging).
+          required: true
+        - label: The proposal never runs code from quarantine without the user's explicit go.
+          required: true

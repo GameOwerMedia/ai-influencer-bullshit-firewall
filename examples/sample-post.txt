@@ -1,0 +1,6 @@
+Stop paying for animation tools. This free Claude skill turns a prompt into motion graphics.
+Comment "MOTION" and I'll send you the full guide in your DMs.
+Built on github.com/acme-fictional/motion-kit (fork of acme-fictional/motion-core)
+Install: npx -y motion-kit@latest init
+Credit: @acme.studio #ClaudeCode #AItools
+More at https://example.com/blog/motion-kit?utm_source=ig

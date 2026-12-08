@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="AI Influencer Bullshit Firewall icon">
+  <defs>
+    <pattern id="bricks" width="64" height="40" patternUnits="userSpaceOnUse" x="96" y="136">
+      <rect width="64" height="40" fill="#2a1f1c"/>
+      <path d="M0 1H64M0 21H64M32 1V21M1 21V41M64 21V41" stroke="#c2553a" stroke-width="3" fill="none"/>
+    </pattern>
+  </defs>
+  <rect width="512" height="512" fill="#11151c"/>
+  <rect x="96" y="136" width="320" height="240" rx="14" fill="url(#bricks)" stroke="#c2553a" stroke-width="6"/>
+  <circle cx="256" cy="256" r="74" fill="#11151c" stroke="#f0b45b" stroke-width="10"/>
+  <path d="M218 258 L246 286 L298 230" stroke="#3fb5a3" stroke-width="16" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

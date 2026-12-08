@@ -1,0 +1,24 @@
+{
+  "name": "aibf",
+  "version": "0.1.0",
+  "description": "AI Influencer Bullshit Firewall: read-only triage of AI-tool hype on social media. Reads the post, frames and comments, finds the real repository, gives an evidence-based verdict, checks what you already have, and audits code in quarantine before anything is installed.",
+  "author": {
+    "name": "OverJK",
+    "url": "https://github.com/GameOwerMedia"
+  },
+  "homepage": "https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall",
+  "repository": "https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall",
+  "license": "MIT",
+  "keywords": [
+    "claude-code",
+    "skill",
+    "social-media",
+    "fact-checking",
+    "osint",
+    "supply-chain",
+    "static-analysis",
+    "ocr",
+    "transcription"
+  ],
+  "icon": ".claude-plugin/icon.png"
+}

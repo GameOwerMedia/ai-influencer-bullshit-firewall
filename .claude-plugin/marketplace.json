@@ -1,0 +1,31 @@
+{
+  "name": "ai-influencer-bullshit-firewall",
+  "owner": {
+    "name": "OverJK",
+    "url": "https://github.com/GameOwerMedia"
+  },
+  "metadata": {
+    "description": "AI Influencer Bullshit Firewall: evidence-based triage of AI-tool posts on social media, with a quarantine audit before anything is installed.",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "aibf",
+      "source": "./",
+      "description": "Read-only triage of AI-tool hype on social media: finds the real repository, gives an evidence-based verdict, checks what you already have, and audits code in quarantine before anything is installed.",
+      "version": "0.1.0",
+      "author": {
+        "name": "OverJK"
+      },
+      "license": "MIT",
+      "keywords": [
+        "claude-code",
+        "skill",
+        "social-media",
+        "fact-checking",
+        "supply-chain"
+      ],
+      "category": "security"
+    }
+  ]
+}

@@ -1,0 +1,124 @@
+# Method notes
+
+These notes expand the [How it works](../README.md#how-it-works) section. Function names refer to
+`skills/ai-influencer-bullshit-firewall/scripts/aibf.py`.
+
+## Division of labour
+
+The engine is deterministic and model-free. Everything it produces is a file a person can open:
+text, JPEG frames, JSON. The model works only on those files and on what it looks up (GitHub,
+the web). This keeps the expensive and fallible step (judgement) separate from the cheap and
+repeatable one (collection), and makes every verdict traceable to a file on disk.
+
+## Link handling (`split_urls`, `normalize`, `item_id`)
+
+- People paste links without separators, often glued to the previous link's query string. A space
+  is inserted before every `http://` or `https://` that is not already preceded by whitespace, then
+  URLs are matched and deduplicated in order. Trailing `.`, `,` and `;` are stripped.
+- The canonical form is `https://<host><path>/` plus the kept parameters in sorted order. The host
+  loses `www.` and `m.`, except TikTok, whose yt-dlp extractor only matches `www.tiktok.com`. X media
+  suffixes (`/status/<id>/video/1`, `/photo/2`) are removed so the post and its media share a key.
+- Kept parameters: `v`, `t`, `list`, `img_index`, `story_fbid`, `id`, `fbid`. `img_index` is turned
+  into a `focus_slide` hint and removed from the key, so the same carousel opened at different
+  slides is one item.
+- The item id is `<platform>-<post id>` when a post id can be read from the path (`/p/`, `/reel/`,
+  `/shorts/`, `/status/`, `/video/`, `/share/r/`...) or from YouTube's `v=`, else a 10-character
+  SHA-1 prefix of the canonical URL.
+
+The canonical URL is also the ledger key, so `ledger check` finds a verdict however the link was
+pasted. A test checks that normalised URLs still match a yt-dlp extractor (when yt-dlp is installed).
+
+## Evidence collection (`fetch_one`)
+
+| Kind | What is collected |
+|---|---|
+| video | metadata, public comments, 3x3 contact sheets of up to 18 evenly spaced frames, OCR frames at up to 1 fps (capped at 150 per video), transcript |
+| carousel / image | metadata, public comments, every slide (largest thumbnail), OCR of every slide, contact sheets; video slides get their own OCR frames and transcript, the focus slide first, at most 10 |
+
+- Comments are sorted with the author's own replies first, then by likes, and capped at 60.
+- OCR keeps results with a confidence of at least 0.6 and drops a frame whose text is more than 85%
+  similar (difflib ratio) to the previous kept frame, so a title held on screen for five seconds is
+  kept once. Frames without new text are deleted; kept frames are renamed `atMMmSSs_tNNNN.jpg`.
+- Transcription uses faster-whisper with voice-activity filtering, CUDA float16 when available,
+  else CPU int8. A transcript already on disk is reused on `--refresh`.
+- Missing tools do not stop a run: `media_notes` writes what was skipped into the item's `notes`.
+- yt-dlp always runs as `yt-dlp --ignore-config --no-cookies --no-cookies-from-browser --no-exec
+  --no-batch-file --no-warnings <options> -- <url>` (`ytdlp_cmd`), so no user or system yt-dlp
+  config (cookies, `--exec`, netrc) applies and the URL can never be parsed as an option. Video
+  downloads are capped with `--max-filesize 500M`.
+- Slide and thumbnail URLs come from page metadata and are untrusted. `download` accepts only
+  http(s), follows only http(s) redirects, stops at 20 MB and 60 seconds, and never leaves a
+  partial file behind.
+
+## Signals (`signals`)
+
+Regular expressions over the concatenated caption, comments, OCR and transcript:
+
+- **bait**: `comment|type` followed by an upper-case code word (the keyword is case-insensitive, the
+  code word is not, so "comment below" does not match), "link in bio", "in your DMs", "I'll send/DM",
+  "send you the", "full/free guide", "follow @x for". Extra patterns come from `config.json`.
+- **github**: `github.com/<owner>/<repo>` with `.git` removed.
+- **owner_repo_candidates**: bare `owner/repo` strings that are not GitHub links already, not
+  domain paths and not numeric owners (dates, fractions). Up to 20; they are candidates, not facts.
+- **installs**: the package after `npx`, `npm i|install`, `pip install`, `uvx`, `brew install`,
+  `cargo install`, skipping flags.
+- **urls**, **handles**, **hashtags** (lower-cased, deduplicated).
+
+## Inventory (`cmd_inventory`, `cmd_have`)
+
+`inventory` reads `<CLAUDE_CONFIG_DIR or ~/.claude>/skills/*/SKILL.md`, the plugin cache
+(`plugins/cache/<marketplace>/<plugin>/<version>/skills/*/SKILL.md`), `installed_plugins.json`,
+`agents/*.md`, and the MCP server names in `.claude.json`, `settings.json` and the current
+directory's `.mcp.json`. For each first-level folder of each project root it records the first
+README line and indexes up to 300 matching files (README, manifests, `SKILL.md`, `CLAUDE.md`,
+`AGENTS.md`, `docs/*.md`, `tools/*`, `scripts/*`, plus `index_globs`) to a depth of 3, at most
+20,000 characters per file and about 400,000 per project. `have` then searches skills, plugins and
+agents directly and the project index case-insensitively.
+
+## Quarantine and audit (`cmd_quarantine`, `audit_tree`)
+
+Clone: `git -c core.symlinks=false clone -c core.symlinks=false --depth 1 --no-tags
+--recurse-submodules=no`, with `GIT_LFS_SKIP_SMUDGE=1` and `GIT_TERMINAL_PROMPT=0`.
+
+Walk: `os.walk` without following symlinked directories; `.git` is skipped; symlinked files and
+directories are listed under `symlinks_not_followed` and never read. Per file:
+
+1. binaries (by extension) are listed;
+2. files over 2 MB are listed under `large_files_not_scanned` and not read (an evasion route:
+   treat them as unaudited);
+3. only known text extensions are read;
+4. vendored code (`vendor/`, `third_party/`, `node_modules/`, `*.min.*`) is listed, not scanned;
+5. a read error (on Windows, often an antivirus quarantining the file) is listed under
+   `blocked_by_os_or_antivirus`;
+6. every pattern is matched case-insensitively; gaps inside patterns are bounded (at most a few
+   hundred characters, never across a line), so a file of repeated openers such as `urlopen(`
+   cannot make the scan quadratic; `.md`, `.txt` and `.html` hits go to the `docs`
+   bucket, all others to `code`; each bucket keeps the first 25 hits with file, line and 40
+   characters of context on either side. `secrets_in_repo` hits carry no context: the match is
+   cut to its first 4 characters plus `...[redacted]`, so a found secret is never copied into the
+   report or the model's context.
+
+The report adds install hooks from every `package.json`, the licence file, `SKILL.md` files, hook
+and plugin manifests, the head commit, and the GitHub facts. It never runs anything and says so
+(`"executed": false`).
+
+## Ledger (`cmd_ledger`, `reputation`)
+
+`ledger.jsonl` is append-only, one JSON object per line. `ledger add` normalises each `url` and
+adds today's date if missing. `reputation` counts verdicts per account; `fetch` prints that count
+next to each item and attaches the latest prior verdict for the same canonical URL. Damaged lines
+are skipped, not fatal.
+
+## Blocklist (`blocked`, `bans`)
+
+An optional JSON blocklist (`AIBF_BLOCKLIST` file and/or `blocklist` in `config.json`, merged) holds owners, repository names, `owner/name` patterns and domains. `blocked(text)` takes a URL, a host/path, a `git@` remote or a bare `owner/repo`, strips `git+` and quotes, maps code hosts (github, raw and codeload, the API, GitLab, Bitbucket, container registries) to a slug and matches it. It is called before every network call: `fetch_one`, `repo`, `search` results, `quarantine`, `gh_api` and `ledger check`. A mention in a caption is not an access, so `signals` keeps the text and lists blocked names under `banned`. An unreadable file prints one warning and the config blocklist still applies; with nothing configured nothing is blocked.
+
+## Source independence (`aibf_verify.py`)
+
+`check` takes a claim and sources (URLs or `text_file` entries). It fetches public pages as text (loopback and private hosts refused, 3 MB cap, every URL through the blocklist gate) and does two mechanical things. First, it clusters sources into origins: same canonical URL, same publisher, wire or syndication markers with the same opening, near-duplicate or contained text, or one source that only re-reports another. Second, per source it checks that every number in the claim appears (units normalised, so 14T equals 14 trillion) and that the best two-sentence window covers the claim's content words, flagging contradiction cues in that window. Output is the number of supporting independent origins and a READ queue for anything not clearly supported; a person or the model reads each quoted window before a verdict. `selftest` runs offline.
+
+## Figures
+
+`assets/hero.svg`, `assets/architecture.svg` and `assets/icon.svg` are hand-written SVG; the
+example data in them is fictional. `.claude-plugin/icon.png` is a 512x512 render of
+`assets/icon.svg` taken with a headless Chromium screenshot, with all PNG metadata chunks removed.

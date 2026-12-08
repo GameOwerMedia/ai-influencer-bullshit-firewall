@@ -1,0 +1,19 @@
+# Contributing
+
+Thanks for helping. Keep changes small and focused.
+
+1. Open an issue first for anything larger than a fix, so we can agree on the approach.
+2. Run the tests: `python -m pip install -r requirements-dev.txt && python -m pytest`.
+   If you change the engine's output, regenerate the demo with `python examples/demo.py`.
+3. Tests must stay offline: no network, no model, no optional media tools. Mock them.
+4. Test fixtures that exercise the audit must be **inert**: strings that only match a pattern,
+   never working payloads, real webhooks or real credentials. Assemble secret-shaped strings at
+   run time so scanners do not flag the source.
+5. Examples use fictional accounts (`acme`), `example.com` and reserved domains. Do not name
+   real accounts or repositories as BULLSHIT anywhere in this repository.
+6. The engine stays a single file with no required third-party dependencies, and runs on
+   Windows, macOS and Linux.
+7. Never add code that writes to a social platform or logs in to one.
+
+By contributing you agree that your work is released under the MIT License and that you follow
+the [Code of Conduct](CODE_OF_CONDUCT.md).
