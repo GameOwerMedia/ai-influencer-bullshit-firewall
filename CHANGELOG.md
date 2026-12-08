@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Visual polish: meme hero banner, six drawn memes, one-link demo with flag stamps, how-it-works diagram, README with quick start, comparison and FAQ, issue and pull request templates.
+- Report header line "Flags" (LINK-BAIT, NO REPO, REAL REPO FOUND, audit verdict).
 - One-link pipeline: `aibf <url>` (same as `aibf check <url>`) fetches the post, the public clip, keyframes and OCR,
   extracts clues, matches GitHub, Hugging Face and optional web search, audits the best match statically and prints a
   BULLSHIT LEVEL report. Accepts pasted text, a screenshot or a saved video as fallbacks.
@@ -14,6 +16,8 @@ All notable changes to this project are documented here. The format follows
   plain HTTP. Chosen with `--browser auto|peektopus|lightpanda|scrapling|http`.
 - Commands `clip`, `frames`, `match` and `deep-audit`.
 - Curated YARA ruleset `scripts/rules/aibf.yar` with a Python mirror when `yara` is not installed.
+- Screenshot fallback: when the yt-dlp download fails, is blocked or finds no video (or with `--screenshots`), the post is opened in a headless browser; a full-page screenshot and the video element every N seconds go through the same dedupe, OCR and clue path as frames. Standalone: `aibf shots <url>`.
+- Opt-in stealth mode (`--stealth` or `AIBF_STEALTH=1`, off by default): Scrapling's StealthyFetcher with its Cloudflare/Turnstile handling is tried first; applies to page text and screenshots. Never used by `auto` without the flag. No logins, paywalls, cookies, sessions or CAPTCHA-solving services.
 - `BLOCKED_BY_SITE` when a site blocks or needs a login, with a request for pasted text or a screenshot.
 
 ## [0.1.0] - 2026-12-08

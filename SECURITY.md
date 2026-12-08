@@ -29,6 +29,10 @@ Please report privately through
 Do not include working malware; describe the pattern or attach an inert reproduction.
 You can expect a first response within 7 days.
 
+## Contact
+
+You can also write to (contact via GitHub) with the subject "SECURITY: ai-influencer-bullshit-firewall". Please do not send secrets or exploit code in the first message; describe the issue and wait for a reply.
+
 ## Supported versions
 
 Only the latest release receives fixes.

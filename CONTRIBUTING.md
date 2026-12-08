@@ -17,3 +17,10 @@ Thanks for helping. Keep changes small and focused.
 
 By contributing you agree that your work is released under the MIT License and that you follow
 the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Pull requests
+
+- Run the tests first: `python -m pytest`
+- Fill in the pull request template; keep the change small and say why it is needed.
+- Open an issue first for anything larger than a fix, so the approach can be agreed.
+- Be kind: see the [Code of Conduct](CODE_OF_CONDUCT.md).
