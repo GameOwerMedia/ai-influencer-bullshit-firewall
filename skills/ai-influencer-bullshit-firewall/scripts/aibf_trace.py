@@ -6,8 +6,10 @@ Sub-commands added to aibf.py (and the bare form "aibf <url>"):
   frames <video>                          scene-change keyframes, dedupe, OCR
   match <clues.json | text>               GitHub, Hugging Face and optional web search, ranked
 
-Read-only. No login, no cookies, no session reuse, no CAPTCHA or anti-bot bypass. A site that
-blocks or wants a login gives BLOCKED_BY_SITE and the pipeline asks for pasted text or a screenshot.
+Read-only. No login, no cookies, no session reuse, no third-party CAPTCHA-solving service, no paywall or account
+bypass. A site that blocks or wants a login gives BLOCKED_BY_SITE and the pipeline asks for pasted text or a
+screenshot. The one opt-in exception is --stealth (or AIBF_STEALTH=1): Scrapling's StealthyFetcher, which includes its
+own Cloudflare/Turnstile handling, tried first. It is off by default and never used by "auto" without that flag.
 Nothing from a matched repository is executed.
 """
 from __future__ import annotations
@@ -124,7 +126,18 @@ def _peektopus_argv() -> list[str] | None:
     return None
 
 
+def stealth_enabled(flag: bool = False) -> bool:
+    """Stealth fetching is opt-in: only the --stealth flag or AIBF_STEALTH=1 turns it on."""
+    return bool(flag) or os.environ.get("AIBF_STEALTH", "").strip() == "1"
+
+
+STEALTH_HINT = ("Some blocks are bot checks rather than a login. --stealth (or AIBF_STEALTH=1) tries Scrapling's StealthyFetcher "
+                "first; it is opt-in, at your own responsibility, and may violate the platform's terms (see README, 'Stealth mode').")
+
+
 def backend_available(name: str) -> bool:
+    if name == "stealth":
+        return E.have_module("scrapling")
     if name == "peektopus":
         return _peektopus_argv() is not None or (_which("npx") is not None and os.environ.get("AIBF_PEEKTOPUS_NPX") == "1")
     if name == "lightpanda":
@@ -283,7 +296,7 @@ def fetch_lightpanda(url: str) -> dict:
 
 
 def fetch_scrapling(url: str) -> dict:
-    """Plain Fetcher only, with its stealth headers switched off. Never StealthyFetcher."""
+    """Plain Fetcher only, with its stealth headers switched off. The stealth variant is a separate opt-in backend."""
     try:
         from scrapling.fetchers import Fetcher
     except Exception as e:
@@ -298,6 +311,28 @@ def fetch_scrapling(url: str) -> dict:
         return {"ok": bool(text or meta), "backend": "scrapling", "text": text, "meta": meta, "status": status}
     except Exception as e:
         return {"ok": False, "backend": "scrapling", "error": f"{type(e).__name__}: {e}"[:300]}
+
+
+def fetch_scrapling_stealth(url: str) -> dict:
+    """OPT-IN. Scrapling's StealthyFetcher with its built-in Cloudflare/Turnstile solving. Only reached when stealth is
+    enabled (--stealth or AIBF_STEALTH=1). No cookies, no stored session, no login, no third-party solving service."""
+    try:
+        from scrapling.fetchers import StealthyFetcher
+    except Exception as e:
+        return {"ok": False, "backend": "stealth", "error": f"scrapling not installed ({type(e).__name__}); pip install scrapling[fetchers] then scrapling install"}
+    try:
+        try:
+            page = StealthyFetcher.fetch(url, headless=True, solve_cloudflare=True, network_idle=True)
+        except TypeError:
+            page = StealthyFetcher.fetch(url, headless=True)
+        raw = getattr(page, "html_content", None) or str(getattr(page, "body", "") or "")
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", "replace")
+        status = getattr(page, "status", None)
+        text, meta = html_to_text(raw)
+        return {"ok": bool(text or meta), "backend": "stealth", "text": text, "meta": meta, "status": status}
+    except Exception as e:
+        return {"ok": False, "backend": "stealth", "error": f"{type(e).__name__}: {e}"[:300]}
 
 
 def fetch_http(url: str) -> dict:
@@ -318,16 +353,21 @@ def fetch_http(url: str) -> dict:
     return {"ok": True, "backend": "http", "text": text, "meta": meta, "status": status}
 
 
-FETCHERS = {"peektopus": fetch_peektopus, "lightpanda": fetch_lightpanda, "scrapling": fetch_scrapling, "http": fetch_http}
+FETCHERS = {"peektopus": fetch_peektopus, "lightpanda": fetch_lightpanda, "scrapling": fetch_scrapling, "http": fetch_http,
+            "stealth": fetch_scrapling_stealth}
 
 
-def fetch_page(url: str, browser: str = "auto") -> dict:
-    """Try the backends in order; stop at the first that returns usable text. Walls are reported, not bypassed."""
+def fetch_page(url: str, browser: str = "auto", stealth: bool = False) -> dict:
+    """Try the backends in order; stop at the first that returns usable text. Login and paywall walls are reported,
+    never bypassed. With stealth enabled (opt-in), Scrapling's StealthyFetcher goes first, then the rest in order."""
     order = list(BACKENDS) if browser == "auto" else [browser]
+    use_stealth = stealth_enabled(stealth)
+    if use_stealth:
+        order = ["stealth"] + order
     tried = []
     blocked_reason = None
     for name in order:
-        if browser == "auto" and not backend_available(name):
+        if (browser == "auto" or name == "stealth") and not backend_available(name):
             tried.append({"backend": name, "result": "not installed"})
             continue
         r = FETCHERS[name](url)
@@ -347,7 +387,10 @@ def fetch_page(url: str, browser: str = "auto") -> dict:
         tried.append({"backend": name, "result": r.get("blocked") or r.get("error") or "failed"})
         if r.get("blocked"):
             blocked_reason = r["blocked"]
-    return {"ok": False, "tried": tried, "blocked": blocked_reason}
+    out = {"ok": False, "tried": tried, "blocked": blocked_reason, "stealth": use_stealth}
+    if blocked_reason and not use_stealth:
+        out["hint"] = STEALTH_HINT
+    return out
 
 
 # ============================================================== clip
@@ -418,8 +461,11 @@ def _scene_times(video: Path, threshold: float = 0.30) -> list[float]:
 
 
 def _ahash_bytes(video_or_img: Path) -> bytes:
-    r = subprocess.run(["ffmpeg", "-v", "error", "-i", str(video_or_img), "-vf", "scale=8:8,format=gray", "-frames:v", "1",
-                        "-f", "rawvideo", "-"], capture_output=True, timeout=60)
+    try:
+        r = subprocess.run(["ffmpeg", "-v", "error", "-i", str(video_or_img), "-vf", "scale=8:8,format=gray", "-frames:v", "1",
+                            "-f", "rawvideo", "-"], capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return b""  # no ffmpeg: nothing is deduplicated, nothing breaks
     return r.stdout[:64]
 
 
@@ -1026,6 +1072,193 @@ def bullshit_level(post_text: str, clues: list[dict], candidates: list[dict], au
     return {"bullshit_level": total, "scale_max": 9000, "verdict": verdict, "parts": parts}
 
 
+# ============================================================== screenshot fallback
+
+def dedupe_images(files: list[Path], max_dist: int = 4) -> tuple[list[Path], int]:
+    """Drop near-duplicate images (64-bit average hash), the same rule extract_frames uses for video frames."""
+    kept, hashes, dropped = [], [], 0
+    for f in files:
+        h = _ahash_bytes(f)
+        if h and any(_hamming(h, o) <= max_dist for o in hashes):
+            dropped += 1
+            continue
+        if h:
+            hashes.append(h)
+        kept.append(f)
+    return kept, dropped
+
+
+def capture_page(page, out_dir: Path, interval: float = 2.0, max_seconds: float = 60.0, cap: int = 60) -> dict:
+    """Work on a Playwright-style page: a full-page screenshot, then, while the first video element plays muted, a
+    screenshot of that element every interval seconds, up to the video length or max_seconds. No login, no cookies."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    res: dict = {"full_page": None, "element_shots": [], "video": False, "notes": []}
+    try:
+        html = page.content() or ""
+    except Exception:
+        html = ""
+    text, meta = html_to_text(html)
+    wall = classify_block(chr(10).join([*meta.values(), text]))
+    if wall:
+        res["blocked"] = wall
+        return res
+    full = out_dir / "page_full.png"
+    page.screenshot(path=str(full), full_page=True)
+    if full.exists():
+        res["full_page"] = full.as_posix()
+    el = page.query_selector("video")
+    if not el:
+        res["notes"].append("no video element on the page: full-page screenshot only")
+        return res
+    res["video"] = True
+    try:
+        el.evaluate("v => { v.muted = true; v.autoplay = true; const p = v.play(); if (p && p.catch) p.catch(() => {}); }")
+    except Exception as e:
+        res["notes"].append(f"could not start the video: {type(e).__name__}")
+    limit = float(max_seconds)
+    try:
+        dur = el.evaluate("v => v.duration")
+        if isinstance(dur, (int, float)) and 0 < dur < float("inf"):
+            limit = min(limit, float(dur))
+    except Exception:
+        pass
+    t, n = 0.0, 0
+    while t <= limit and n < cap:
+        f = out_dir / f"video_{n:03d}_at{int(t // 60):02d}m{int(t % 60):02d}s.png"
+        try:
+            el.screenshot(path=str(f))
+        except Exception as e:
+            res["notes"].append(f"element screenshot failed at {t:.0f}s: {type(e).__name__}")
+            break
+        if f.exists():
+            res["element_shots"].append(f.as_posix())
+        n += 1
+        page.wait_for_timeout(int(interval * 1000))
+        t += interval
+        try:
+            if el.evaluate("v => v.ended"):
+                break
+        except Exception:
+            pass
+    return res
+
+
+def shots_scrapling(url: str, out_dir: Path, interval: float, max_seconds: float, stealth_mode: bool) -> dict:
+    """Playwright through Scrapling: DynamicFetcher, or (opt-in) StealthyFetcher. The page action does the screenshots."""
+    name = "stealth" if stealth_mode else "scrapling"
+    try:
+        if stealth_mode:
+            from scrapling.fetchers import StealthyFetcher as Fetch
+            extra = {"solve_cloudflare": True}
+        else:
+            from scrapling.fetchers import DynamicFetcher as Fetch
+            extra = {}
+    except Exception as e:
+        return {"ok": False, "backend": name, "error": f"scrapling not installed ({type(e).__name__}); pip install scrapling[fetchers] then scrapling install"}
+    holder: dict = {}
+
+    def action(page):
+        holder.update(capture_page(page, out_dir, interval, max_seconds))
+        return page
+
+    try:
+        try:
+            Fetch.fetch(url, headless=True, network_idle=True, page_action=action,
+                        timeout=int((max_seconds + 30) * 1000), **extra)
+        except TypeError:
+            Fetch.fetch(url, headless=True, page_action=action, **extra)
+    except Exception as e:
+        return {"ok": False, "backend": name, "error": f"{type(e).__name__}: {e}"[:300]}
+    if not holder:
+        return {"ok": False, "backend": name, "error": "the page action did not run"}
+    return dict(holder, ok=True, backend=name)
+
+
+def shots_peektopus(url: str, out_dir: Path, interval: float, max_seconds: float) -> dict:
+    """The public Peektopus CLI: shot <url> --full-page, then viewport shots at ?t=N (best effort for pages that seek)."""
+    argv = _peektopus_argv()
+    if argv is None and _which("npx") and os.environ.get("AIBF_PEEKTOPUS_NPX") == "1":
+        argv = ["npx", "-y", "peektopus"]
+    if argv is None:
+        return {"ok": False, "backend": "peektopus", "error": "peektopus not installed (set AIBF_PEEKTOPUS or put peektopus on PATH)"}
+    txt = fetch_peektopus(url)
+    wall = classify_block(txt.get("text") or "") if txt.get("ok") else None
+    if wall:
+        return {"ok": True, "backend": "peektopus", "blocked": wall, "full_page": None, "element_shots": [], "video": False, "notes": []}
+    out_dir.mkdir(parents=True, exist_ok=True)
+    res: dict = {"ok": True, "backend": "peektopus", "full_page": None, "element_shots": [], "video": False,
+                 "notes": ["peektopus shots are viewport captures at ?t=N, not an element capture"]}
+    full = out_dir / "page_full.png"
+    code, _, err = _run([*argv, "shot", url, "--full-page", "--out", str(full)], 120)
+    if code == 0 and full.exists():
+        res["full_page"] = full.as_posix()
+    step = max(interval, 1.0)
+    t, n = 0.0, 0
+    while t <= min(max_seconds, 24.0) and n < 12:
+        f = out_dir / f"view_{n:03d}_at{int(t):03d}s.png"
+        code, _, _ = _run([*argv, "shot", url, "--t", str(int(t)), "--out", str(f)], 120)
+        if code == 0 and f.exists():
+            res["element_shots"].append(f.as_posix())
+        n += 1
+        t += step
+    if not res["full_page"] and not res["element_shots"]:
+        return {"ok": False, "backend": "peektopus", "error": (err or "no screenshot").strip()[-300:]}
+    return res
+
+
+def capture_shots(url: str, out_dir: Path, interval: float = 2.0, max_seconds: float = 60.0,
+                  browser: str = "auto", stealth: bool = False) -> dict:
+    """Open the post in a headless browser and save screenshots. Order: stealth (opt-in only), Scrapling DynamicFetcher,
+    Peektopus. Lightpanda and plain HTTP draw no pixels, so they are not options here."""
+    use_stealth = stealth_enabled(stealth)
+    why = E.blocked(url)
+    if why:
+        return {"status": "BLOCK", "note": why}
+    if browser in ("lightpanda", "http"):
+        return {"status": "NO_SCREENSHOT_BACKEND", "tried": [], "files": [], "stealth": use_stealth,
+                "note": f"--browser {browser} draws no pixels; use auto, scrapling or peektopus"}
+    order = []
+    if use_stealth:
+        order.append("stealth")
+    if browser in ("auto", "scrapling"):
+        order.append("scrapling")
+    if browser in ("auto", "peektopus"):
+        order.append("peektopus")
+    tried, blocked = [], None
+    for name in order:
+        if name in ("stealth", "scrapling") and not E.have_module("scrapling"):
+            tried.append({"backend": name, "result": "not installed"})
+            continue
+        if name == "peektopus" and _peektopus_argv() is None and not (_which("npx") and os.environ.get("AIBF_PEEKTOPUS_NPX") == "1"):
+            tried.append({"backend": name, "result": "not installed"})
+            continue
+        if name == "peektopus":
+            r = shots_peektopus(url, out_dir, interval, max_seconds)
+        else:
+            r = shots_scrapling(url, out_dir, interval, max_seconds, name == "stealth")
+        if not r.get("ok"):
+            tried.append({"backend": name, "result": r.get("error") or "failed"})
+            continue
+        if r.get("blocked"):
+            blocked = r["blocked"]
+            tried.append({"backend": name, "result": f"blocked: {blocked}"})
+            continue
+        if not r.get("full_page") and not r.get("element_shots"):
+            tried.append({"backend": name, "result": "no screenshot written"})
+            continue
+        tried.append({"backend": name, "result": "ok"})
+        files = ([r["full_page"]] if r.get("full_page") else []) + list(r.get("element_shots") or [])
+        return {"status": "OK", "backend": r["backend"], "full_page": r.get("full_page"), "element_shots": r.get("element_shots") or [],
+                "video_element": bool(r.get("video")), "files": files, "notes": r.get("notes") or [], "tried": tried, "stealth": use_stealth}
+    out = {"status": "BLOCKED_BY_SITE" if blocked else "FAILED", "tried": tried, "stealth": use_stealth, "files": []}
+    if blocked:
+        out["reason"] = blocked
+        out["ask_user"] = "The site did not show the post without a login or check. Paste the post text or attach a screenshot."
+        if not use_stealth:
+            out["hint"] = STEALTH_HINT
+    return out
+
+
 # ============================================================== pipeline
 
 def _is_url(s: str) -> bool:
@@ -1033,7 +1266,8 @@ def _is_url(s: str) -> bool:
 
 
 def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = None, offline: bool = False,
-             do_audit: bool = True, out_dir: Path | None = None) -> dict:
+             do_audit: bool = True, out_dir: Path | None = None, stealth: bool = False, screenshots: bool = False,
+             shot_interval: float = 2.0, shot_max_seconds: float = 60.0) -> dict:
     urls = [x for x in inputs if _is_url(x)]
     files = [Path(x) for x in inputs if not _is_url(x) and Path(x).is_file()]
     texts = [x for x in inputs if not _is_url(x) and not Path(x).is_file()]
@@ -1057,8 +1291,8 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
 
     # 1. post text through the fetch backends
     if urls and not offline:
-        pg = fetch_page(urls[0], browser)
-        report["fetch"] = {"tried": pg.get("tried")}
+        pg = fetch_page(urls[0], browser, stealth) if stealth else fetch_page(urls[0], browser)
+        report["fetch"] = {"tried": pg.get("tried"), "stealth": stealth_enabled(stealth)}
         if pg.get("ok"):
             meta = pg.get("meta") or {}
             sources["page"] = "\n".join([v for k, v in meta.items() if isinstance(v, str)] + [pg.get("text") or ""])[:60000]
@@ -1068,6 +1302,8 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
             report["fetch"]["status"] = "BLOCKED_BY_SITE" if pg.get("blocked") else "NO_TEXT"
             if pg.get("blocked"):
                 report["fetch"]["reason"] = pg["blocked"]
+            if pg.get("hint"):
+                report["fetch"]["hint"] = pg["hint"]
     elif urls and offline:
         report["notes"].append("offline: page not fetched")
 
@@ -1077,7 +1313,7 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
     images = [f for f in files if f.suffix.lower() in IMAGE_EXT]
     if local_videos:
         c = clip(str(local_videos[0]), d / "clip")
-    elif urls and not offline:
+    elif urls and not offline and not screenshots:
         c = clip(urls[0], d / "clip", caption)
     else:
         c = {"status": "SKIPPED"}
@@ -1114,6 +1350,27 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
         report["screenshot"] = {"files": [i.name for i in images], "ocr_engine": eng}
         if not eng:
             report["notes"].append("no OCR engine for the screenshot; the model can read the image directly")
+    # screenshot fallback: the yt-dlp download failed, was blocked or found no video, or --screenshots forces it
+    need_shots = bool(urls) and not offline and not video and (
+        screenshots or c.get("status") in ("BLOCKED_BY_SITE", "NO_YTDLP", "NO_VIDEO"))
+    if screenshots and offline:
+        report["notes"].append("offline: no screenshots")
+    if need_shots:
+        sh = (capture_shots(urls[0], d / "shots", shot_interval, shot_max_seconds, browser, stealth) if stealth
+              else capture_shots(urls[0], d / "shots", shot_interval, shot_max_seconds, browser))
+        shot_files = [Path(f) for f in sh.get("files", [])]
+        kept, dropped = dedupe_images(shot_files)
+        eng = ocr_engine_name()
+        for f in kept:
+            t = ocr_file(f)
+            if t.strip():
+                ocr_all.append(t)
+        report["shots"] = {k: v for k, v in sh.items() if k != "files"}
+        report["shots"].update({"taken": len(shot_files), "kept": len(kept), "near_duplicates_dropped": dropped, "ocr_engine": eng})
+        if not eng and kept:
+            report["notes"].append("no OCR engine for the screenshots; they are saved for a person or model to look at")
+        if sh.get("status") == "BLOCKED_BY_SITE":
+            blocked_site = True
     if any(ocr_all):
         sources["ocr"] = "\n".join(ocr_all)
 
@@ -1152,11 +1409,31 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
     if blocked_site and not post_text.strip():
         report["status"] = "BLOCKED_BY_SITE"
         report["ask_user"] = "The site did not give the post without a login or check. Paste the post text (aibf check --caption \"...\") or attach a screenshot."
+        hint = (report.get("fetch") or {}).get("hint") or (report.get("shots") or {}).get("hint")
+        if hint:
+            report["ask_user"] += " " + hint
     else:
         report["status"] = "OK"
     (d / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     (d / "report.md").write_text(render_markdown(report), encoding="utf-8")
     return report
+
+
+def report_flags(r: dict) -> list[str]:
+    """Short stamps for the top of the report, each derived from named parts and the audit."""
+    out = []
+    names = [p.get("part", "") for p in r.get("parts") or []]
+    if any(n.startswith("bait phrasing") for n in names):
+        out.append("LINK-BAIT")
+    if any(n.startswith("no repository") for n in names):
+        out.append("NO REPO")
+    cands = (r.get("match") or {}).get("candidates") or []
+    if cands and not any(n.startswith("no repository") for n in names):
+        out.append("REAL REPO FOUND: " + str(cands[0].get("id")))
+    a = r.get("audit")
+    if a and a.get("verdict"):
+        out.append("AUDIT: " + str(a["verdict"]))
+    return out
 
 
 def render_markdown(r: dict) -> str:
@@ -1167,6 +1444,9 @@ def render_markdown(r: dict) -> str:
     L.append("")
     if r.get("status") == "BLOCKED_BY_SITE":
         L += ["BLOCKED_BY_SITE. " + r.get("ask_user", ""), ""]
+    flags = report_flags(r)
+    if flags:
+        L += ["Flags: " + "  ".join(flags), ""]
     if r.get("parts"):
         L += ["| Part | Points | Evidence |", "|---|---|---|"]
         for p in r["parts"]:
@@ -1197,6 +1477,10 @@ def _add_common(p):
     p.add_argument("--browser", choices=("auto",) + BACKENDS, default="auto", help="page-text backend (default: auto fallback)")
     p.add_argument("--caption", help="post text you pasted; used when the site blocks the fetch")
     p.add_argument("--offline", action="store_true", help="no network: use only local files and pasted text")
+    p.add_argument("--stealth", action="store_true", help="OPT-IN: try Scrapling's StealthyFetcher (Cloudflare/Turnstile handling) first; at your own responsibility, may violate platform terms. Also AIBF_STEALTH=1")
+    p.add_argument("--screenshots", action="store_true", help="skip the yt-dlp download and take screenshots of the post in a headless browser (also the automatic fallback when the download fails)")
+    p.add_argument("--shot-interval", type=float, default=2.0, help="seconds between element screenshots while the video plays (default 2)")
+    p.add_argument("--shot-max-seconds", type=float, default=60.0, help="stop after the video length or this many seconds (default 60)")
     p.add_argument("--no-audit", action="store_true", help="skip the quarantine audit of the best match")
     p.add_argument("--json", action="store_true", help="print JSON instead of the markdown report")
     p.add_argument("--out", help="output folder")
@@ -1208,7 +1492,8 @@ def cmd_check(args):
         inputs.append(args.file)
     if not inputs and not args.caption:
         raise SystemExit("give a link, a video, a screenshot or pasted text")
-    r = pipeline(inputs, args.browser, args.caption, args.offline, not args.no_audit, Path(args.out) if args.out else None)
+    r = pipeline(inputs, args.browser, args.caption, args.offline, not args.no_audit, Path(args.out) if args.out else None, stealth=args.stealth,
+                 screenshots=args.screenshots, shot_interval=args.shot_interval, shot_max_seconds=args.shot_max_seconds)
     print(json.dumps(r, ensure_ascii=False, indent=2) if args.json else render_markdown(r))
 
 
@@ -1224,6 +1509,23 @@ def cmd_frames(args):
     o = ocr_frames(Path(fr["dir"]), [k["file"] for k in fr["kept"]])
     clues = extract_clues({"ocr": o["text"]})
     print(json.dumps({"frames": fr, "ocr": {"engine": o["engine"], "note": o["note"], "frames_with_text": len(o["frames"])}, "clues": clues}, ensure_ascii=False, indent=2))
+
+
+def cmd_shots(args):
+    if not _is_url(args.url):
+        raise SystemExit("give a post link (http or https)")
+    d = Path(args.out) if args.out else E.home() / "shots" / f"{_stamp()}_{_safe_name(args.url.split('/')[-1] or 'post')}"
+    sh = capture_shots(args.url, d, args.interval, args.max_seconds, args.browser, args.stealth)
+    files = [Path(f) for f in sh.get("files", [])]
+    kept, dropped = dedupe_images(files)
+    out = {k: v for k, v in sh.items() if k != "files"}
+    out.update({"dir": d.as_posix(), "taken": len(files), "kept": [f.name for f in kept], "near_duplicates_dropped": dropped})
+    if not args.no_ocr and kept:
+        eng = ocr_engine_name()
+        texts = [ocr_file(f) for f in kept] if eng else []
+        out["ocr"] = {"engine": eng, "note": None if eng else "no OCR engine (install tesseract, rapidocr or easyocr)"}
+        out["clues"] = extract_clues({"ocr": chr(10).join(texts)}) if texts else []
+    print(json.dumps(out, ensure_ascii=False, indent=2))
 
 
 def cmd_match(args):
@@ -1267,6 +1569,15 @@ def register(sub):
     f.add_argument("--cap", type=int, default=40)
     f.add_argument("--out")
     f.set_defaults(fn=cmd_frames)
+    sh = sub.add_parser("shots", help="screenshots of a post: full page, then the video element every N seconds (headless browser)")
+    sh.add_argument("url")
+    sh.add_argument("--interval", type=float, default=2.0, help="seconds between element screenshots (default 2)")
+    sh.add_argument("--max-seconds", type=float, default=60.0, help="up to the video length or this many seconds (default 60)")
+    sh.add_argument("--browser", choices=("auto", "scrapling", "peektopus", "lightpanda", "http"), default="auto")
+    sh.add_argument("--stealth", action="store_true", help="OPT-IN: use Scrapling's StealthyFetcher first (at your own responsibility; may violate platform terms). Also AIBF_STEALTH=1")
+    sh.add_argument("--no-ocr", action="store_true")
+    sh.add_argument("--out")
+    sh.set_defaults(fn=cmd_shots)
     m = sub.add_parser("match", help="rank GitHub, Hugging Face and web candidates for clues")
     m.add_argument("terms", nargs="+")
     m.add_argument("--offline", action="store_true")
@@ -1279,7 +1590,7 @@ def register(sub):
 
 
 KNOWN = {"fetch", "signals", "inventory", "have", "search", "repo", "quarantine", "audit", "ledger", "accounts", "doctor", "bans",
-         "check", "clip", "frames", "match", "deep-audit"}
+         "check", "clip", "frames", "shots", "match", "deep-audit"}
 
 
 def rewrite_argv(argv: list[str]) -> list[str]:
