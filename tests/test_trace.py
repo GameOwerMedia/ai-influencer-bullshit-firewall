@@ -585,3 +585,12 @@ def test_report_flags_stamps(T):
           "audit": {"repo": "example/tool", "verdict": "CLEAN", "risk_score": 0}}
     md2 = T.render_markdown(r2)
     assert "REAL REPO FOUND: example/tool" in md2 and "AUDIT: CLEAN" in md2
+
+
+def test_closing_stamp_only_for_link_bait(T):
+    bait = {"bullshit_level": 5000, "verdict": "OVERSOLD",
+            "parts": [{"part": "bait phrasing in the post", "points": 1200, "evidence": ["comment AI"]}]}
+    md = T.render_markdown(bait)
+    assert md.rstrip().endswith("F*** YOU. HERE'S THE ACTUAL REPO.")
+    plain = {"bullshit_level": 100, "verdict": "LIKELY REAL", "parts": []}
+    assert "HERE'S THE ACTUAL REPO" not in T.render_markdown(plain)

@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- New headline: the bait "Comment AI and I will DM you the link." is answered by the stamp "F*** YOU. HERE'S THE ACTUAL REPO." on the hero banner and in the README tagline. New meme meme-dm-link (uncensored answer plus the actual repo card). The purple badge now reads "comment AI to get the link | Fuck off". The report ends with the same stamp when the post is link-bait.
 - Visual polish: meme hero banner, six drawn memes, one-link demo with flag stamps, how-it-works diagram, README with quick start, comparison and FAQ, issue and pull request templates.
 - Report header line "Flags" (LINK-BAIT, NO REPO, REAL REPO FOUND, audit verdict).
 - One-link pipeline: `aibf <url>` (same as `aibf check <url>`) fetches the post, the public clip, keyframes and OCR,

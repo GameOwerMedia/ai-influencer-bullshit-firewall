@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/hero.png" alt="AI Influencer Bullshit Firewall: a cartoon influencer shouts Comment AI and I will DM you the link while hype posts bounce off a burning firewall; behind it a calm card reads REAL REPO FOUND" width="100%"></p>
+<p align="center"><img src="assets/hero.png" alt="AI Influencer Bullshit Firewall: a generic post card says Comment AI and I will DM you the link; a big stamp answers F*** YOU. HERE IS THE ACTUAL REPO. next to a card reading REAL REPO FOUND github.com/acme/tool" width="100%"></p>
 
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
@@ -14,10 +14,10 @@
   <img alt="hype: blocked" src="https://img.shields.io/badge/hype-blocked-ff1744">
   <img alt="bullshit: filtered" src="https://img.shields.io/badge/bullshit-filtered-ff9100">
   <img alt="evidence: required" src="https://img.shields.io/badge/evidence-required-00c853">
-  <img alt="engagement: not required" src="https://img.shields.io/badge/comment%20AI%20to%20get%20the%20link-not%20required-7b2cff">
+  <img alt="comment AI to get the link: Fuck off" src="https://img.shields.io/badge/comment%20AI%20to%20get%20the%20link-Fuck%20off-7b2cff">
 </p>
 
-<h3 align="center">"Comment AI and I will DM you the link."<br>How about: no.</h3>
+<h3 align="center">"Comment AI and I will DM you the link."<br>F*** YOU. HERE'S THE ACTUAL REPO.</h3>
 
 <p align="center"><b>A read-only Claude Code skill that watches AI-tool hype on social media for you: it reads the post, frames and comments, finds the real repository, gives an evidence-based verdict, checks what you already have, and audits code in quarantine before anything is installed.</b></p>
 
@@ -59,6 +59,9 @@ Mock patterns only: every character is a cartoon, and no real person, account, h
 <td width="33%" align="center"><img src="assets/memes/meme-rip-job.png" alt="Meme: a tombstone reading RIP YOUR JOB, killed by a 3-line prompt says a thread; cause of death a post with 40k likes and no source" width="100%"><br><sub>RIP [job]</sub></td>
 <td width="33%" align="center"><img src="assets/memes/meme-99-prompt.png" alt="Meme: 99 percent of people do not know this prompt, a pie chart that is almost entirely 99 percent, and the secret prompt turns out to be: Be helpful" width="100%"><br><sub>The secret prompt</sub></td>
 <td width="33%" align="center"><img src="assets/memes/meme-bingo.png" alt="AI Influencer Bingo card with squares such as Comment AI, This changes everything, Thread 1/47, RIP job, No repo, and a free centre square reading BULLSHIT" width="100%"><br><sub>Bingo: one line and you can close the tab</sub></td>
+</tr>
+<tr>
+<td colspan="3" align="center"><img src="assets/memes/meme-dm-link.png" alt="Meme: a generic post card says Comment AI and I'll DM you the link; a big stamp answers Fuck you.; below, a card titled THE ACTUAL REPO with github.com/acme/tool" width="50%"><br><sub>The DM link, answered</sub></td>
 </tr>
 </table>
 

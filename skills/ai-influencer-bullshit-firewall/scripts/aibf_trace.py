@@ -1436,6 +1436,13 @@ def report_flags(r: dict) -> list[str]:
     return out
 
 
+def closing_stamp(r: dict) -> str:
+    """Closing line of the report when the post is link-bait."""
+    if any(p.get("part", "").startswith("bait phrasing") for p in r.get("parts") or []):
+        return "F*** YOU. HERE'S THE ACTUAL REPO."
+    return ""
+
+
 def render_markdown(r: dict) -> str:
     L = ["# AIBF report", ""]
     if r.get("status") == "BLOCK":
@@ -1468,6 +1475,9 @@ def render_markdown(r: dict) -> str:
         L.append("")
     if r.get("notes"):
         L += ["## Notes", ""] + [f"- {n}" for n in r["notes"]]
+    closing = closing_stamp(r)
+    if closing:
+        L += ["", closing]
     return "\n".join(L) + "\n"
 
 
