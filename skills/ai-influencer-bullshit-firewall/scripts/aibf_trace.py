@@ -659,6 +659,8 @@ def _http_json(url: str, headers: dict | None = None, timeout: float = 20):
 
 
 def github_search(term: str, limit: int = 5) -> list[dict]:
+    if E.gh_disabled():
+        return []
     rows = []
     if shutil.which("gh"):
         code, out, _ = _run(["gh", "search", "repos", "--limit", str(limit), "--sort", "stars", "--json",
@@ -678,7 +680,7 @@ def github_search(term: str, limit: int = 5) -> list[dict]:
 
 
 def github_code_search(term: str, limit: int = 5) -> list[dict]:
-    if not shutil.which("gh"):
+    if E.gh_disabled() or not shutil.which("gh"):
         return []
     code, out, _ = _run(["gh", "search", "code", "--limit", str(limit), "--json", "repository,path", "--", term], 60)
     if code != 0:
@@ -1131,6 +1133,55 @@ def trust_signals(facts: dict, binaries: list[str], has_source: bool) -> list[di
     return out
 
 
+PROVENANCE_POINTS = {"very young repository": 40, "owner account is new": 40, "stars far above forks": 30,
+                     "release binaries without source": 50, "fork of another repository": 20, "no push for over a year": 15,
+                     "archived": 15, "no recognised licence": 15, "single contributor": 10}
+
+
+def provenance(facts: dict | None, audit: dict | None = None, today: dt.date | None = None) -> dict:
+    """Part D of the level: where the best match comes from (repository and owner facts from GitHub).
+    {"points": 0..150, "signals": [{"signal", "detail", "points"}], "checked": bool}."""
+    facts = facts or {}
+    today = today or dt.date.today()
+    out = []
+
+    def add(name: str, detail: str):
+        out.append({"signal": name, "detail": detail, "points": PROVENANCE_POINTS[name]})
+
+    def age(d: str | None) -> int | None:
+        try:
+            return (today - dt.date.fromisoformat(d)).days if d else None
+        except ValueError:
+            return None
+
+    if not facts.get("exists"):
+        return {"points": 0, "signals": [], "checked": False, "note": facts.get("skipped") or "no GitHub facts for the best match"}
+    a = age(facts.get("created"))
+    if a is not None and a < 30:
+        add("very young repository", f"created {facts['created']} ({a} days ago)")
+    owner = facts.get("owner") or {}
+    oa = age(owner.get("created"))
+    if oa is not None and oa < 90:
+        add("owner account is new", f"@{owner.get('login')} created {owner['created']} ({oa} days ago)")
+    stars, forks = facts.get("stars"), facts.get("forks")
+    if isinstance(stars, int) and stars >= 1000 and isinstance(forks, int) and forks * 50 < stars:
+        add("stars far above forks", f"{stars} stars, {forks} forks: check whether the stars are organic")
+    if facts.get("fork"):
+        add("fork of another repository", f"forked from {facts.get('parent') or 'another repository'}; the post may present it as original")
+    p = age(facts.get("pushed"))
+    if p is not None and p > 365:
+        add("no push for over a year", f"last push {facts['pushed']}")
+    if facts.get("archived"):
+        add("archived", "read-only repository")
+    if facts.get("license") in (None, "NOASSERTION"):
+        add("no recognised licence", "reuse rights unclear")
+    if facts.get("contributors") == 1 and (a is None or a < 180):
+        add("single contributor", "one contributor on a young repository")
+    if any(t.get("signal") == "release binaries without source" for t in (audit or {}).get("trust_signals") or []):
+        add("release binaries without source", "binaries committed, no source files")
+    return {"points": S.provenance_points(sum(s["points"] for s in out)), "signals": out, "checked": True}
+
+
 CATEGORY_WEIGHT = {
     "ransomware": 60, "trojan_dropper": 40, "spyware_rat": 40, "credential_stealer": 45, "crypto_miner": 40,
     "dropper_decoy": 30, "password_protected_archive": 25, "obfuscation": 20, "install_hooks": 15,
@@ -1520,6 +1571,7 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
 
     # 6. audit the best GitHub candidate if asked and possible
     audit = None
+    facts = None
     quarantine_path = None
     top_gh = next((c for c in m["candidates"] if c["source"].startswith("github") and c["confidence"] >= 0.35), None)
     if do_audit and top_gh and not offline:
@@ -1536,8 +1588,13 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
             report["notes"].append(str(e))
     report["audit"] = None if audit is None else {k: audit[k] for k in ("repo", "verdict", "risk_score", "code_risk", "categories", "trust_signals", "endpoints", "executed", "note") if k in audit}
 
-    # 7. level
-    lvl = bullshit_level(post_text, clues, m["candidates"], audit, blocked_site)
+    # 7. provenance of the best match (GitHub facts gathered in the FETCH phase above)
+    prov = provenance(facts, audit) if facts else None
+    if prov is not None:
+        report["provenance"] = prov
+
+    # 8. level
+    lvl = bullshit_level(post_text, clues, m["candidates"], audit, blocked_site, provenance=prov)
     report.update(lvl)
     if blocked_site and not post_text.strip():
         report["status"] = "BLOCKED_BY_SITE"

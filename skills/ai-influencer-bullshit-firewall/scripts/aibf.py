@@ -1080,9 +1080,80 @@ def parse_repo(s: str) -> str:
     raise SystemExit(f"not a GitHub repo: {s}")
 
 
+def gh_disabled() -> bool:
+    """AIBF_NO_GH=1 turns every GitHub call off (API, gh CLI, search); the report then says what it could not check."""
+    return os.environ.get("AIBF_NO_GH", "").strip().lower() not in ("", "0", "false", "no", "off")
+
+
+GH_CACHE_TTL = 24 * 3600   # seconds; AIBF_GH_CACHE_TTL overrides, 0 turns the cache off
+GH_MAX_PAGES = 5
+
+
+def _gh_cache_ttl() -> int:
+    try:
+        return max(0, int(os.environ.get("AIBF_GH_CACHE_TTL", GH_CACHE_TTL)))
+    except ValueError:
+        return GH_CACHE_TTL
+
+
+def _gh_cache_file(key: str) -> Path:
+    return home() / "gh_cache" / (hashlib.sha256(key.encode("utf-8")).hexdigest()[:40] + ".json")
+
+
+def gh_cache_get(key: str):
+    """A cached GitHub answer younger than the TTL, else None. Only successful answers are cached."""
+    ttl = _gh_cache_ttl()
+    f = _gh_cache_file(key)
+    try:
+        if ttl and f.exists() and dt.datetime.now().timestamp() - f.stat().st_mtime < ttl:
+            return json.loads(f.read_text(encoding="utf-8")).get("value")
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def gh_cache_put(key: str, value) -> None:
+    if value is None or not _gh_cache_ttl():
+        return
+    f = _gh_cache_file(key)
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({"key": key, "value": value}, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _gh_headers() -> dict:
+    h = {"User-Agent": API_UA, "Accept": "application/vnd.github+json"}
+    tok = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if tok:
+        h["Authorization"] = f"Bearer {tok}"  # read from the environment only, never written anywhere
+    return h
+
+
+def parse_link_next(link: str | None) -> str | None:
+    """The rel="next" URL of a GitHub Link header, only when it stays on api.github.com."""
+    for part in (link or "").split(","):
+        m = re.match(r'\s*<([^>]+)>\s*;\s*rel="?next"?', part)
+        if m and m.group(1).startswith("https://api.github.com/"):
+            return m.group(1)
+    return None
+
+
 def gh_api(path: str) -> dict | None:
     if path.startswith("repos/") and blocked(path):
         return None
+    if gh_disabled():
+        return None
+    hit = gh_cache_get("api:" + path)
+    if hit is not None:
+        return hit
+    out = _gh_api_live(path)
+    gh_cache_put("api:" + path, out)
+    return out
+
+
+def _gh_api_live(path: str) -> dict | None:
     if shutil.which("gh"):
         code, out, _ = run(["gh", "api", path], 60)
         if code == 0:
@@ -1091,8 +1162,7 @@ def gh_api(path: str) -> dict | None:
             except ValueError:
                 pass
     try:
-        req = urllib.request.Request(f"https://api.github.com/{path}",
-                                     headers={"User-Agent": API_UA, "Accept": "application/vnd.github+json"})
+        req = urllib.request.Request(f"https://api.github.com/{path}", headers=_gh_headers())
         with urllib.request.urlopen(req, timeout=30) as r:
             return json.loads(r.read().decode())
     except Exception as e:
@@ -1101,7 +1171,45 @@ def gh_api(path: str) -> dict | None:
         return None
 
 
+def gh_api_pages(path: str, max_pages: int = GH_MAX_PAGES, opener=None) -> list | None:
+    """Every item of a paginated GitHub list, following the Link header (rel="next") up to max_pages pages.
+    None when GitHub is off or the first page fails; a later failure returns what was read so far."""
+    if (path.startswith("repos/") and blocked(path)) or gh_disabled():
+        return None
+    key = f"pages:{max_pages}:{path}"
+    hit = gh_cache_get(key)
+    if hit is not None:
+        return hit
+    sep = "&" if "?" in path else "?"
+    url = f"https://api.github.com/{path}" + ("" if "per_page=" in path else f"{sep}per_page=100")
+    items: list = []
+    fetch = opener or urllib.request.urlopen
+    for page in range(max_pages):
+        try:
+            with fetch(urllib.request.Request(url, headers=_gh_headers()), timeout=30) as r:
+                if getattr(r, "status", 200) == 204:
+                    break
+                data = json.loads(r.read().decode() or "[]")
+                link = r.headers.get("Link") if getattr(r, "headers", None) is not None else None
+        except Exception as e:
+            if isinstance(e, urllib.error.HTTPError):
+                e.close()
+            if page == 0:
+                return None
+            break
+        if not isinstance(data, list):
+            break
+        items.extend(data)
+        url = parse_link_next(link)
+        if not url:
+            break
+    gh_cache_put(key, items)
+    return items
+
+
 def repo_facts(slug: str) -> dict:
+    if gh_disabled():
+        return {"repo": slug, "exists": False, "skipped": "AIBF_NO_GH is set: GitHub was not asked"}
     r = gh_api(f"repos/{slug}")
     if not r or "full_name" not in r:
         return {"repo": slug, "exists": False}
@@ -1110,10 +1218,19 @@ def repo_facts(slug: str) -> dict:
              "open_issues": r.get("open_issues_count"), "license": (r.get("license") or {}).get("spdx_id"),
              "created": (r.get("created_at") or "")[:10], "pushed": (r.get("pushed_at") or "")[:10],
              "archived": r.get("archived"), "fork": r.get("fork"), "topics": r.get("topics"),
-             "language": r.get("language"), "homepage": r.get("homepage")}
+             "language": r.get("language"), "homepage": r.get("homepage"),
+             "parent": ((r.get("parent") or {}).get("full_name"))}
     rel = gh_api(f"repos/{slug}/releases/latest")
     if rel and rel.get("tag_name"):
         facts["latest_release"] = f"{rel['tag_name']} ({(rel.get('published_at') or '')[:10]})"
+    owner = (r.get("owner") or {}).get("login") or slug.split("/")[0]
+    u = gh_api(f"users/{owner}")
+    if u and u.get("login"):
+        facts["owner"] = {"login": u["login"], "type": u.get("type"), "created": (u.get("created_at") or "")[:10],
+                          "public_repos": u.get("public_repos"), "followers": u.get("followers")}
+    contributors = gh_api_pages(f"repos/{slug}/contributors?anon=1", max_pages=3)
+    if contributors is not None:
+        facts["contributors"] = len(contributors)
     return facts
 
 
@@ -1128,6 +1245,9 @@ def cmd_search(args):
     """GitHub repo search for keywords read off frames, captions or transcripts."""
     for q in args.queries:
         rows = []
+        if gh_disabled():
+            print(f"# {q}\n- (AIBF_NO_GH is set: GitHub search skipped)")
+            continue
         if shutil.which("gh"):
             # "--" ends the options, so a query that starts with "-" is searched for, not parsed as a flag.
             code, out, _ = run(["gh", "search", "repos", "--limit", str(args.limit), "--sort", "stars",
