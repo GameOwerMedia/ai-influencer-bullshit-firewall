@@ -1041,8 +1041,11 @@ BAIT_RX = re.compile(r"(?i)comment\s+[\"'“]?[A-Z0-9]{2,}[\"'”]?\b.{0,40}(dm|
                      r"\brip\b.{0,30}(job|developer|designer)|99\s?% of (people|developers)|\$\d+\s?k\s?(/|per )\s?(mo|month)|in \d+ (minutes|seconds)|thread\s*🧵|\b\d+/\d+\s*$")
 
 
+LEVEL_MAX = 9999  # top of the BULLSHIT LEVEL scale; verdict bands below are fixed points, not fractions of it
+
+
 def bullshit_level(post_text: str, clues: list[dict], candidates: list[dict], audit: dict | None, blocked_site: bool) -> dict:
-    """0..9000, a meme scale built from named parts so every point can be explained."""
+    """0..LEVEL_MAX (9999), a meme scale built from named parts so every point can be explained."""
     parts = []
     bait = sorted({m.group(0).strip()[:60] for m in BAIT_RX.finditer(post_text or "")})
     if bait:
@@ -1058,7 +1061,7 @@ def bullshit_level(post_text: str, clues: list[dict], candidates: list[dict], au
         if risk:
             parts.append({"part": "static audit flags", "points": min(3500, risk * 40),
                           "evidence": sorted(k for k in audit.get("categories", {}))[:8]})
-    total = min(9000, sum(p["points"] for p in parts))
+    total = min(LEVEL_MAX, sum(p["points"] for p in parts))
     if total >= 6500:
         verdict = "BULLSHIT"
     elif total >= 3500:
@@ -1069,7 +1072,7 @@ def bullshit_level(post_text: str, clues: list[dict], candidates: list[dict], au
         verdict = "UNVERIFIABLE"
     if blocked_site and not post_text:
         verdict = "UNREACHABLE"
-    return {"bullshit_level": total, "scale_max": 9000, "verdict": verdict, "parts": parts}
+    return {"bullshit_level": total, "scale_max": LEVEL_MAX, "verdict": verdict, "parts": parts}
 
 
 # ============================================================== screenshot fallback
@@ -1501,7 +1504,7 @@ def render_markdown(r: dict) -> str:
     L = ["# AIBF report", ""]
     if r.get("status") == "BLOCK":
         return f"# AIBF report\n\nBLOCK: {r.get('note')}\n"
-    L.append(f"**BULLSHIT LEVEL: {r.get('bullshit_level', 0)} / 9000**. Verdict: **{r.get('verdict')}**")
+    L.append(f"**BULLSHIT LEVEL: {r.get('bullshit_level', 0)} / {LEVEL_MAX}**. Verdict: **{r.get('verdict')}**")
     L.append("")
     if r.get("status") == "BLOCKED_BY_SITE":
         L += ["BLOCKED_BY_SITE. " + r.get("ask_user", ""), ""]

@@ -36,7 +36,7 @@ aibf https://social.example/p/123
 
 Or in Claude Code, after installing the plugin (see [Install](#install)): paste the link and write `check this post: <url>`.
 
-You get a **BULLSHIT LEVEL from 0 to 9000**, built from named parts, each with its evidence:
+You get a **BULLSHIT LEVEL from 0 to 9999**, built from named parts, each with its evidence:
 
 | Part | Points |
 |---|---|
@@ -44,7 +44,7 @@ You get a **BULLSHIT LEVEL from 0 to 9000**, built from named parts, each with i
 | no repository or model found behind the post | 2500 (1000 if the source was only inferred from search) |
 | static audit flags on the best match | up to 3500 |
 
-Verdicts: **BULLSHIT** from 6500, **OVERSOLD** from 3500, **LIKELY REAL**, **UNVERIFIABLE**, **UNREACHABLE**. The report starts with flag stamps: `LINK-BAIT`, `NO REPO`, `REAL REPO FOUND: <owner/name>` and the audit verdict. The example above uses fictional data. It is a score from heuristics, not a ruling on a person: check the cited evidence before you repeat it.
+The named parts add up to at most 8500 today; 9999 is the cap of the scale. Verdicts: **BULLSHIT** from 6500, **OVERSOLD** from 3500 (fixed points; they did not move when the scale grew from 9000 to 9999), **LIKELY REAL**, **UNVERIFIABLE**, **UNREACHABLE**. The report starts with flag stamps: `LINK-BAIT`, `NO REPO`, `REAL REPO FOUND: <owner/name>` and the audit verdict. The example above uses fictional data. It is a score from heuristics, not a ruling on a person: check the cited evidence before you repeat it.
 
 ## Field guide to AI hype
 
@@ -88,7 +88,7 @@ Help me build it, so we can wipe this bullshit out. [Issues and pull requests](C
 | Media | public clip via yt-dlp, keyframes, near-duplicate removal, local OCR and transcript; **screenshot fallback** (full page plus the video element every N seconds) when there is no downloadable video |
 | Clues and matching | repository names, install commands, text fragments; GitHub, Hugging Face and optional web search |
 | Deep static audit | quarantine copy read as text, nothing executed: ransomware, dropper and trojan patterns, spyware, password-protected archives, obfuscation, install hooks, miners, credential stealers, telemetry, binaries without source, typosquatting, YARA rules, optional ClamAV |
-| BULLSHIT LEVEL | 0 to 9000 from named parts, each with its evidence |
+| BULLSHIT LEVEL | 0 to 9999 from named parts, each with its evidence |
 | Cross-examination (optional) | two judges from different model families check the same evidence, disagreements are shown and never averaged, same family is refused ([details](#cross-examination-two-model-families)) |
 | Read-only by design | no login, no cookies, no comments, likes, follows or DMs; your own blocklist is final |
 | Your inventory | `have` searches your skills, plugins and docs before you add a tool you already own |
@@ -370,7 +370,7 @@ The offline tests in `tests/test_quarantine.py` use synthetic malicious archives
 
 <p align="center"><img src="assets/how-it-works.svg" alt="Pipeline: one link, page text, clip or screenshots, frames, match, deep audit, verdict" width="100%"></p>
 
-Given the link to a post, the pipeline fetches the post text, downloads the public clip, samples keyframes and applies OCR to them, and extracts clues (repository names, install commands, text fragments, and @handles used only as search terms). It matches the clues against GitHub, Hugging Face and optionally the web, runs the static audit on the best match in quarantine, and prints a BULLSHIT LEVEL from 0 to 9000 with the evidence behind every point.
+Given the link to a post, the pipeline fetches the post text, downloads the public clip, samples keyframes and applies OCR to them, and extracts clues (repository names, install commands, text fragments, and @handles used only as search terms). It matches the clues against GitHub, Hugging Face and optionally the web, runs the static audit on the best match in quarantine, and prints a BULLSHIT LEVEL from 0 to 9999 with the evidence behind every point.
 
 ```bash
 python $A https://social.example/posts/123                 # same as: python $A check <url>
@@ -431,7 +431,7 @@ aibf "<post url>" --cross-exam
 
 How it works:
 
-1. **Round 1, blind.** Both judges get the same evidence bundle (`evidence.json`) and answer with structured JSON: a verdict (REAL, OVERSOLD, BULLSHIT, UNVERIFIABLE) and a short reasoning for every numbered claim, an overall verdict, a bullshit level from 0 to 9000, and an injection flag. Neither sees the other's answer.
+1. **Round 1, blind.** Both judges get the same evidence bundle (`evidence.json`) and answer with structured JSON: a verdict (REAL, OVERSOLD, BULLSHIT, UNVERIFIABLE) and a short reasoning for every numbered claim, an overall verdict, a bullshit level from 0 to 9999, and an injection flag. Neither sees the other's answer.
 2. **Rebuttal.** Each judge sees both round-1 answers once and may revise per claim. Holding a verdict is allowed and expected when the evidence supports it. `--no-rebuttal` skips this round.
 3. **Report.** Agreement or disagreement per claim. A disagreement is **flagged, never averaged away**: the report shows both verdicts, both levels and a `DISAGREEMENT` flag (`HARD-SPLIT` when one judge says REAL and the other BULLSHIT), and marks the case as needing a human. The official BULLSHIT LEVEL stays the deterministic one.
 4. **Hard facts win.** "No repository was found" and the static audit verdict are facts from the engine. A judge cannot overrule them: a REAL claim about a repository that does not exist becomes UNVERIFIABLE, a safety claim under audit BLOCK becomes BULLSHIT, and the report records the override (`HARD-FACT-OVERRIDE`) next to what the judge said.
@@ -534,7 +534,7 @@ A full verdict report from the skill depends on live posts, the model and the us
 
 This section states what the repository tests, how to reproduce it, and what is not evaluated.
 
-**Test suite.** The suite has 304 collected tests in 14 modules, plus `tests/test_mcp.py`, which is skipped when the optional `mcp` package is absent. On the reference run 302 tests pass and 3 are skipped: two need the optional `mcp` package and one needs permission to create symlinks. No test uses the network, a model, or the optional media tools. Coverage by area:
+**Test suite.** The suite has 306 collected tests in 14 modules, plus `tests/test_mcp.py`, which is skipped when the optional `mcp` package is absent. On the reference run 304 tests pass and 3 are skipped: two need the optional `mcp` package and one needs permission to create symlinks. No test uses the network, a model, or the optional media tools. Coverage by area:
 
 | What | How | Command |
 |---|---|---|

@@ -155,7 +155,7 @@ The pipeline runs by itself and writes `report.md` and `report.json` into `<home
 4. Clues: GitHub and Hugging Face links, owner/repo, install commands (npm, pip, brew ...), CLI commands, README-like phrases, model names, and @handles from the post body. Handles are only search terms, never an accusation.
 5. Match: GitHub repository and code search, Hugging Face models, spaces and datasets, and web search only if a provider is configured (`AIBF_SEARXNG_URL`, `BRAVE_API_KEY`, or `GOOGLE_CSE_KEY` + `GOOGLE_CSE_CX`). Candidates are ranked with a confidence and the evidence of which clue matched where.
 6. Static audit of the best GitHub candidate, downloaded into quarantine, never executed: malware-pattern categories, obfuscation, install hooks, miners, stealers, telemetry, paid locks, typosquatting, trust signals.
-7. BULLSHIT LEVEL 0-9000 made of named parts (bait phrasing, no repository found, source only inferred, audit flags) and a verdict.
+7. BULLSHIT LEVEL 0-9999 made of named parts (bait phrasing, no repository found, source only inferred, audit flags) and a verdict.
 
 If the site blocks the fetch or wants a login, the status is `BLOCKED_BY_SITE`. Do not try another route around it:
 the report hints that the opt-in `--stealth` exists for bot checks; mention it, but run it only if the user asks. Otherwise ask the user to paste the post text (`--caption "..."`) or attach a screenshot, then run `check` again with it.

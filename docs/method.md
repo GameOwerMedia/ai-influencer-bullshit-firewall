@@ -146,8 +146,8 @@ binaries without source, typosquatting (one edit away from a popular package nam
 Trust signals: very young repository, stars far above forks, archived, no recognised licence, binaries without source.
 Risk 0-100: BLOCK at 70, CAUTION at 30. Files are read, never run.
 
-**BULLSHIT LEVEL.** 0-9000, sum of named parts: bait phrasing (up to 2500), no repository or model found (2500) or
-source only inferred from search (1000), static audit flags (risk x 40, up to 3500). Verdicts: BULLSHIT from 6500,
+**BULLSHIT LEVEL.** 0-9999 (the cap; the named parts add up to at most 8500 today), sum of named parts: bait phrasing (up to 2500), no repository or model found (2500) or
+source only inferred from search (1000), static audit flags (risk x 40, up to 3500). Verdicts (fixed points, not fractions of the scale): BULLSHIT from 6500,
 OVERSOLD from 3500, LIKELY REAL when a direct link or a confident match exists, otherwise UNVERIFIABLE; UNREACHABLE
 when the site blocked and no text was given.
 

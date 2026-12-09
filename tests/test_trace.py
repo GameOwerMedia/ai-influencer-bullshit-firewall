@@ -326,8 +326,28 @@ def test_clip_local_non_video(T, tmp_path):
 
 def test_bullshit_scale(T):
     b = T.bullshit_level("Comment AI and I'll DM you the link. This changes everything", [], [], None, False)
-    assert 0 <= b["bullshit_level"] <= 9000
+    assert 0 <= b["bullshit_level"] <= 9999
     assert b["verdict"] in ("BULLSHIT", "OVERSOLD")
+
+
+def test_bullshit_scale_max_is_9999_and_clamps(T, monkeypatch):
+    assert T.LEVEL_MAX == 9999
+    args = ("Comment AI and I'll DM you the link. This changes everything", [], [], {"risk_score": 100, "categories": {}}, False)
+    b = T.bullshit_level(*args)
+    assert b["scale_max"] == 9999
+    assert 0 <= b["bullshit_level"] <= 9999
+    assert b["bullshit_level"] == sum(p["points"] for p in b["parts"])
+    # the cap is a real clamp: shrink it and the same evidence is cut to the cap, verdict follows the fixed bands
+    monkeypatch.setattr(T, "LEVEL_MAX", 5000)
+    c = T.bullshit_level(*args)
+    assert c["bullshit_level"] == 5000 and c["scale_max"] == 5000 and c["verdict"] == "OVERSOLD"
+    monkeypatch.setattr(T, "LEVEL_MAX", 9999)
+    assert T.bullshit_level("", [], [], None, False)["bullshit_level"] >= 0
+
+
+def test_report_shows_scale_9999(T):
+    r = {"bullshit_level": 2400, "verdict": "LIKELY REAL", "parts": [], "flags": []}
+    assert "2400 / 9999" in T.render_markdown(r)
 
 # ----------------------------------------------------------------------------------------------- screenshot fallback
 

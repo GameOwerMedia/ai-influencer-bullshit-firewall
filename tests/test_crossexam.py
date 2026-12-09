@@ -230,7 +230,7 @@ def test_judge_cannot_invent_unknown_claim_ids_or_values(X):
                                    "bullshit_level": 99999}), ids)
     assert d["claims"]["c1"]["verdict"] == "REAL"
     assert d["claims"]["c2"]["verdict"] == "UNVERIFIABLE" and "zz" not in d["claims"]
-    assert d["bullshit_level"] == X.LEVEL_MAX
+    assert d["bullshit_level"] == X.LEVEL_MAX == 9999
     with pytest.raises(X.CrossExamError):
         X.parse_answer("{}", ids)
 
