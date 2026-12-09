@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Changed
+- README graphics: the hazard-stripe tape (hero, how-it-works) now scrolls at constant speed with a seamless loop (one pattern period per cycle, linear timing); the fictional demo influencer handle is now `@bullshit.ai`.
 - **Breaking-ish:** the BULLSHIT LEVEL scale now runs from 0 to 9999 instead of 0 to 9000 (engine cap, report.md header, cross-examination clamp, prompts, docs, graphics). The verdict bands are unchanged fixed points (OVERSOLD from 3500, BULLSHIT from 6500), so no existing verdict flips; stored levels and ledger entries keep their old values, and report.md now reads "N / 9999".
 
 ### Added
