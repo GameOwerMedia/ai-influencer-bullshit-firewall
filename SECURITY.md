@@ -31,7 +31,7 @@ You can expect a first response within 7 days.
 
 ## Contact
 
-You can also write to (contact via GitHub) with the subject "SECURITY: ai-influencer-bullshit-firewall". Please do not send secrets or exploit code in the first message; describe the issue and wait for a reply.
+Contact is through GitHub only: use private vulnerability reporting (the link above) for security issues and [Issues](https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall/issues) for everything else. Please do not post secrets or exploit code publicly.
 
 ## Supported versions
 
