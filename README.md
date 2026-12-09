@@ -69,10 +69,10 @@ Help me build it, so we can wipe this bullshit out. [Issues and pull requests](C
 A 45-second explainer of the skill, with sound. Click the animation to open the full video in your browser; the file stays in the repository, so you can replay it any time.
 
 - [Landscape, 1280x720, 60 fps (MP4, 27 MB)](assets/video/aibf-explainer-720p.mp4)
-- [Vertical 9:16 for Reels, TikTok and Shorts, 1080x1920, 60 fps (MP4, 36 MB)](assets/video/aibf-explainer-vertical.mp4)
+- [Vertical 9:16 for Reels, TikTok and Shorts, 1080x1920, 60 fps (MP4, 33 MB; text kept clear of the platform interface zones and of other elements)](assets/video/aibf-explainer-vertical.mp4)
 - [Poster frame](assets/video/poster.png)
 
-GitHub plays a video inline only when it is uploaded through the web editor, so the README shows an animated preview that links to the file instead. The video uses fictional data and the demo handle `@bullshit.ai`.
+GitHub plays a video inline only when it is uploaded through the web editor, so the README shows an animated preview that links to the file instead. Both cuts end on the open-source (Apache 2.0) card. The video uses fictional data and the demo handle `@bullshit.ai`.
 
 ## Problem statement
 
@@ -152,7 +152,7 @@ AIBF is a skill for any AI agent: the workflow is plain markdown (`SKILL.md` fol
 
 | Agent | How to install | Status |
 |---|---|---|
-| Any agent with a shell | run `python <skill-folder>/scripts/aibf.py "<url>"` or, after `pip install aibf`, `aibf "<url>"` | verified (plain CLI) |
+| Any agent with a shell | run `python <skill-folder>/scripts/aibf.py "<url>"` or, after `pip install .` in a clone, `aibf "<url>"` | verified (plain CLI) |
 | Claude Code (skill) | copy `skills/ai-influencer-bullshit-firewall` to `~/.claude/skills/` | verified |
 | Claude Code (plugin) | `/plugin marketplace add GameOwerMedia/ai-influencer-bullshit-firewall`, then `/plugin install aibf@ai-influencer-bullshit-firewall` | verified |
 | OpenAI Codex CLI | copy the skill folder to `$HOME/.agents/skills/` (user) or `.agents/skills/` (repository); Codex also reads `AGENTS.md` | verified (skill location) |
@@ -200,7 +200,7 @@ These agents also read `AGENTS.md` at the repository root, which tells them when
 ### MCP server (optional)
 
 ```bash
-pip install "aibf[mcp]"     # from a clone: pip install ".[mcp]"
+pip install ".[mcp]"          # run from a clone of this repository
 aibf mcp                    # stdio server, one tool: check_post(url | text, browser?, stealth=false, cross_exam=false)
 ```
 
@@ -738,7 +738,7 @@ Issues and pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.
 python -m pip install -r requirements-dev.txt && python -m pytest
 ```
 
-Security reports go through [SECURITY.md](SECURITY.md), not public issues. The memes are mock patterns: do not add real accounts, faces or brands to them.
+Security reports go through [SECURITY.md](SECURITY.md) (GitHub private vulnerability reporting), not public issues. Questions and ideas: [Issues](https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall/issues) and, where enabled, Discussions; GitHub is the only contact channel. The memes are mock patterns: do not add real accounts, faces or brands to them.
 
 If the skill is useful to you, a star helps others find it: [Star on GitHub](https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall) · [Open an issue](https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall/issues/new/choose)
 

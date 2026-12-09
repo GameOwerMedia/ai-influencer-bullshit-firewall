@@ -14,13 +14,13 @@ The engine is one Python script (Python 3.11+) with no required dependencies. Ru
 python skills/ai-influencer-bullshit-firewall/scripts/aibf.py "<post url>"
 ```
 
-If the `aibf` package is installed (`pip install aibf`), just run `aibf "<post url>"`. Other useful commands:
+If the `aibf` package is installed (`pip install .` from a clone), just run `aibf "<post url>"`. Other useful commands:
 
 ```bash
 python skills/ai-influencer-bullshit-firewall/scripts/aibf.py check "<url>" --caption "<pasted post text>"   # when the site blocks the fetch
 python skills/ai-influencer-bullshit-firewall/scripts/aibf.py signals "<any text>"                             # offline
 python skills/ai-influencer-bullshit-firewall/scripts/aibf.py quarantine <github-or-huggingface-repo>          # static audit in quarantine
-python skills/ai-influencer-bullshit-firewall/scripts/aibf.py mcp                                             # stdio MCP server (pip install "aibf[mcp]")
+python skills/ai-influencer-bullshit-firewall/scripts/aibf.py mcp                                             # stdio MCP server (pip install ".[mcp]")
 ```
 
 Agents that speak MCP can call the tool `check_post(url | text, browser?, stealth=false, cross_exam=false)` instead. It returns the report as JSON and as markdown.

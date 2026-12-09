@@ -16,4 +16,4 @@ The code in this repository is licensed under the [Apache License 2.0](LICENSE).
 
 ## Questions and permission
 
-To ask for permission to use the Marks, write to the contact address given in [SECURITY.md](SECURITY.md#contact), which is the only public contact for this project.
+To ask for permission to use the Marks, open an [issue](https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall/issues) (or a discussion, where enabled) in this repository. For anything sensitive use GitHub private vulnerability reporting, see [SECURITY.md](SECURITY.md#contact). GitHub is the only contact channel for this project.

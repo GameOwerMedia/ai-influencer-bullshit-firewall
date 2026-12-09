@@ -1,6 +1,6 @@
 # Test configuration and optional packaging.
 # The engine itself is the scripts in skills/ai-influencer-bullshit-firewall/scripts and has no
-# required dependencies. Packaging is only needed for "pip install aibf[mcp]" (the MCP server).
+# required dependencies. Packaging is only needed for "pip install .[mcp]" from a clone (the MCP server).
 
 [build-system]
 requires = ["setuptools>=68"]
