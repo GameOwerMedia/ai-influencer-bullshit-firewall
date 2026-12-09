@@ -30,7 +30,7 @@ def _load(name: str):
 
 
 def check_post(url: str | None = None, text: str | None = None, browser: str = "auto", stealth: bool = False,
-               offline: bool = False, audit: bool = True) -> dict:
+               offline: bool = False, audit: bool = True, cross_exam: bool = False) -> dict:
     """Run the one-link pipeline. Returns {"report": <json>, "markdown": <str>}."""
     inputs = [x for x in (url, text) if x and x.strip()]
     if not inputs:
@@ -39,7 +39,8 @@ def check_post(url: str | None = None, text: str | None = None, browser: str = "
         return {"error": f"browser must be one of {', '.join(BROWSERS)}"}
     T = _load("aibf_trace")
     with contextlib.redirect_stdout(sys.stderr):
-        report = T.pipeline(inputs, browser=browser, stealth=bool(stealth), offline=bool(offline), do_audit=bool(audit))
+        report = T.pipeline(inputs, browser=browser, stealth=bool(stealth), offline=bool(offline), do_audit=bool(audit),
+                             cross_exam="auto" if cross_exam else None)
         markdown = T.render_markdown(report)
     return {"report": report, "markdown": markdown}
 
@@ -60,9 +61,12 @@ def build_server():
     @server.tool(name="check_post",
                  description=("Check a hyped AI-tool post (URL or pasted text). Returns the AIBF report as JSON and as "
                               "markdown: BULLSHIT LEVEL, flags (LINK-BAIT, NO REPO, REAL REPO FOUND, AUDIT), the real "
-                              "repository and a static quarantine audit. Read-only."))
-    def _check_post(url: str | None = None, text: str | None = None, browser: str = "auto", stealth: bool = False) -> dict:
-        return check_post(url=url, text=text, browser=browser, stealth=stealth)
+                              "repository and a static quarantine audit. Read-only. cross_exam=true adds a cross-examination by two judges from "
+                              "different model families (needs AIBF_JUDGE_A and AIBF_JUDGE_B plus provider keys in the server environment; "
+                              "skipped with a notice otherwise)."))
+    def _check_post(url: str | None = None, text: str | None = None, browser: str = "auto", stealth: bool = False,
+                    cross_exam: bool = False) -> dict:
+        return check_post(url=url, text=text, browser=browser, stealth=stealth, cross_exam=cross_exam)
 
     return server
 

@@ -27,7 +27,7 @@ Homepage = "https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall"
 
 [tool.setuptools]
 package-dir = { "" = "skills/ai-influencer-bullshit-firewall/scripts" }
-py-modules = ["aibf", "aibf_trace", "aibf_verify", "aibf_quarantine", "aibf_sandbox", "aibf_mcp"]
+py-modules = ["aibf", "aibf_trace", "aibf_verify", "aibf_quarantine", "aibf_sandbox", "aibf_mcp", "aibf_crossexam"]
 
 
 [tool.pytest.ini_options]

@@ -1267,7 +1267,8 @@ def _is_url(s: str) -> bool:
 
 def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = None, offline: bool = False,
              do_audit: bool = True, out_dir: Path | None = None, stealth: bool = False, screenshots: bool = False,
-             shot_interval: float = 2.0, shot_max_seconds: float = 60.0, sandbox: str = "none") -> dict:
+             shot_interval: float = 2.0, shot_max_seconds: float = 60.0, sandbox: str = "none",
+             cross_exam: str | None = None, rebuttal: bool = True) -> dict:
     urls = [x for x in inputs if _is_url(x)]
     files = [Path(x) for x in inputs if not _is_url(x) and Path(x).is_file()]
     texts = [x for x in inputs if not _is_url(x) and not Path(x).is_file()]
@@ -1385,11 +1386,13 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
 
     # 6. audit the best GitHub candidate if asked and possible
     audit = None
+    quarantine_path = None
     top_gh = next((c for c in m["candidates"] if c["source"].startswith("github") and c["confidence"] >= 0.35), None)
     if do_audit and top_gh and not offline:
         try:
             # FETCH + EXTRACT: source archive from codeload.github.com, safe extraction, read-only. No git.
             q, qmeta = E.quarantine_fetch(top_gh["id"])
+            quarantine_path = q
             facts = E.repo_facts(E.parse_repo(top_gh["id"]))  # GitHub metadata, still in the FETCH phase
             # ANALYZE: network-free phase (socket guard on), static only.
             audit = E.analyze_quarantine(q, sandbox, deep=True, facts=facts)
@@ -1410,9 +1413,61 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
             report["ask_user"] += " " + hint
     else:
         report["status"] = "OK"
+    if cross_exam:
+        cross_exam_stage(report, d, sources, clues, m["candidates"], audit, quarantine_path, cross_exam, rebuttal)
     (d / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     (d / "report.md").write_text(render_markdown(report), encoding="utf-8")
     return report
+
+
+# ============================================================== cross-examination (optional stage)
+
+CROSS_EXAM_HELP = ("Set AIBF_JUDGE_A and AIBF_JUDGE_B to two models from DIFFERENT families, for example "
+                   "AIBF_JUDGE_A=anthropic:<model> and AIBF_JUDGE_B=openai:<model> (also google, xai, local), with the "
+                   "provider keys in ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, XAI_API_KEY. "
+                   "A host agent can act as one judge: aibf cross-exam <check-dir> --pack.")
+
+
+def _readme_excerpt(root: Path | None) -> str:
+    """The README of the quarantined copy, read as text (never executed). Empty when there is none."""
+    try:
+        if root is None or not Path(root).is_dir():
+            return ""
+        for f in sorted(Path(root).iterdir()):
+            if f.name.lower().startswith("readme") and f.is_file() and not f.is_symlink() and f.stat().st_size <= 400_000:
+                return f.read_text(encoding="utf-8", errors="replace")[:6000]
+    except OSError:
+        pass
+    return ""
+
+
+def cross_exam_stage(report: dict, d: Path, sources: dict, clues: list, candidates: list, audit: dict | None,
+                     quarantine_path: Path | None, mode: str, rebuttal: bool) -> None:
+    """After the deterministic pipeline: two judges from different model families check the same evidence.
+    The deterministic level, verdict and audit are not changed by it."""
+    X = E._sibling("crossexam")
+    if report.get("status") == "BLOCKED_BY_SITE" and not any((v or "").strip() for v in sources.values()):
+        report["cross_exam"] = X.skipped_result("the post could not be read, so there is no evidence to judge")
+        return
+    evidence = X.build_evidence(report, sources, clues, candidates, audit, _readme_excerpt(quarantine_path))
+    (d / "evidence.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
+    if mode == "host":
+        pack = X.build_pack(evidence)
+        (d / "judge_pack.json").write_text(json.dumps(pack, ensure_ascii=False, indent=2), encoding="utf-8")
+        report["cross_exam"] = {"status": "HOST_PACK", "pack": (d / "judge_pack.json").as_posix(), "how_to": pack["how_to"]}
+        return
+    try:
+        a, b = X.load_judges()
+    except X.NotConfigured as e:
+        report["cross_exam"] = X.skipped_result(f"{e}. {CROSS_EXAM_HELP}")
+        report["notes"].append("cross-examination skipped: " + str(e))
+        return
+    except X.CrossExamError as e:
+        report["cross_exam"] = {"status": "REFUSED", "error": str(e)}
+        report["notes"].append("cross-examination refused: " + str(e))
+        return
+    report["cross_exam"] = X.run(evidence, a, b, rebuttal)
+    report["cross_exam"].get("rebuttal", {}).pop("host_prompts", None)
 
 
 def report_flags(r: dict) -> list[str]:
@@ -1429,6 +1484,9 @@ def report_flags(r: dict) -> list[str]:
     a = r.get("audit")
     if a and a.get("verdict"):
         out.append("AUDIT: " + str(a["verdict"]))
+    ce = r.get("cross_exam") or {}
+    if ce.get("status") == "OK":
+        out.append("CROSS-EXAM: " + ("DISAGREE" if ce.get("disagreements") else "AGREE"))
     return out
 
 
@@ -1469,6 +1527,8 @@ def render_markdown(r: dict) -> str:
         for t in a.get("trust_signals") or []:
             L.append(f"- trust: {t['signal']}: {t['detail']}")
         L.append("")
+    if r.get("cross_exam"):
+        L += E._sibling("crossexam").render_markdown(r["cross_exam"])
     if r.get("notes"):
         L += ["## Notes", ""] + [f"- {n}" for n in r["notes"]]
     closing = closing_stamp(r)
@@ -1490,6 +1550,10 @@ def _add_common(p):
     p.add_argument("--no-audit", action="store_true", help="skip the quarantine audit of the best match")
     p.add_argument("--sandbox", choices=("none", "docker"), default="none",
                    help="docker: run the quarantine analysis in a container with --network none --read-only --cap-drop ALL")
+    p.add_argument("--cross-exam", nargs="?", const="auto", choices=("auto", "host"), dest="cross_exam",
+                   help="after the pipeline, two judges from DIFFERENT model families check the same evidence (providers from AIBF_JUDGE_A / AIBF_JUDGE_B, keys from the environment). "
+                        "'host' only writes a judge pack for a host agent")
+    p.add_argument("--no-rebuttal", action="store_true", help="with --cross-exam: skip the rebuttal round")
     p.add_argument("--json", action="store_true", help="print JSON instead of the markdown report")
     p.add_argument("--out", help="output folder")
 
@@ -1502,8 +1566,52 @@ def cmd_check(args):
         raise SystemExit("give a link, a video, a screenshot or pasted text")
     r = pipeline(inputs, args.browser, args.caption, args.offline, not args.no_audit, Path(args.out) if args.out else None, stealth=args.stealth,
                  screenshots=args.screenshots, shot_interval=args.shot_interval, shot_max_seconds=args.shot_max_seconds,
-                 sandbox=args.sandbox)
+                 sandbox=args.sandbox, cross_exam=args.cross_exam, rebuttal=not args.no_rebuttal)
     print(json.dumps(r, ensure_ascii=False, indent=2) if args.json else render_markdown(r))
+    if (r.get("cross_exam") or {}).get("status") == "REFUSED":
+        print(str(r["cross_exam"].get("error")), file=sys.stderr)
+        raise SystemExit(2)
+
+
+def cmd_cross_exam(args):
+    """Run (or prepare) the cross-examination on a finished check folder."""
+    X = E._sibling("crossexam")
+    d = Path(args.dir)
+    try:
+        evidence = json.loads((d / "evidence.json").read_text(encoding="utf-8"))
+        report = json.loads((d / "report.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise SystemExit(f"{d}: needs evidence.json and report.json; run aibf check <url> --cross-exam first")
+    if args.pack:
+        pack = X.build_pack(evidence)
+        (d / "judge_pack.json").write_text(json.dumps(pack, ensure_ascii=False, indent=2), encoding="utf-8")
+        print((d / "judge_pack.json").as_posix())
+        return
+    def judge(slot: str, file: str | None, family: str | None, reb: str | None):
+        if file:
+            try:
+                first = Path(file).read_text(encoding="utf-8")
+                second = Path(reb).read_text(encoding="utf-8") if reb else None
+            except OSError as e:
+                raise SystemExit(f"judge {slot}: cannot read answer file: {e}")
+            return X.FileJudge(slot, family or "", first, second)
+        return X.build_judge(slot, dict(os.environ))
+    try:
+        a = judge("A", args.judge_a_file, args.family_a, args.rebuttal_a_file)
+        b = judge("B", args.judge_b_file, args.family_b, args.rebuttal_b_file)
+        ce = X.run(evidence, a, b, not args.no_rebuttal)
+    except X.NotConfigured as e:
+        raise SystemExit(f"cross-examination skipped: {e}. {CROSS_EXAM_HELP}")
+    except X.CrossExamError as e:
+        raise SystemExit(f"cross-examination refused: {e}")
+    prompts = ce.get("rebuttal", {}).pop("host_prompts", {})
+    for slot, pr in prompts.items():
+        (d / f"rebuttal_pack_{slot}.json").write_text(json.dumps(pr, ensure_ascii=False, indent=2), encoding="utf-8")
+        ce["rebuttal"].setdefault("host_packs", {})[slot] = (d / f"rebuttal_pack_{slot}.json").as_posix()
+    report["cross_exam"] = ce
+    (d / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    (d / "report.md").write_text(render_markdown(report), encoding="utf-8")
+    print(chr(10).join(X.render_markdown(ce)))
 
 
 def cmd_clip(args):
@@ -1570,6 +1678,14 @@ def register(sub):
     c.add_argument("inputs", nargs="*")
     _add_common(c)
     c.set_defaults(fn=cmd_check)
+    x = sub.add_parser("cross-exam", help="two judges from different model families check a finished check folder (or --pack for a host agent)")
+    x.add_argument("dir", help="a check folder with evidence.json and report.json (from: aibf check <url> --cross-exam)")
+    x.add_argument("--pack", action="store_true", help="only write judge_pack.json for a host agent acting as a judge")
+    x.add_argument("--judge-a-file"); x.add_argument("--family-a", help="model family that produced the judge A answer file")
+    x.add_argument("--judge-b-file"); x.add_argument("--family-b")
+    x.add_argument("--rebuttal-a-file"); x.add_argument("--rebuttal-b-file")
+    x.add_argument("--no-rebuttal", action="store_true")
+    x.set_defaults(fn=cmd_cross_exam)
     k = sub.add_parser("clip", help="download a public clip with yt-dlp, or take a local video")
     k.add_argument("source")
     k.add_argument("--caption")
@@ -1602,7 +1718,7 @@ def register(sub):
 
 
 KNOWN = {"fetch", "signals", "inventory", "have", "search", "repo", "quarantine", "audit", "ledger", "accounts", "doctor", "bans",
-         "check", "clip", "frames", "shots", "match", "deep-audit", "mcp"}
+         "check", "clip", "frames", "shots", "match", "deep-audit", "mcp", "cross-exam"}
 
 
 def rewrite_argv(argv: list[str]) -> list[str]:
