@@ -15,7 +15,7 @@
   <img alt="hype: blocked" src="https://img.shields.io/badge/hype-blocked-ff1744">
   <img alt="bullshit: filtered" src="https://img.shields.io/badge/bullshit-filtered-ff9100">
   <img alt="evidence: required" src="https://img.shields.io/badge/evidence-required-00c853">
-  <img alt="comment AI to get the link: Fuck off" src="https://img.shields.io/badge/comment%20AI%20to%20get%20the%20link-Fuck%20off-7b2cff">
+  <img alt="comment AI to get the link: over my dead GPU" src="https://img.shields.io/badge/comment%20AI%20to%20get%20the%20link-over%20my%20dead%20GPU-7b2cff">
 </p>
 
 <h3 align="center">"Comment AI and I will DM you the link."<br>F*** YOU. HERE'S THE ACTUAL REPO.</h3>
