@@ -1675,13 +1675,23 @@ def cmd_ledger(args):
     bad = [i for i, r in enumerate(new) if not isinstance(r, dict) or not isinstance(r.get("url"), str) or not r["url"]]
     if bad:
         raise SystemExit(f"ledger add: entries {bad[:10]} are not objects with a \"url\" string; nothing written")
+    actions = _sibling("score").ACTIONS
+    bad = [i for i, r in enumerate(new) if r.get("action") is not None and r.get("action") not in actions]
+    if bad:
+        raise SystemExit(f"ledger add: entries {bad[:10]} have an action outside {', '.join(actions)}; nothing written")
+    ledger_append(new)
+    print(f"ledger +{len(new)} -> {ledger_path().as_posix()}")
+
+
+def ledger_append(rows: list[dict]) -> None:
+    """Append rows to the ledger: URLs normalised, date filled in. The action field (REJECT, QUARANTINE,
+    REWRITE FOR US, ABSORB) is kept next to the verdict."""
     with open(ledger_path(), "a", encoding="utf-8") as f:
-        for r in new:
-            if r.get("url"):
+        for r in rows:
+            if str(r.get("url") or "").startswith(("http://", "https://")):
                 r["url"], _ = normalize(r["url"])
             r.setdefault("date", dt.date.today().isoformat())
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
-    print(f"ledger +{len(new)} -> {ledger_path().as_posix()}")
 
 
 def _save_local_bans(accounts: list[str], reason: str | None = None) -> None:

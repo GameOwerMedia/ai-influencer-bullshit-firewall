@@ -1488,6 +1488,7 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
     for why in [E.blocked(u) for u in urls] + [E.blocked_account(acct) if acct else None]:
         if why:
             report.update({"status": "BLOCK", "note": why, **bullshit_level("", [], [], None, False, blocklisted=why)})
+            _set_action(report, S.decide_action(report["bullshit_level"], blocklisted=True))
             return report
 
     # Reputation (part E). A repeat offender gets the cheap pass: page text and clues only, no clip, frames,
@@ -1642,6 +1643,7 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
             report["ask_user"] += " " + hint
     else:
         report["status"] = "OK"
+    _set_action(report, action_for(report, audit, facts))
     if cross_exam:
         cross_exam_stage(report, d, sources, clues, m["candidates"], audit, quarantine_path, cross_exam, rebuttal)
     (d / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1699,6 +1701,38 @@ def cross_exam_stage(report: dict, d: Path, sources: dict, clues: list, candidat
     report["cross_exam"].get("rebuttal", {}).pop("host_prompts", None)
 
 
+def _set_action(report: dict, decision: dict) -> None:
+    report["action"] = decision["action"]
+    report["action_detail"] = {k: decision[k] for k in ("stamp", "rule", "why")}
+
+
+def action_for(report: dict, audit: dict | None, facts: dict | None) -> dict:
+    """The action next to the truth verdict, from the decision table in aibf_score.py."""
+    names = [p.get("part", "") for p in report.get("parts") or []]
+    source = "none" if any(n.startswith("no repository") for n in names) else (
+        "inferred" if any(n.startswith("source only inferred") for n in names) else "direct")
+    lic = (facts or {}).get("license") if (facts or {}).get("exists") else "unknown"
+    return S.decide_action(int(report.get("bullshit_level") or 0),
+                           blocklisted="blocklist" in (report.get("floors") or []),
+                           malware="malware" in (report.get("floors") or []) or (bool(audit) and S.is_malware(audit.get("categories"))),
+                           dup_of_have=bool(report.get("dup_of_have")), source=source,
+                           audit_verdict=(audit or {}).get("verdict"), licence_ok=lic not in (None, "NOASSERTION"),
+                           coverage=(report.get("coverage") or {}).get("status") or "NEW")
+
+
+def ledger_entry(report: dict, url: str | None = None) -> dict:
+    """One ledger row for a finished check: url, account, verdict, level, action (what "check --record" appends)."""
+    src = url or next((x for x in report.get("input") or [] if _is_url(str(x))), None) or "pasted-text"
+    row = {"url": src, "verdict": "BLOCK" if report.get("status") == "BLOCK" else str(report.get("verdict") or "").split(" (")[0],
+           "level": report.get("bullshit_level"), "action": report.get("action")}
+    if report.get("account"):
+        row["account"] = report["account"]
+    stamp = (report.get("action_detail") or {}).get("stamp")
+    if stamp:
+        row["stamp"] = stamp
+    return row
+
+
 def report_flags(r: dict) -> list[str]:
     """Short stamps for the top of the report, each derived from named parts and the audit."""
     out = []
@@ -1731,9 +1765,13 @@ def render_markdown(r: dict) -> str:
     if r.get("status") == "BLOCK":
         note = str(r.get("note") or "")
         return (f"# AIBF report\n\n**BULLSHIT LEVEL: {r.get('bullshit_level', LEVEL_MAX)} / {LEVEL_MAX}**. "
-                f"{note if note.startswith('BLOCK') else 'BLOCK: ' + note}\n")
+                f"{note if note.startswith('BLOCK') else 'BLOCK: ' + note}\n\n"
+                f"Action: **{r.get('action') or 'REJECT'}** (BLOCK)\n")
     L.append(f"**BULLSHIT LEVEL: {r.get('bullshit_level', 0)} / {LEVEL_MAX}**. Verdict: **{r.get('verdict')}**")
     L.append("")
+    if r.get("action"):
+        ad = r.get("action_detail") or {}
+        L += [f"Action: **{r['action']}** ({ad.get('stamp', '')}: {ad.get('why', '')}). The action is what to do with it; the verdict above is whether the post is true.", ""]
     if r.get("status") == "BLOCKED_BY_SITE":
         L += ["BLOCKED_BY_SITE. " + r.get("ask_user", ""), ""]
     flags = report_flags(r)
@@ -1787,6 +1825,7 @@ def _add_common(p):
     p.add_argument("--no-rebuttal", action="store_true", help="with --cross-exam: skip the rebuttal round")
     p.add_argument("--account", help="the posting account (@handle), when the URL does not name it; used for reputation and account bans")
     p.add_argument("--full", action="store_true", help="run every step even for a repeat offender (no cheap pass)")
+    p.add_argument("--record", action="store_true", help="append the result (url, account, verdict, level, action) to the ledger")
     p.add_argument("--json", action="store_true", help="print JSON instead of the markdown report")
     p.add_argument("--out", help="output folder")
 
@@ -1801,6 +1840,8 @@ def cmd_check(args):
                  screenshots=args.screenshots, shot_interval=args.shot_interval, shot_max_seconds=args.shot_max_seconds,
                  sandbox=args.sandbox, cross_exam=args.cross_exam, rebuttal=not args.no_rebuttal,
                  account=getattr(args, "account", None), full=getattr(args, "full", False))
+    if getattr(args, "record", False) and r.get("status") in ("OK", "BLOCK"):
+        E.ledger_append([ledger_entry(r)])
     print(json.dumps(r, ensure_ascii=False, indent=2) if args.json else render_markdown(r))
     if (r.get("cross_exam") or {}).get("status") == "REFUSED":
         print(str(r["cross_exam"].get("error")), file=sys.stderr)

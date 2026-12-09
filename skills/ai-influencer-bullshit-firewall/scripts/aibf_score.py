@@ -112,3 +112,50 @@ def scale() -> dict:
                                         "code": CODE_MAX, "provenance": PROVENANCE_MAX, "reputation": REPUTATION_MAX},
             "bands": {"OVERSOLD": OVERSOLD_AT, "BULLSHIT": BULLSHIT_AT},
             "floors": {"malware": FLOOR_MALWARE, "blocklist": FLOOR_BLOCKLIST}}
+
+# --------------------------------------------------------------------------- action
+# The action is what to do with the thing behind the post. It sits next to the truth verdict and never changes it.
+
+ACTIONS = ("REJECT", "QUARANTINE", "REWRITE FOR US", "ABSORB")
+
+# The stamps of the README meme grid and the action each one stands for.
+MEME_ACTION = {"BLOCK": "REJECT", "MALWARE": "REJECT", "WE HAVE IT": "REJECT", "BULLSHIT": "REJECT",
+               "OVERSOLD": "QUARANTINE",
+               "REVERSE ENGINEER": "REWRITE FOR US", "REWRITE": "REWRITE FOR US",
+               "EXTRACT": "ABSORB", "OK": "ABSORB"}
+
+# The decision table, first matching row wins: (rule, stamp, action, why).
+DECISION_TABLE = (
+    ("blocklisted", "BLOCK", "REJECT", "the source or the account is on the blocklist"),
+    ("malware", "MALWARE", "REJECT", "the static audit found malware patterns in code"),
+    ("dup_of_have", "WE HAVE IT", "REJECT", "capabilities.json says you already have this"),
+    ("level >= 650", "BULLSHIT", "REJECT", "the level is in the BULLSHIT band"),
+    ("level >= 350", "OVERSOLD", "QUARANTINE", "the level is in the OVERSOLD band: keep it at arm's length until the evidence improves"),
+    ("no source found", "OVERSOLD", "QUARANTINE", "no repository or model was found to check"),
+    ("audit CAUTION or unclear licence", "REWRITE", "REWRITE FOR US", "the idea is worth having, the code or its licence is not: write our own"),
+    ("source only inferred", "REVERSE ENGINEER", "REWRITE FOR US", "the source was only inferred from search: rebuild the idea from what the post shows"),
+    ("coverage PARTIAL", "EXTRACT", "ABSORB", "you have part of this: take the missing piece"),
+    ("otherwise", "OK", "ABSORB", "real source, clean static audit, new to you"),
+)
+
+
+def decide_action(level: int, *, blocklisted: bool = False, malware: bool = False, dup_of_have: bool = False,
+                  source: str = "direct", audit_verdict: str | None = None, licence_ok: bool = True,
+                  coverage: str = "NEW") -> dict:
+    """{"action", "stamp", "rule", "why"} from the decision table. source: "direct", "inferred" or "none"."""
+    hits = {
+        "blocklisted": blocklisted,
+        "malware": malware,
+        "dup_of_have": dup_of_have,
+        "level >= 650": level >= BULLSHIT_AT,
+        "level >= 350": level >= OVERSOLD_AT,
+        "no source found": source == "none",
+        "audit CAUTION or unclear licence": audit_verdict in ("CAUTION", "BLOCK") or not licence_ok,
+        "source only inferred": source == "inferred",
+        "coverage PARTIAL": coverage == "PARTIAL",
+        "otherwise": True,
+    }
+    for rule, stamp, action, why in DECISION_TABLE:
+        if hits[rule]:
+            return {"action": action, "stamp": stamp, "rule": rule, "why": why}
+    raise AssertionError("the decision table ends with a catch-all row")
