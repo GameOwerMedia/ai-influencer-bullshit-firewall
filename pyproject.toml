@@ -1,5 +1,35 @@
-# Test configuration only. The skill is not a Python package: the engine is the single file
-# skills/ai-influencer-bullshit-firewall/scripts/aibf.py and has no required dependencies.
+# Test configuration and optional packaging.
+# The engine itself is the scripts in skills/ai-influencer-bullshit-firewall/scripts and has no
+# required dependencies. Packaging is only needed for "pip install aibf[mcp]" (the MCP server).
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aibf"
+version = "0.1.0"
+description = "AI Influencer Bullshit Firewall: skill for any AI agent (Claude Code, Codex, Cursor, Gemini CLI, Copilot, MCP) that checks hyped AI-tool posts and finds the real repo."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+dependencies = []
+keywords = ["agent-skills", "mcp", "claude-code", "codex", "cursor", "gemini-cli", "copilot", "fact-checking", "static-analysis"]
+
+[project.optional-dependencies]
+mcp = ["mcp>=2"]
+
+[project.scripts]
+aibf = "aibf:main"
+
+[project.urls]
+Homepage = "https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall"
+
+[tool.setuptools]
+package-dir = { "" = "skills/ai-influencer-bullshit-firewall/scripts" }
+py-modules = ["aibf", "aibf_trace", "aibf_verify", "aibf_quarantine", "aibf_sandbox", "aibf_mcp"]
+
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # A leaked socket or file handle fails the run instead of printing a warning.

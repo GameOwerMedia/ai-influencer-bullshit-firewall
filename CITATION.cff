@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
 title: "AI Influencer Bullshit Firewall"
-abstract: "A read-only Claude Code skill that watches AI-tool hype on social media: it reads the post, frames and comments, finds the real repository, gives an evidence-based verdict, checks what the user already has, and audits code in quarantine before anything is installed."
+abstract: "A read-only skill for any AI agent (Claude Code, Codex, Cursor, Gemini CLI, Copilot, MCP) that watches AI-tool hype on social media: it reads the post, frames and comments, finds the real repository, gives an evidence-based verdict, checks what the user already has, and audits code in quarantine before anything is installed."
 authors:
   - "name": "OverJK"
 version: "0.1.0"

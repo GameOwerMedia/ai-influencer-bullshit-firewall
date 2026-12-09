@@ -1,27 +1,17 @@
 ---
 name: ai-influencer-bullshit-firewall
 description: >-
-  AI Influencer Bullshit Firewall. Read-only triage of AI-tool hype on social
-  media. The user pastes links from Instagram, TikTok, YouTube, Facebook, X,
-  LinkedIn, Threads or Reddit (reels, carousels, shorts, threads), usually
-  posts of the "comment MOTION and I'll DM you the link" kind. The skill
-  reads the caption and public comments, transcribes the audio, OCRs frames
-  and carousel slides, identifies the real repository, app or author behind
-  the post, checks each claim against evidence, and gives a verdict (REAL,
-  OVERSOLD, BULLSHIT, UNVERIFIABLE, UNREACHABLE) with a value score, counting
-  independent sources instead of links for news and benchmark claims. It then
-  checks what the user already has (skills, plugins, agents, MCP servers,
-  project docs), proposes how to integrate each find (take whole,
-  cherry-pick, extend, merge, watch, skip), and audits wanted repositories
-  as text in a quarantine before anything is installed. On the user's go it
-  forges the chosen pieces into one skill, an extension or a dedicated
-  agent, with a NOTICE of sources and licences. Keeps a ledger of verdicts
-  and a reputation per account. Use when the user types
-  /ai-influencer-bullshit-firewall, says "aibf" or "bullshit firewall", pastes
-  social links and asks "is this legit", "is this real", "what repo is
-  this", "what is actually useful here", "do I already have this", "check
-  these reels", "check this post: <url>", "aibf <url>", or wants a found repository audited before installing it.
-argument-hint: "[links... | forge <theme> | audit <owner/repo> | ledger | accounts]"
+  AI Influencer Bullshit Firewall, a read-only skill for any AI agent that can run a
+  shell command. Triage of AI-tool hype on social media: the user pastes links from
+  Instagram, TikTok, YouTube, Facebook, X, LinkedIn, Threads or Reddit, often posts of
+  the "comment X and I'll DM you the link" kind. Run `aibf <url>` in a shell: the engine
+  reads the caption and public comments, transcribes audio, OCRs frames and slides,
+  finds the real repository behind the post, checks claims against evidence and returns
+  a verdict (REAL, OVERSOLD, BULLSHIT, UNVERIFIABLE, UNREACHABLE) and a BULLSHIT LEVEL.
+  It checks what the user already has and audits wanted repositories as text in a
+  quarantine, without running them. Use when the user says "aibf", "bullshit firewall",
+  "is this legit", "is this real", "what repo is this", "do I already have this",
+  "check this post: <url>", or wants a repository audited before installing it.
 ---
 
 # AI Influencer Bullshit Firewall
@@ -55,8 +45,8 @@ evidence-backed plan for the user's own setup.
    proves it: a repository URL, a README line, a frame file, a transcript
    timestamp. Star counts, dates and licences come from `aibf.py repo`
    (GitHub API), not from the post or from memory.
-4. **Nothing runs.** Repositories are cloned shallow into quarantine and
-   read as text. No `npm install`, no setup scripts, no plugin install, no
+4. **Nothing runs.** Repositories are downloaded as a source archive (no git)
+   into quarantine and read as text. No `npm install`, no setup scripts, no plugin install, no
    running anything from quarantine until the user explicitly says go, and
    then pinned to the audited commit.
 5. **A static scan is not proof of safety.** The audit finds obvious
@@ -78,32 +68,35 @@ evidence-backed plan for the user's own setup.
 
 ## Engine
 
-All mechanical work is one Python script. Run it from this skill's
-directory (`${CLAUDE_SKILL_DIR}`; quote the path, it may contain spaces):
+All mechanical work is one Python script, `scripts/aibf.py` in this skill's folder
+(the folder that contains this SKILL.md). Any agent that can run a shell command can use it;
+below, `<skill-folder>` stands for that folder (quote the path, it may contain spaces).
+If the package is installed (`pip install aibf`), the `aibf` command works from anywhere:
 
 ```
-python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" doctor                          # what is installed, where state lives
-python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" fetch "<pasted text with links>"  # or --file links.txt
-python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" signals "<any text>"             # offline signal extraction
-python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" inventory                        # what the user has + project index
-python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" have <keyword>...                # is it already here
-python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" search "<words read off the screen>"
-python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" repo owner/name [owner/name ...]
-python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" quarantine https://github.com/owner/name
-python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" audit <local directory>          # same audit, offline
-python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" ledger check <urls>   |   ledger add verdicts.json
-python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" accounts
-python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" bans                          # which blocklist is enforced
-python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" <url>                            # one link in, BULLSHIT LEVEL out (same as: check <url>)
-python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" check <url | video | screenshot | text...> [--browser auto|peektopus|lightpanda|scrapling|http] [--caption "<pasted post text>"] [--offline] [--no-audit]
-python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" shots <url> [--interval 2] [--max-seconds 60]  # screenshots: full page + the video element every N s
-python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" check <url> --screenshots [--stealth]  # force screenshots; --stealth is opt-in, user-requested only
-python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" clip <url | video file>          # public clip via yt-dlp, or a local file
-python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" frames <video>                   # scene-change keyframes, dedupe, OCR, clues
-python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" match "<clues or clues.json>"    # GitHub, Hugging Face, optional web search
-python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" deep-audit <directory>           # static audit by category, never executed
-python "${CLAUDE_SKILL_DIR}/scripts/aibf_verify.py" check --claim "<claim>" --source <url> [--source <url> ...]
-python "${CLAUDE_SKILL_DIR}/scripts/aibf_verify.py" selftest                 # offline
+python "<skill-folder>/scripts/aibf.py" doctor                          # what is installed, where state lives
+python "<skill-folder>/scripts/aibf.py" fetch "<pasted text with links>"  # or --file links.txt
+python "<skill-folder>/scripts/aibf.py" signals "<any text>"             # offline signal extraction
+python "<skill-folder>/scripts/aibf.py" inventory                        # what the user has + project index
+python "<skill-folder>/scripts/aibf.py" have <keyword>...                # is it already here
+python "<skill-folder>/scripts/aibf.py" search "<words read off the screen>"
+python "<skill-folder>/scripts/aibf.py" repo owner/name [owner/name ...]
+python "<skill-folder>/scripts/aibf.py" quarantine <github-or-huggingface-repo> [--sandbox docker]  # source archive, safe extraction, static audit
+python "<skill-folder>/scripts/aibf.py" audit <local directory>          # same audit, offline
+python "<skill-folder>/scripts/aibf.py" ledger check <urls>   |   ledger add verdicts.json
+python "<skill-folder>/scripts/aibf.py" accounts
+python "<skill-folder>/scripts/aibf.py" bans                          # which blocklist is enforced
+python "<skill-folder>/scripts/aibf.py" <url>                            # one link in, BULLSHIT LEVEL out (same as: check <url>)
+python "<skill-folder>/scripts/aibf.py" check <url | video | screenshot | text...> [--browser auto|peektopus|lightpanda|scrapling|http] [--caption "<pasted post text>"] [--offline] [--no-audit]
+python "<skill-folder>/scripts/aibf.py" shots <url> [--interval 2] [--max-seconds 60]  # screenshots: full page + the video element every N s
+python "<skill-folder>/scripts/aibf.py" check <url> --screenshots [--stealth]  # force screenshots; --stealth is opt-in, user-requested only
+python "<skill-folder>/scripts/aibf.py" clip <url | video file>          # public clip via yt-dlp, or a local file
+python "<skill-folder>/scripts/aibf.py" frames <video>                   # scene-change keyframes, dedupe, OCR, clues
+python "<skill-folder>/scripts/aibf.py" match "<clues or clues.json>"    # GitHub, Hugging Face, optional web search
+python "<skill-folder>/scripts/aibf.py" deep-audit <directory>           # static audit by category, never executed
+python "<skill-folder>/scripts/aibf_verify.py" check --claim "<claim>" --source <url> [--source <url> ...]
+python "<skill-folder>/scripts/aibf_verify.py" selftest                 # offline
+python "<skill-folder>/scripts/aibf.py" mcp                              # stdio MCP server, tool check_post (optional: pip install "aibf[mcp]")
 ```
 
 `aibf_verify.py` is the independence + citation check of step 4 (own code; the method
@@ -111,8 +104,7 @@ is inspired by jordan-gibbs/hyperresearch, MIT). For papers, benchmarks and stat
 find the primary record first in an open scholarly index (OpenAlex, Crossref, Europe PMC,
 ClinicalTrials.gov; no key needed) before you judge a claim built on them.
 
-Use `python3` where `python` is not on PATH. Required: Python 3.11+ and
-git. Optional, each one adds evidence: `yt-dlp` (post metadata, comments,
+Use `python3` where `python` is not on PATH. Required: Python 3.11+. Optional, each one adds evidence: `yt-dlp` (post metadata, comments,
 media), `ffmpeg`/`ffprobe` (frames, contact sheets), `faster-whisper`
 (local transcript), `rapidocr` + `onnxruntime` (local OCR), `gh` (GitHub
 search and API with the user's own rate limit), `rg` (fast `have`). Without
@@ -151,7 +143,7 @@ The main entry is the link to the post. When the user says "check this post: <ur
 "comment X / DM me for the link" post, run:
 
 ```
-python "${CLAUDE_SKILL_DIR}/scripts/aibf.py" "<url>"
+python "<skill-folder>/scripts/aibf.py" "<url>"
 ```
 
 The pipeline runs by itself and writes `report.md` and `report.json` into `<home>/checks/<stamp>_<post>/`:
@@ -162,7 +154,7 @@ The pipeline runs by itself and writes `report.md` and `report.json` into `<home
 3. Frames: scene-change keyframes plus a fixed interval, near-duplicates removed, OCR (tesseract, rapidocr or easyocr, whichever is installed). A screenshot given by the user is OCR'd the same way.
 4. Clues: GitHub and Hugging Face links, owner/repo, install commands (npm, pip, brew ...), CLI commands, README-like phrases, model names, and @handles from the post body. Handles are only search terms, never an accusation.
 5. Match: GitHub repository and code search, Hugging Face models, spaces and datasets, and web search only if a provider is configured (`AIBF_SEARXNG_URL`, `BRAVE_API_KEY`, or `GOOGLE_CSE_KEY` + `GOOGLE_CSE_CX`). Candidates are ranked with a confidence and the evidence of which clue matched where.
-6. Static audit of the best GitHub candidate, cloned into quarantine, never executed: malware-pattern categories, obfuscation, install hooks, miners, stealers, telemetry, paid locks, typosquatting, trust signals.
+6. Static audit of the best GitHub candidate, downloaded into quarantine, never executed: malware-pattern categories, obfuscation, install hooks, miners, stealers, telemetry, paid locks, typosquatting, trust signals.
 7. BULLSHIT LEVEL 0-9000 made of named parts (bait phrasing, no repository found, source only inferred, audit flags) and a verdict.
 
 If the site blocks the fetch or wants a login, the status is `BLOCKED_BY_SITE`. Do not try another route around it:
@@ -315,8 +307,8 @@ never from a fresh download, and only the pieces the plan named:
 - **Extension**: a mode, section or helper added to an existing skill or
   project, in the style of that file.
 - **Dedicated agent**: when the user wants a specialist, write an agent
-  definition (for Claude Code: `~/.claude/agents/<name>.md` with a
-  description, tools and a system prompt) that knows the forged skill and
+  definition (in the format your agent uses for agent
+  definitions, for example a markdown file with a description and a system prompt) that knows the forged skill and
   the user's projects that use it.
 
 Smoke-test what was forged on one real task and show the result.

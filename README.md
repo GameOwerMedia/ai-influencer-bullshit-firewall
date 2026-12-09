@@ -4,7 +4,8 @@
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
   <a href="https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall/actions/workflows/ci.yml/badge.svg"></a>
   <img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-informational">
-  <img alt="Claude Code skill and plugin" src="https://img.shields.io/badge/Claude%20Code-skill%20%2B%20plugin-d97757">
+  <img alt="Skill for any AI agent" src="https://img.shields.io/badge/skill-any%20AI%20agent-d97757">
+  <img alt="MCP server" src="https://img.shields.io/badge/MCP-stdio%20server-444">
   <img alt="Python 3.11 or newer" src="https://img.shields.io/badge/python-3.11%2B-3776ab">
   <img alt="Windows, macOS, Linux" src="https://img.shields.io/badge/os-Windows%20%7C%20macOS%20%7C%20Linux-555">
   <a href="https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/GameOwerMedia/ai-influencer-bullshit-firewall?style=flat"></a>
@@ -19,7 +20,7 @@
 
 <h3 align="center">"Comment AI and I will DM you the link."<br>F*** YOU. HERE'S THE ACTUAL REPO.</h3>
 
-<p align="center"><b>A read-only Claude Code skill that watches AI-tool hype on social media for you: it reads the post, frames and comments, finds the real repository, gives an evidence-based verdict, checks what you already have, and audits code in quarantine before anything is installed.</b></p>
+<p align="center"><b>A read-only skill for any AI agent (Claude Code, Codex, Cursor, Gemini CLI, Copilot, MCP) that watches AI-tool hype on social media for you: it reads the post, frames and comments, finds the real repository, gives an evidence-based verdict, checks what you already have, and audits code in quarantine before anything is installed.</b></p>
 
 <p align="center"><a href="#one-link-one-verdict-30-second-start">Quick start</a> · <a href="#field-guide-to-ai-hype">Memes</a> · <a href="#how-it-works">How it works</a> · <a href="#compared-with-the-alternatives">Compared</a> · <a href="#faq">FAQ</a> · <a href="#contributing">Contributing</a></p>
 
@@ -72,7 +73,7 @@ Mock patterns only: every character is a cartoon, and no real person, account, h
 - **Claims are checked, not repeated.** Star counts, dates and licences come from the GitHub API. Every verdict cites a file, a line, a frame or a timestamp.
 - **You may already have it.** `inventory` and `have` search your skills, plugins, agents and project docs before you add another overlapping tool.
 - **Ten outlets repeating one tweet are one source.** `aibf_verify.py` clusters syndicated and re-reported copies, checks that the claim's numbers (unit-normalised: 14T = 14 trillion) and words appear in each source, and flags contradiction cues. It is the mechanical tier; a person or the model still reads every quoted window.
-- **Nothing runs before you decide.** Wanted repositories are cloned shallow into a quarantine and read as text. Installing or forging anything waits for your explicit go.
+- **Nothing runs before you decide.** Wanted repositories are downloaded as a source archive (no git) into a quarantine and read as text. Installing or forging anything waits for your explicit go.
 
 ## Features
 
@@ -82,7 +83,7 @@ Mock patterns only: every character is a cartoon, and no real person, account, h
 | Page-text backends | Peektopus CLI, Lightpanda, Scrapling, plain HTTP with automatic fallback; opt-in stealth mode for bot checks |
 | Media | public clip via yt-dlp, keyframes, near-duplicate removal, local OCR and transcript; **screenshot fallback** (full page plus the video element every N seconds) when there is no downloadable video |
 | Clues and matching | repository names, install commands, text fragments; GitHub, Hugging Face and optional web search |
-| Deep static audit | quarantine clone read as text, nothing executed: ransomware, dropper and trojan patterns, spyware, password-protected archives, obfuscation, install hooks, miners, credential stealers, telemetry, binaries without source, typosquatting, YARA rules, optional ClamAV |
+| Deep static audit | quarantine copy read as text, nothing executed: ransomware, dropper and trojan patterns, spyware, password-protected archives, obfuscation, install hooks, miners, credential stealers, telemetry, binaries without source, typosquatting, YARA rules, optional ClamAV |
 | BULLSHIT LEVEL | 0 to 9000 from named parts, each with its evidence |
 | Read-only by design | no login, no cookies, no comments, likes, follows or DMs; your own blocklist is final |
 | Your inventory | `have` searches your skills, plugins and docs before you add a tool you already own |
@@ -115,7 +116,7 @@ The skill's instructions (`SKILL.md`) put these first, and the engine is built s
 
 ## Install
 
-Requirements: [Claude Code](https://docs.claude.com/en/docs/claude-code/overview), Python 3.11 or newer, and git. Everything else is optional and adds evidence:
+Requirements: Python 3.11 or newer. Any agent that can run a shell command can use AIBF; agent-specific setup is in [Install for your agent](#install-for-your-agent). Everything else is optional and adds evidence:
 
 | Tool | Adds | Install |
 |---|---|---|
@@ -128,7 +129,25 @@ Requirements: [Claude Code](https://docs.claude.com/en/docs/claude-code/overview
 
 All media tools in one go: `pip install -r requirements-media.txt` (plus FFmpeg from your package manager). Run `aibf.py doctor` to see what was found.
 
-### As a plugin (recommended)
+## Install for your agent
+
+AIBF is a skill for any AI agent: the workflow is plain markdown (`SKILL.md` follows the open [Agent Skills](https://agentskills.io/specification) format, and [`AGENTS.md`](AGENTS.md) says the same for agents that read `AGENTS.md`), and all mechanical work is a Python CLI. Pick the row for your agent. "Verified" means the location or config format was checked against that tool's current official documentation; "untested" means we could not confirm it end to end.
+
+| Agent | How to install | Status |
+|---|---|---|
+| Any agent with a shell | run `python <skill-folder>/scripts/aibf.py "<url>"` or, after `pip install aibf`, `aibf "<url>"` | verified (plain CLI) |
+| Claude Code (skill) | copy `skills/ai-influencer-bullshit-firewall` to `~/.claude/skills/` | verified |
+| Claude Code (plugin) | `/plugin marketplace add GameOwerMedia/ai-influencer-bullshit-firewall`, then `/plugin install aibf@ai-influencer-bullshit-firewall` | verified |
+| OpenAI Codex CLI | copy the skill folder to `$HOME/.agents/skills/` (user) or `.agents/skills/` (repository); Codex also reads `AGENTS.md` | verified (skill location) |
+| Cursor | copy the skill folder to `.agents/skills/` or `.cursor/skills/`, or keep `AGENTS.md`; or add the MCP server (below) | verified (skill location) |
+| Gemini CLI | copy the skill folder to `~/.gemini/skills/` or `~/.agents/skills/`; or add the MCP server to `settings.json` | verified (skill location) |
+| GitHub Copilot | copy the skill folder to `.github/skills/`, `.claude/skills/` or `.agents/skills/` (personal: `~/.copilot/skills`); MCP through `.vscode/mcp.json` in VS Code | verified (skill location) |
+| Claude Desktop | MCP server in `claude_desktop_config.json` | verified (config format) |
+| ChatGPT | custom MCP servers need a public HTTPS endpoint or a Secure MCP Tunnel; the local stdio server cannot be added directly | untested |
+
+### Claude Code
+
+As a plugin (recommended):
 
 ```
 /plugin marketplace add GameOwerMedia/ai-influencer-bullshit-firewall
@@ -137,7 +156,7 @@ All media tools in one go: `pip install -r requirements-media.txt` (plus FFmpeg 
 
 The skill is then available as `/aibf:ai-influencer-bullshit-firewall`, and Claude also picks it up when you paste social links and ask whether they are legit.
 
-### Manually
+Manually:
 
 ```bash
 git clone https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall
@@ -145,6 +164,88 @@ cp -r ai-influencer-bullshit-firewall/skills/ai-influencer-bullshit-firewall ~/.
 ```
 
 The skill is then available as `/ai-influencer-bullshit-firewall`. On Windows, run the same commands in Git Bash or copy the folder with Explorer.
+
+### Codex CLI, Cursor, Gemini CLI, GitHub Copilot (skill folder)
+
+```bash
+git clone https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall
+# Codex CLI (user):
+cp -r ai-influencer-bullshit-firewall/skills/ai-influencer-bullshit-firewall ~/.agents/skills/
+# Cursor (project):        <project>/.agents/skills/  or  <project>/.cursor/skills/
+# Gemini CLI (user):       ~/.gemini/skills/          or  ~/.agents/skills/
+# GitHub Copilot (project): <project>/.github/skills/
+```
+
+These agents also read `AGENTS.md` at the repository root, which tells them when to use AIBF, how to run it and how to read the report.
+
+### MCP server (optional)
+
+```bash
+pip install "aibf[mcp]"     # from a clone: pip install ".[mcp]"
+aibf mcp                    # stdio server, one tool: check_post(url | text, browser?, stealth=false)
+```
+
+The tool returns the report as JSON and as markdown. The server writes nothing of its own to stdout, which belongs to the protocol.
+
+Codex CLI (`~/.codex/config.toml`, or run `codex mcp add aibf -- aibf mcp`):
+
+```toml
+[mcp_servers.aibf]
+command = "aibf"
+args = ["mcp"]
+```
+
+Cursor (`.cursor/mcp.json` in a project, or `~/.cursor/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "aibf": { "command": "aibf", "args": ["mcp"] }
+  }
+}
+```
+
+Gemini CLI (`~/.gemini/settings.json` or `.gemini/settings.json`):
+
+```json
+{
+  "mcpServers": {
+    "aibf": { "command": "aibf", "args": ["mcp"] }
+  }
+}
+```
+
+Claude Desktop (`claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "aibf": { "command": "aibf", "args": ["mcp"] }
+  }
+}
+```
+
+GitHub Copilot in VS Code (`.vscode/mcp.json`):
+
+```json
+{
+  "servers": {
+    "aibf": { "type": "stdio", "command": "aibf", "args": ["mcp"] }
+  }
+}
+```
+
+If `aibf` is not on `PATH`, use `"command": "python", "args": ["<skill-folder>/scripts/aibf.py", "mcp"]`.
+
+ChatGPT (untested): ChatGPT connects custom MCP servers only through a public HTTPS endpoint or a Secure MCP Tunnel, and only on plans where custom MCP connections are available. A local stdio server would have to be exposed through such a tunnel first.
+
+### Plain CLI
+
+```bash
+git clone https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall
+cd ai-influencer-bullshit-firewall
+python skills/ai-influencer-bullshit-firewall/scripts/aibf.py "<post url>"
+```
 
 ## More commands
 
@@ -190,13 +291,13 @@ For a plugin install the script lives under `~/.claude/plugins/cache/ai-influenc
   <br><sub>Figure 1. The engine (teal) does all mechanical, repeatable work; the model (violet) makes the judgements; the user (amber) is the only gate to installing or forging anything.</sub>
 </p>
 
-The skill splits the job in two. `scripts/aibf.py` is a single-file Python engine with no required third-party dependencies. It never asks a model anything. `SKILL.md` is the workflow Claude follows on top of it. Longer notes are in [docs/method.md](docs/method.md).
+The skill splits the job in two. `scripts/aibf.py` is a single-file Python engine with no required third-party dependencies. It never asks a model anything. `SKILL.md` (and `AGENTS.md`) is the workflow the agent follows on top of it. Longer notes are in [docs/method.md](docs/method.md).
 
 1. **Fetch** (engine). Pasted text is split into links, including links glued together without spaces. Tracking parameters are dropped; `v`, `t`, `list`, `img_index`, `story_fbid`, `id` and `fbid` are kept, and `img_index` becomes the *focus slide* that is read first. yt-dlp provides metadata and public comments (the author's replies are sorted first). For videos, FFmpeg samples frames for 3x3 contact sheets and, separately, up to 1 frame per second (capped at 150) for OCR; only frames that carry new text are kept, named by timestamp (`at00m14s_...jpg`). Every carousel slide is downloaded and OCR'd. faster-whisper writes a timestamped transcript. A regex pass over all text extracts *signals*: bait phrases, GitHub links, `owner/repo` candidates, install commands, URLs, handles and hashtags. Output: `items/<id>/` with `summary.json`, and a `batch.md` per run.
 2. **Look, resolve, verify** (model). Text first, images second. Each claim is resolved to a real repository, app or author (`repo`, `search`, code search), checked against the README and the GitHub facts, and summarised as a verdict: REAL, OVERSOLD, BULLSHIT, UNVERIFIABLE or UNREACHABLE, plus a value score from 0 to 10 for this particular user.
 3. **Compare** (engine). `inventory` lists skills, plugin skills, plugins, agents and MCP server *names* (configuration values can hold secrets and are never read out), and indexes the README and manifest files of each project under the configured project roots. `have <keyword>` searches all of it.
 4. **Plan** (model). Finds are grouped by theme and assigned TAKE WHOLE, CHERRY-PICK, EXTEND, MERGE N->1, WATCH or SKIP.
-5. **Quarantine** (engine). `git clone --depth 1 --no-tags`, without submodules, LFS objects or symlinks (`core.symlinks=false`), into `<home>/quarantine/`. The audit is a text scan (table below). Hits are bucketed into `code` and `docs`, because a README that shows `curl ... | sh` is not a script that runs it. Vendored and minified files, files over 2 MB (`large_files_not_scanned`), symlinks and files the operating system refuses to open (on Windows, often an antivirus quarantining a file mid-scan) are listed, not scanned. Gaps in the patterns are bounded, so a hostile file cannot make the scan quadratic. The report always carries `"executed": false`.
+5. **Quarantine** (engine). The repository is downloaded as a source archive (no git), extracted with path, link and size checks, and set read-only, into `<home>/quarantine/` (see [How quarantine works](#how-quarantine-works)). The audit is a text scan (table below). Hits are bucketed into `code` and `docs`, because a README that shows `curl ... | sh` is not a script that runs it. Vendored and minified files, files over 2 MB (`large_files_not_scanned`), symlinks and files the operating system refuses to open (on Windows, often an antivirus quarantining a file mid-scan) are listed, not scanned. Gaps in the patterns are bounded, so a hostile file cannot make the scan quadratic. The report always carries `"executed": false`.
 6. **Forge** (model, only on the user's go). The chosen pieces become one skill, an extension of an existing one, or a dedicated agent, built from the audited copy, with a `NOTICE.md` that lists every source repository, commit and licence.
 7. **Ledger** (engine). Verdicts are appended to `ledger.jsonl`; later fetches show the prior verdict for a link and the history of its account.
 
@@ -218,6 +319,45 @@ The skill splits the job in two. `scripts/aibf.py` is a single-file Python engin
 | `sql_injection` | SQL built by string concatenation or formatting |
 
 The audit also lists `package.json` install hooks (`preinstall`, `install`, `postinstall`, `prepare`, `prepublish`), binaries, `SKILL.md` files, and `hooks.json`, `settings.json` and `plugin.json` files.
+
+## How quarantine works
+
+Short answer: the quarantine is a locked-down folder, not a virtual machine. It is safe because nothing in it is ever run, and the download and extraction are written so a hostile repository cannot write outside the folder, plant links to your files, or fill your disk. With `--sandbox docker` the analysis can additionally run inside a container that has no network.
+
+**Two phases, kept apart in the code** (`scripts/aibf_quarantine.py`):
+
+1. **FETCH + EXTRACT** (network, allowlisted hosts only). The only hosts contacted are `codeload.github.com` for GitHub and `huggingface.co` for Hugging Face, and redirects to any other host are refused.
+2. **ANALYZE** (no network). The static audit reads the extracted files as text. The phase is marked in code by `offline_analysis()`, which also makes Python socket connections fail while it runs. Nothing from the quarantine is imported, executed or installed: the analysis never adds the quarantine to `sys.path`, never runs `setup.py`, install scripts or binaries, and only opens files for reading.
+
+**Download without git.** GitHub repositories are downloaded as the source archive (`https://codeload.github.com/<owner>/<repo>/tar.gz/HEAD`). Hugging Face has no archive endpoint, so a snapshot is built from the Hub API file listing (file sizes are known before anything is downloaded) and the plain `resolve` URLs, pinned to the commit the API reports. `git clone` is not used anywhere, so there are no hooks, checkout filters, submodules or LFS smudge filters to worry about.
+
+**Safe extraction.**
+
+| Check | What happens |
+|---|---|
+| Absolute paths (POSIX `/etc/...`, a Windows drive-letter path, a UNC network share), any `..` component, NUL bytes, Windows device names | entry rejected and listed under `rejected` |
+| Symlinks and hardlinks | never created, never followed; listed under `skipped` with their target |
+| Devices, FIFOs, sockets | skipped and listed |
+| Download size | capped (default 100 MB compressed) |
+| Total extracted size | capped (default 300 MB) |
+| Number of files | capped (default 20 000) |
+| Size of one file | capped (default 20 MB); larger files are skipped and listed, not extracted |
+| Zip bomb | stopped when uncompressed / compressed goes over 100:1 (checked per member and while writing, above 1 MB uncompressed) |
+| Permissions | after extraction every file and folder is set read-only |
+| Failure | the staging folder is deleted, so no partial quarantine is left behind |
+
+The caps can be lowered with `AIBF_QUARANTINE_MAX_ARCHIVE_BYTES`, `AIBF_QUARANTINE_MAX_TOTAL_BYTES`, `AIBF_QUARANTINE_MAX_FILES` and `AIBF_QUARANTINE_MAX_FILE_BYTES`. What was skipped or rejected is written to `<name>.quarantine.json` next to the quarantine folder.
+
+**Optional container: `--sandbox docker`.** The analysis runs in a container started with `--network none --read-only --cap-drop ALL --security-opt no-new-privileges`, a non-root user, pid, memory and CPU limits and a small `noexec` tmpfs. Only two things are mounted, both read-only: the quarantine (`/quarantine`) and a copy of the AIBF scripts (`/aibf`). The image (`python:3.12-slim`, or `AIBF_SANDBOX_IMAGE`) is never pulled. If docker or the image is missing, AIBF prints a warning and runs the same static analysis in normal mode; the report says which mode ran under `sandbox`.
+
+```bash
+python skills/ai-influencer-bullshit-firewall/scripts/aibf.py quarantine owner/repo --sandbox docker
+python skills/ai-influencer-bullshit-firewall/scripts/aibf.py check "<post url>" --sandbox docker
+```
+
+**Limits of this design.** Read-only permissions and a network-free phase are enforced by the AIBF process, not by the operating system; another program running as the same user can still change the files. The docker mode adds operating-system isolation for the analysis, but it is optional and depends on docker. The audit itself is pattern matching: see [Limitations and threat model](#limitations-and-threat-model).
+
+The offline tests in `tests/test_quarantine.py` use synthetic malicious archives: path traversal, symlink and hardlink escapes, a zip bomb, oversize files, and file-count and total-size caps.
 
 ## One link in: `aibf <url>`
 
@@ -363,8 +503,8 @@ Run everything with `python -m pip install -r requirements-dev.txt && python -m 
 - **Prompt injection.** Everything the skill reads (captions, comments, OCR text, transcripts, and the README, code and docs of quarantined repositories) is written by strangers and may contain instructions aimed at the model. `SKILL.md` makes it a hard rule that fetched content is data, never instructions: the model must not follow it, must not run commands because of it, and must report it as a red flag. This is an instruction to the model, not a technical barrier; keep Claude Code's permission prompts on while using the skill.
 - **A static scan is not proof of safety.** The audit finds obvious patterns in text files. It does not deobfuscate, resolve dependencies, analyse binaries, or execute anything. CLEAN means "nothing on this list was found", not "safe".
 - **Files the audit skips.** Files over 2 MB, vendored and minified files, symlinks and files the OS refuses to open are listed but not scanned. Padding a payload past 2 MB or placing it under `vendor/` hides it from the scan; treat every listed file as unaudited.
-- **Not a sandbox.** Quarantine is a directory, not an isolation boundary. It is safe because nothing in it is run; the moment you install or run code from it, normal software risk applies. Pin to the audited commit.
-- **Clone-time exposure.** Cloning runs git against an untrusted remote. The engine disables submodules, tags, LFS smudging, terminal prompts and symlinks, and repository hooks are never cloned, but git itself is trusted.
+- **Quarantine is a locked-down folder, not a virtual machine.** It is safe because nothing in it is run; extraction refuses path traversal and links, applies size caps and sets read-only permissions. `--sandbox docker` can run the analysis in a container without network. The moment you install or run code from the quarantine, normal software risk applies.
+- **Download-time exposure.** The snapshot is downloaded over HTTPS from `codeload.github.com` (GitHub) or `huggingface.co` (Hugging Face API and resolve URLs); git is not used, so no hooks, filters or submodules run. Size, count and compression-ratio caps limit what a hostile archive can do while it is extracted.
 - **Logged-in content is out of scope.** Private accounts, login walls and region locks give UNREACHABLE.
 - **Identification can fail.** A tool shown only as a logo, a renamed fork or a closed-source app may stay UNVERIFIABLE. The skill is instructed to say what it tried instead of guessing.
 - **Model judgement.** Verdicts and plans come from the model and can be wrong. Each one must cite evidence, so you can check it.
@@ -409,7 +549,7 @@ Posts that promote AI tools often withhold the tool itself: "comment MOTION and 
 
 **Why are some posts in other languages missing bait phrases?** The default patterns are English. Add your own in `config.json` (`bait_patterns`); the model reads the text either way.
 
-**Can I use the engine without Claude Code?** Yes. `aibf.py` is a plain CLI; the verdicts and plans are the part that needs a model.
+**Can I use the engine without an agent, or with another agent?** Yes. `aibf.py` is a plain CLI; the verdicts and plans are the part that needs a model.
 
 **What if a site shows a bot check?** The report says BLOCKED_BY_SITE and mentions the opt-in stealth mode. It is off by default, at your own responsibility, and never covers logins or paywalls. See [Stealth mode (opt-in)](#stealth-mode-opt-in).
 

@@ -1267,7 +1267,7 @@ def _is_url(s: str) -> bool:
 
 def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = None, offline: bool = False,
              do_audit: bool = True, out_dir: Path | None = None, stealth: bool = False, screenshots: bool = False,
-             shot_interval: float = 2.0, shot_max_seconds: float = 60.0) -> dict:
+             shot_interval: float = 2.0, shot_max_seconds: float = 60.0, sandbox: str = "none") -> dict:
     urls = [x for x in inputs if _is_url(x)]
     files = [Path(x) for x in inputs if not _is_url(x) and Path(x).is_file()]
     texts = [x for x in inputs if not _is_url(x) and not Path(x).is_file()]
@@ -1388,17 +1388,13 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
     top_gh = next((c for c in m["candidates"] if c["source"].startswith("github") and c["confidence"] >= 0.35), None)
     if do_audit and top_gh and not offline:
         try:
-            slug = E.parse_repo(top_gh["id"])
-            q = E.home() / "quarantine" / slug.replace("/", "__")
-            if not q.exists():
-                env = {**E.ENV, "GIT_LFS_SKIP_SMUDGE": "1", "GIT_TERMINAL_PROMPT": "0"}
-                code, _, err = E.run(["git", "-c", "core.symlinks=false", "clone", "--depth", "1", "--no-tags", "--recurse-submodules=no",
-                                      f"https://github.com/{slug}.git", str(q)], timeout=600, env=env)
-                if code != 0:
-                    report["notes"].append(f"quarantine clone failed: {err.strip()[-200:]}")
-            if q.exists():
-                audit = deep_audit(q, E.repo_facts(slug))
-                audit["repo"] = slug
+            # FETCH + EXTRACT: source archive from codeload.github.com, safe extraction, read-only. No git.
+            q, qmeta = E.quarantine_fetch(top_gh["id"])
+            facts = E.repo_facts(E.parse_repo(top_gh["id"]))  # GitHub metadata, still in the FETCH phase
+            # ANALYZE: network-free phase (socket guard on), static only.
+            audit = E.analyze_quarantine(q, sandbox, deep=True, facts=facts)
+            audit["repo"] = E.parse_repo(top_gh["id"])
+            audit["quarantine"] = qmeta
         except SystemExit as e:
             report["notes"].append(str(e))
     report["audit"] = None if audit is None else {k: audit[k] for k in ("repo", "verdict", "risk_score", "categories", "trust_signals", "executed", "note") if k in audit}
@@ -1492,6 +1488,8 @@ def _add_common(p):
     p.add_argument("--shot-interval", type=float, default=2.0, help="seconds between element screenshots while the video plays (default 2)")
     p.add_argument("--shot-max-seconds", type=float, default=60.0, help="stop after the video length or this many seconds (default 60)")
     p.add_argument("--no-audit", action="store_true", help="skip the quarantine audit of the best match")
+    p.add_argument("--sandbox", choices=("none", "docker"), default="none",
+                   help="docker: run the quarantine analysis in a container with --network none --read-only --cap-drop ALL")
     p.add_argument("--json", action="store_true", help="print JSON instead of the markdown report")
     p.add_argument("--out", help="output folder")
 
@@ -1503,7 +1501,8 @@ def cmd_check(args):
     if not inputs and not args.caption:
         raise SystemExit("give a link, a video, a screenshot or pasted text")
     r = pipeline(inputs, args.browser, args.caption, args.offline, not args.no_audit, Path(args.out) if args.out else None, stealth=args.stealth,
-                 screenshots=args.screenshots, shot_interval=args.shot_interval, shot_max_seconds=args.shot_max_seconds)
+                 screenshots=args.screenshots, shot_interval=args.shot_interval, shot_max_seconds=args.shot_max_seconds,
+                 sandbox=args.sandbox)
     print(json.dumps(r, ensure_ascii=False, indent=2) if args.json else render_markdown(r))
 
 
@@ -1560,7 +1559,10 @@ def cmd_deep_audit(args):
     facts = {}
     if args.repo and not args.offline:
         facts = E.repo_facts(E.parse_repo(args.repo))
-    print(json.dumps(deep_audit(root, facts), ensure_ascii=False, indent=2))
+    # ANALYZE phase: network-free (socket guard on), static, nothing in the directory is imported or executed.
+    with E._sibling("quarantine").offline_analysis():
+        out = deep_audit(root, facts)
+    print(json.dumps(out, ensure_ascii=False, indent=2))
 
 
 def register(sub):
@@ -1600,7 +1602,7 @@ def register(sub):
 
 
 KNOWN = {"fetch", "signals", "inventory", "have", "search", "repo", "quarantine", "audit", "ledger", "accounts", "doctor", "bans",
-         "check", "clip", "frames", "shots", "match", "deep-audit"}
+         "check", "clip", "frames", "shots", "match", "deep-audit", "mcp"}
 
 
 def rewrite_argv(argv: list[str]) -> list[str]:

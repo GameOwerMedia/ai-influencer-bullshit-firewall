@@ -13,7 +13,7 @@ Commands:
   have <keyword>...         is it already on disk: skills, plugin cache, agents, project docs
   search "<keywords>"...    GitHub repo search for words read off frames, captions, transcripts
   repo <owner/repo|url>...  GitHub facts without cloning (stars, push date, license)
-  quarantine <repo-url>     shallow clone into quarantine/ and static audit; nothing is executed
+  quarantine <repo-url>     download the source archive into quarantine/ (no git) and static audit; nothing is executed
   audit <directory>         the same static audit on a local directory (offline)
   ledger check <url...>     past verdicts for these links
   ledger add <json-file>    append verdicts (one object or a list) to the ledger
@@ -1273,23 +1273,72 @@ def audit_tree(root: Path) -> dict:
             "executed": False}
 
 
-def cmd_quarantine(args):
-    slug = parse_repo(args.repo)
-    why = blocked(slug)
+def _sibling(name: str):
+    """Load a module that ships next to this script (never anything from a quarantine)."""
+    key = "aibf_" + name
+    if key in sys.modules:
+        return sys.modules[key]
+    spec = importlib.util.spec_from_file_location(key, Path(__file__).resolve().parent / f"aibf_{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[key] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def quarantine_fetch(source: str, refresh: bool = False) -> tuple[Path, dict]:
+    """FETCH + EXTRACT phase (network, allowlisted hosts only, no git). Returns (quarantine dir, metadata)."""
+    why = blocked(source)
     if why:
         raise SystemExit(why)
-    q = home() / "quarantine" / slug.replace("/", "__")
-    if q.exists() and args.refresh:
-        shutil.rmtree(q, ignore_errors=True)
-    if not q.exists():
-        env = {**ENV, "GIT_LFS_SKIP_SMUDGE": "1", "GIT_TERMINAL_PROMPT": "0"}
-        # Shallow, no tags, no submodules, no LFS objects, symlinks checked out as plain text files.
-        code, _, err = run(["git", "-c", "core.symlinks=false", "clone", "-c", "core.symlinks=false", "--depth", "1", "--no-tags", "--recurse-submodules=no",
-                            f"https://github.com/{slug}.git", str(q)], timeout=600, env=env)
-        if code != 0:
-            raise SystemExit(f"clone failed: {err[-400:]}")
-    _, head, _ = run(["git", "-C", str(q), "log", "-1", "--format=%h %cs %an: %s"], 30)
-    report = {"repo": slug, "path": q.as_posix(), "head": head.strip(), **audit_tree(q), "facts": repo_facts(slug)}
+    Q = _sibling("quarantine")
+    try:
+        src = Q.parse_source(source)
+    except Q.QuarantineError as e:
+        raise SystemExit(f"quarantine refused: {e}")
+    why = blocked(src["id"])
+    if why:
+        raise SystemExit(why)
+    try:
+        meta = Q.fetch_into_quarantine(src, home(), refresh=refresh)
+    except Q.QuarantineError as e:
+        raise SystemExit(f"quarantine refused: {e}")
+    return Q.quarantine_dir(home(), src), meta
+
+
+def analyze_quarantine(q: Path, sandbox: str = "none", deep: bool = False, facts: dict | None = None) -> dict:
+    """ANALYZE phase: network-free, static, nothing from the quarantine is imported or executed.
+
+    sandbox="docker" runs the same static analysis inside a locked-down container; when docker or
+    the image is missing it falls back to normal mode and says so in "sandbox".
+    """
+    Q = _sibling("quarantine")
+    info = {"mode": "normal", "network": "off (analysis phase)"}
+    if sandbox == "docker":
+        S = _sibling("sandbox")
+        try:
+            out = S.run_sandboxed(q, "deep" if deep else "audit")
+            out.setdefault("sandbox", {})["requested"] = "docker"
+            return out
+        except S.SandboxUnavailable as e:
+            info = {"mode": "normal", "requested": "docker", "network": "off (analysis phase)",
+                    "warning": f"--sandbox docker requested but unavailable: {e}; ran in normal mode"}
+            print(info["warning"], file=sys.stderr)
+    with Q.offline_analysis():
+        if deep:
+            out = _trace().deep_audit(q, facts or {})
+        else:
+            out = audit_tree(q)
+    out["sandbox"] = info
+    return out
+
+
+def cmd_quarantine(args):
+    q, meta = quarantine_fetch(args.repo, refresh=args.refresh)
+    src = _sibling("quarantine").parse_source(args.repo)
+    facts = repo_facts(src["id"]) if src["host"] == "github" else {}  # GitHub metadata, still in the FETCH phase
+    # ANALYZE phase: network-free (socket guard on).
+    analysis = analyze_quarantine(q, getattr(args, "sandbox", "none"))
+    report = {"repo": meta.get("source"), "path": q.as_posix(), "quarantine": meta, **analysis, "facts": facts}
     (q.parent / f"{q.name}.audit.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
@@ -1298,7 +1347,9 @@ def cmd_audit(args):
     root = Path(args.path)
     if not root.is_dir():
         raise SystemExit(f"not a directory: {root}")
-    report = {"path": root.as_posix(), **audit_tree(root)}
+    # ANALYZE phase: network-free (socket guard on), static, nothing in the directory is imported or executed.
+    with _sibling("quarantine").offline_analysis():
+        report = {"path": root.as_posix(), **audit_tree(root)}
     text = json.dumps(report, ensure_ascii=False, indent=2)
     if args.out:
         Path(args.out).write_text(text + "\n", encoding="utf-8")
@@ -1392,9 +1443,11 @@ def build_parser() -> argparse.ArgumentParser:
     r = sub.add_parser("repo", help="GitHub facts for owner/name")
     r.add_argument("repos", nargs="+")
     r.set_defaults(fn=cmd_repo)
-    q = sub.add_parser("quarantine", help="shallow clone + static audit")
-    q.add_argument("repo")
+    q = sub.add_parser("quarantine", help="download the source archive (no git), extract it safely, static audit")
+    q.add_argument("repo", help="GitHub owner/name or URL, or a Hugging Face URL (hf:owner/name)")
     q.add_argument("--refresh", action="store_true")
+    q.add_argument("--sandbox", choices=("none", "docker"), default="none",
+                   help="docker: run the analysis in a container with --network none --read-only --cap-drop ALL")
     q.set_defaults(fn=cmd_quarantine)
     au = sub.add_parser("audit", help="static audit of a local directory (offline)")
     au.add_argument("path")
@@ -1407,7 +1460,12 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("accounts", help="reputation per account").set_defaults(fn=cmd_accounts)
     sub.add_parser("doctor", help="optional tools and state location").set_defaults(fn=cmd_doctor)
     sub.add_parser("bans", help="which blocklist is enforced (source, sha256 of the file, counts)").set_defaults(fn=cmd_bans)
+    sub.add_parser("mcp", help="run the stdio MCP server (optional extra: pip install 'aibf[mcp]')").set_defaults(fn=cmd_mcp)
     return ap
+
+
+def cmd_mcp(args):
+    _sibling("mcp").serve()
 
 
 def _trace():

@@ -1,0 +1,378 @@
+"""Quarantine hardening: safe extraction of synthetic malicious archives, network-free analysis,
+optional docker sandbox command. Everything here is offline and nothing from an archive is executed."""
+import io
+import json
+import os
+import socket
+import stat
+import sys
+import tarfile
+import types
+from pathlib import Path
+
+import pytest
+
+from conftest import SCRIPT
+
+SCRIPTS = SCRIPT.parent
+
+
+def _load(name):
+    import importlib.util
+    key = "aibf_" + name
+    if key in sys.modules:
+        return sys.modules[key]
+    spec = importlib.util.spec_from_file_location(key, SCRIPTS / ("aibf_" + name + ".py"))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[key] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+Q = _load("quarantine")
+S = _load("sandbox")
+
+
+def make_tar(path: Path, entries, compress=True):
+    """entries: list of (name, kind, payload). kind: file | symlink | hardlink | dir."""
+    mode = "w:gz" if compress else "w"
+    with tarfile.open(path, mode) as tf:
+        for name, kind, payload in entries:
+            ti = tarfile.TarInfo(name)
+            if kind == "file":
+                data = payload if isinstance(payload, bytes) else payload.encode()
+                ti.size = len(data)
+                tf.addfile(ti, io.BytesIO(data))
+            elif kind == "symlink":
+                ti.type = tarfile.SYMTYPE
+                ti.linkname = payload
+                tf.addfile(ti)
+            elif kind == "hardlink":
+                ti.type = tarfile.LNKTYPE
+                ti.linkname = payload
+                tf.addfile(ti)
+            elif kind == "dir":
+                ti.type = tarfile.DIRTYPE
+                tf.addfile(ti)
+    return path
+
+
+# ------------------------------------------------------------------ sources
+
+@pytest.mark.parametrize("text,host,kind,rid", [
+    ("owner/repo", "github", None, "owner/repo"),
+    ("https://github.com/owner/repo", "github", None, "owner/repo"),
+    ("https://github.com/owner/repo.git", "github", None, "owner/repo"),
+    ("https://huggingface.co/owner/model", "huggingface", "models", "owner/model"),
+    ("https://huggingface.co/datasets/owner/ds", "huggingface", "datasets", "owner/ds"),
+    ("https://huggingface.co/spaces/owner/sp", "huggingface", "spaces", "owner/sp"),
+    ("hf:owner/model", "huggingface", "models", "owner/model"),
+])
+def test_parse_source_ok(text, host, kind, rid):
+    s = Q.parse_source(text)
+    assert (s["host"], s["kind"], s["id"]) == (host, kind, rid)
+
+
+@pytest.mark.parametrize("text", [
+    "http://github.com/owner/repo", "https://evil.example/owner/repo", "https://" + "user:pw" + chr(64) + "github.com/o/r",
+    "https://github.com:8443/o/r", "https://github.com/../x", "owner/..", "../x", "a/b/c", "",
+    "file:///etc/passwd", "git" + chr(64) + "github.com:o/r.git",
+])
+def test_parse_source_refuses(text):
+    with pytest.raises(Q.QuarantineError):
+        Q.parse_source(text)
+
+
+# ------------------------------------------------------------------ path checks
+
+@pytest.mark.parametrize("name", [
+    "/etc/passwd", "../evil", "a/../../evil", "..\\evil", "C:" + "/Windows/evil", "C:" + chr(92) + "evil",
+    chr(92) * 2 + "server" + chr(92) + "share" + chr(92) + "x", "a/\x00b", "dir/NUL", "dir/con.txt", "trail. ", "a:b",
+])
+def test_unsafe_paths_refused(name):
+    assert Q.safe_relative_path(name) is None, name
+
+
+@pytest.mark.parametrize("name,expect", [
+    ("a/b.py", "a/b.py"), ("./a/b.py", "a/b.py"), ("repo-abc/src/x.js", "repo-abc/src/x.js"),
+])
+def test_safe_paths_kept(name, expect):
+    assert Q.safe_relative_path(name) == expect
+
+
+# ------------------------------------------------------------------ malicious archives
+
+def test_path_traversal_entries_are_rejected(tmp_path):
+    arc = make_tar(tmp_path / "trav.tar.gz", [
+        ("repo-1/ok.py", "file", "print('ok')\n"),
+        ("../../escape.txt", "file", "pwned"),
+        ("repo-1/../../escape2.txt", "file", "pwned"),
+        ("/abs/escape3.txt", "file", "pwned"),
+    ])
+    dest = tmp_path / "q"
+    rep = Q.safe_extract_tar(arc, dest)
+    assert rep.files == 1
+    assert len(rep.rejected) == 3
+    assert (dest / "ok.py").read_text() == "print('ok')\n"
+    for bad in ("escape.txt", "escape2.txt", "escape3.txt"):
+        assert not (tmp_path / bad).exists()
+        assert not (tmp_path.parent / bad).exists()
+    assert not Path("/abs/escape3.txt").exists()
+
+
+def test_symlink_and_hardlink_escape_are_skipped_and_recorded(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("secret")
+    arc = make_tar(tmp_path / "links.tar.gz", [
+        ("repo-1/real.py", "file", "x = 1\n"),
+        ("repo-1/link_abs", "symlink", str(outside / "secret.txt")),
+        ("repo-1/link_rel", "symlink", "../../../../outside/secret.txt"),
+        ("repo-1/dirlink", "symlink", str(outside)),
+        ("repo-1/hard", "hardlink", "repo-1/real.py"),
+    ])
+    dest = tmp_path / "q"
+    rep = Q.safe_extract_tar(arc, dest)
+    assert rep.files == 1
+    reasons = sorted(s["reason"].split(" ")[0] for s in rep.skipped)
+    assert reasons == ["hardlink", "symlink", "symlink", "symlink"]
+    names = {p.name for p in dest.iterdir()}
+    assert names == {"real.py"}
+    assert not any(p.is_symlink() for p in dest.rglob("*"))
+
+
+def test_parent_symlink_cannot_redirect_writes(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    # a symlink entry that comes first, then a file "under" it: the symlink is skipped so the
+    # directory is created as a real directory and the file stays inside the quarantine
+    arc = make_tar(tmp_path / "p.tar.gz", [
+        ("repo-1/d", "symlink", str(outside)),
+        ("repo-1/d/inside.txt", "file", "data"),
+    ])
+    dest = tmp_path / "q"
+    Q.safe_extract_tar(arc, dest)
+    assert (dest / "d" / "inside.txt").read_text() == "data"
+    assert not (outside / "inside.txt").exists()
+
+
+def test_zip_bomb_ratio_is_stopped(tmp_path):
+    bomb = b"\0" * (15 * 1024 * 1024)  # 15 MB of zeros compresses to a few KB
+    arc = make_tar(tmp_path / "bomb.tar.gz", [("repo-1/bomb.bin", "file", bomb)])
+    assert arc.stat().st_size < 200_000
+    dest = tmp_path / "q"
+    with pytest.raises(Q.QuarantineError, match="zip bomb"):
+        Q.safe_extract_tar(arc, dest)
+
+
+def test_many_small_members_ratio_is_stopped(tmp_path):
+    chunk = b"\0" * (512 * 1024)
+    arc = make_tar(tmp_path / "bomb2.tar.gz", [(f"repo-1/f{i}.bin", "file", chunk) for i in range(12)])
+    with pytest.raises(Q.QuarantineError, match="zip bomb"):
+        Q.safe_extract_tar(arc, tmp_path / "q")
+
+
+def test_oversize_file_is_skipped_and_recorded(tmp_path):
+    lim = Q.Limits(max_file_bytes=1000)
+    arc = make_tar(tmp_path / "big.tar.gz", [
+        ("repo-1/small.py", "file", "ok"),
+        ("repo-1/huge.bin", "file", os.urandom(5000)),
+    ])
+    rep = Q.safe_extract_tar(arc, tmp_path / "q", lim)
+    assert rep.files == 1
+    assert any("per-file cap" in s["reason"] and s["path"] == "huge.bin" for s in rep.skipped)
+    assert not (tmp_path / "q" / "huge.bin").exists()
+
+
+def test_total_size_cap(tmp_path):
+    lim = Q.Limits(max_total_bytes=3000, max_ratio=10**9)
+    arc = make_tar(tmp_path / "t.tar.gz", [(f"repo-1/f{i}.bin", "file", os.urandom(1500)) for i in range(4)])
+    with pytest.raises(Q.QuarantineError, match="extracted size"):
+        Q.safe_extract_tar(arc, tmp_path / "q", lim)
+
+
+def test_file_count_cap(tmp_path):
+    lim = Q.Limits(max_files=3)
+    arc = make_tar(tmp_path / "n.tar.gz", [(f"repo-1/f{i}.txt", "file", "x") for i in range(5)])
+    with pytest.raises(Q.QuarantineError, match="more than 3 files"):
+        Q.safe_extract_tar(arc, tmp_path / "q", lim)
+
+
+def test_archive_size_cap(tmp_path):
+    arc = make_tar(tmp_path / "a.tar.gz", [("repo-1/f.txt", "file", os.urandom(5000))])
+    with pytest.raises(Q.QuarantineError, match="over the cap"):
+        Q.safe_extract_tar(arc, tmp_path / "q", Q.Limits(max_archive_bytes=100))
+
+
+def test_not_a_tar(tmp_path):
+    p = tmp_path / "x.tar.gz"
+    p.write_bytes(b"not an archive")
+    with pytest.raises(Q.QuarantineError, match="not a readable tar"):
+        Q.safe_extract_tar(p, tmp_path / "q")
+
+
+def test_root_level_files_are_not_stripped(tmp_path):
+    arc = make_tar(tmp_path / "r.tar.gz", [("README.md", "file", "hi")])
+    rep = Q.safe_extract_tar(arc, tmp_path / "q")
+    assert rep.files == 1 and (tmp_path / "q" / "README.md").exists()
+
+
+def test_github_top_folder_is_stripped(tmp_path):
+    arc = make_tar(tmp_path / "g.tar.gz", [("repo-abc123/", "dir", None), ("repo-abc123/a.py", "file", "1")])
+    rep = Q.safe_extract_tar(arc, tmp_path / "q")
+    assert rep.stripped_prefix == "repo-abc123"
+    assert (tmp_path / "q" / "a.py").exists()
+
+
+# ------------------------------------------------------------------ read-only + orchestration
+
+def _fake_download(arc: Path):
+    def dl(url, dest, cap, hosts, suffixes=()):
+        assert url.startswith("https://codeload.github.com/") and url.endswith("/tar.gz/HEAD")
+        data = arc.read_bytes()
+        dest.write_bytes(data)
+        return len(data)
+    return dl
+
+
+def test_fetch_into_quarantine_is_read_only_and_cached(tmp_path, monkeypatch):
+    arc = make_tar(tmp_path / "src.tar.gz", [("repo-1/a.py", "file", "x = 1\n"), ("repo-1/sub/b.md", "file", "b")])
+    monkeypatch.setattr(Q, "_download_capped", _fake_download(arc))
+    src = Q.parse_source("owner/repo")
+    meta = Q.fetch_into_quarantine(src, tmp_path / "home")
+    q = Q.quarantine_dir(tmp_path / "home", src)
+    assert q.name == "owner__repo" and (q / "a.py").exists()
+    assert meta["git_used"] is False and meta["method"] == "github-archive-tarball" and meta["read_only"] is True
+    mode = (q / "a.py").stat().st_mode
+    if os.name != "nt":
+        assert not (mode & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH | stat.S_IXUSR))
+    again = Q.fetch_into_quarantine(src, tmp_path / "home")
+    assert again.get("cached") is True
+    Q.remove_tree(q)
+
+
+def test_failed_extraction_leaves_no_partial_quarantine(tmp_path, monkeypatch):
+    bomb = b"\0" * (20 * 1024 * 1024)
+    arc = make_tar(tmp_path / "bomb.tar.gz", [("repo-1/bomb.bin", "file", bomb)])
+    monkeypatch.setattr(Q, "_download_capped", _fake_download(arc))
+    src = Q.parse_source("owner/repo")
+    with pytest.raises(Q.QuarantineError):
+        Q.fetch_into_quarantine(src, tmp_path / "home")
+    assert not Q.quarantine_dir(tmp_path / "home", src).exists()
+    staging = tmp_path / "home" / "quarantine" / ".staging"
+    assert not staging.exists() or not any(staging.iterdir())
+
+
+def test_download_refuses_hosts_outside_allowlist(tmp_path):
+    with pytest.raises(Q.QuarantineError, match="allowlist"):
+        Q._download_capped("https://evil.example/x.tar.gz", tmp_path / "x", 1000, Q.GITHUB_ARCHIVE_HOSTS)
+    with pytest.raises(Q.QuarantineError, match="allowlist"):
+        Q._download_capped("http://codeload.github.com/x.tar.gz", tmp_path / "x", 1000, Q.GITHUB_ARCHIVE_HOSTS)
+
+
+# ------------------------------------------------------------------ Hugging Face snapshot (mocked API)
+
+def test_hf_snapshot_from_listing(tmp_path, monkeypatch):
+    listing = [
+        {"type": "directory", "path": "src", "size": 0},
+        {"type": "file", "path": "README.md", "size": 5},
+        {"type": "file", "path": "src/app.py", "size": 7},
+        {"type": "file", "path": "weights.bin", "size": 9_000_000_000, "lfs": {"size": 9_000_000_000}},
+        {"type": "file", "path": "../evil", "size": 1},
+    ]
+
+    def fake_json(url, cap=0):
+        if "/tree/" in url:
+            return listing, None
+        return {"sha": "a" * 40}, None
+
+    def fake_dl(url, dest, cap, hosts, suffixes=()):
+        assert url.startswith("https://huggingface.co/") and "/resolve/" + "a" * 40 + "/" in url
+        dest.write_bytes(b"hello!!")
+        return 7
+
+    monkeypatch.setattr(Q, "_read_json", fake_json)
+    monkeypatch.setattr(Q, "_download_capped", fake_dl)
+    rep, extra = Q.fetch_hf_snapshot(Q.parse_source("https://huggingface.co/owner/model"), tmp_path / "q", Q.Limits())
+    assert extra["revision"] == "a" * 40
+    assert rep.files == 2
+    assert any("per-file cap" in s["reason"] for s in rep.skipped)
+    assert len(rep.rejected) == 1
+
+
+# ------------------------------------------------------------------ network-free analysis phase
+
+def test_offline_analysis_blocks_python_sockets():
+    with Q.offline_analysis():
+        with pytest.raises(Q.NetworkUsedInAnalysis):
+            socket.create_connection(("127.0.0.1", 9), timeout=1)
+        s = socket.socket()
+        try:
+            with pytest.raises(Q.NetworkUsedInAnalysis):
+                s.connect(("127.0.0.1", 9))
+        finally:
+            s.close()
+    # restored afterwards
+    assert socket.socket.connect is Q._REAL_CONNECT
+
+
+def test_quarantine_python_modules_are_not_imported(aibf, tmp_path):
+    q = tmp_path / "q"
+    q.mkdir()
+    marker = tmp_path / "IMPORTED"
+    for name in ("json.py", "os.py", "re.py", "sitecustomize.py", "tarfile.py"):
+        (q / name).write_text(f"open({str(marker)!r}, 'w').write('x')\n", encoding="utf-8")
+    (q / "setup.py").write_text(f"open({str(marker)!r}, 'w').write('x')\n", encoding="utf-8")
+    old = list(sys.path)
+    try:
+        sys.path.insert(0, str(q))
+        rep = aibf.analyze_quarantine(q)
+    finally:
+        sys.path[:] = old
+    assert rep["executed"] is False
+    assert rep["sandbox"]["mode"] == "normal"
+    assert not marker.exists()
+
+
+# ------------------------------------------------------------------ docker sandbox
+
+def test_sandbox_command_has_all_locks(tmp_path):
+    cmd = S.build_command("docker", "python:3.12-slim", tmp_path / "q", tmp_path / "s", "audit")
+    joined = " ".join(cmd)
+    for flag in ("--network none", "--read-only", "--cap-drop ALL", "--security-opt no-new-privileges", "--pull never"):
+        assert flag in joined
+    mounts = [cmd[i + 1] for i, c in enumerate(cmd) if c == "--mount"]
+    assert len(mounts) == 2 and all(m.endswith(",readonly") for m in mounts)
+    assert "dst=/quarantine,readonly" in mounts[0]
+    assert "--user" in cmd and cmd[cmd.index("--user") + 1].split(":")[0] != "0"
+
+
+def test_sandbox_falls_back_with_warning(aibf, tmp_path, monkeypatch, capsys):
+    q = tmp_path / "q"
+    q.mkdir()
+    (q / "a.py").write_text("eval(x)\n", encoding="utf-8")
+
+    def unavailable(*a, **k):
+        raise S.SandboxUnavailable("docker is not installed or not on PATH")
+
+    monkeypatch.setattr(S, "run_sandboxed", unavailable)
+    rep = aibf.analyze_quarantine(q, "docker")
+    assert rep["sandbox"]["mode"] == "normal" and rep["sandbox"]["requested"] == "docker"
+    assert "unavailable" in rep["sandbox"]["warning"]
+    assert "unavailable" in capsys.readouterr().err
+
+
+def test_docker_status_without_docker(monkeypatch):
+    monkeypatch.setattr(S.shutil, "which", lambda n: None)
+    ok, why = S.docker_status()
+    assert ok is False and "docker" in why
+
+
+# ------------------------------------------------------------------ CLI
+
+def test_cli_quarantine_blocklist_still_first(aibf, tmp_path, monkeypatch):
+    called = []
+    monkeypatch.setattr(aibf, "blocked", lambda t: "BLOCK: test")
+    monkeypatch.setattr(aibf, "_sibling", lambda n: called.append(n))
+    with pytest.raises(SystemExit, match="BLOCK"):
+        aibf.cmd_quarantine(types.SimpleNamespace(repo="owner/repo", refresh=False, sandbox="none"))
