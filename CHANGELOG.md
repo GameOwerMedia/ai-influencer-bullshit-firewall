@@ -12,6 +12,7 @@ All notable changes to this project are documented here. The format follows
 - **Action** next to the truth verdict: REJECT, QUARANTINE, REWRITE FOR US or ABSORB from a decision table, in `report.json` (`action`, `action_detail`), `report.md`, the MCP result and the ledger (`ledger add` validates it, `check --record` writes it). The meme grid shows an action chip under every stamp.
 
 ### Added
+- Explainer video (45 s, landscape 1280x720 and vertical 1080x1920, 60 fps, with sound) in `assets/video/`, with an animated preview and links in the README ("Watch the video"). The vertical cut uses natively laid-out 9:16 versions of the how-it-works diagram and the meme grid (`assets/vertical/`), not the 16:9 graphics shrunk into the frame.
 - Deep audit: the base audit patterns are folded into one category table; host-aware pipe-to-shell; more obfuscation patterns; hard-coded endpoints with raw public IPs flagged; telemetry with or without an opt-out; broad token scopes; typosquatting against `rules/popular.txt`; `code_risk` without trust signals.
 - Provenance: GitHub Link-header pagination, a one-day answer cache (`AIBF_GH_CACHE_TTL`), `AIBF_NO_GH=1` to turn GitHub off, owner account, contributor count and fork parent as named signals.
 - Reputation: verdicts fade over 180 days; a repeat offender gets a cheap pass unless `--full`; `--account`; `accounts scores|forgive|ban`; an `accounts` key in blocklists and a local ban list.

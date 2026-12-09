@@ -22,7 +22,7 @@
 
 <p align="center"><b>A read-only skill for any AI agent (Claude Code, Codex, Cursor, Gemini CLI, Copilot, Devin, MCP) that watches AI-tool hype on social media for you: it reads the post, frames and comments, finds the real repository, gives an evidence-based verdict, checks what you already have, and audits code in quarantine before anything is installed.</b></p>
 
-<p align="center"><a href="#one-link-one-verdict-30-second-start">Quick start</a> · <a href="#field-guide-to-ai-hype">Memes</a> · <a href="#how-it-works">How it works</a> · <a href="#compared-with-the-alternatives">Compared</a> · <a href="#faq">FAQ</a> · <a href="#contributing">Contributing</a></p>
+<p align="center"><a href="#one-link-one-verdict-30-second-start">Quick start</a> · <a href="#field-guide-to-ai-hype">Memes</a> · <a href="#watch-the-video">Watch</a> · <a href="#how-it-works">How it works</a> · <a href="#compared-with-the-alternatives">Compared</a> · <a href="#faq">FAQ</a> · <a href="#contributing">Contributing</a></p>
 
 <p align="center"><img src="assets/demo.svg" alt="Demo: aibf and a link; the engine reads the post, takes keyframes and OCR, finds the real repository, audits it in quarantine and prints a BULLSHIT LEVEL with flags such as LINK-BAIT, NO REPO and REAL REPO FOUND (fictional data)" width="100%"></p>
 
@@ -61,6 +61,18 @@ Let's be honest: the feed is flooded with AI-influencer bait, and every "comment
 Help me build it, so we can wipe this bullshit out. [Issues and pull requests](CONTRIBUTING.md) are welcome.
 
 — [OverJK](https://github.com/GameOwerMedia), the creator
+
+## Watch the video
+
+<p align="center"><a href="assets/video/aibf-explainer-720p.mp4"><img src="assets/video/aibf-explainer.gif" alt="Animated preview of the 45-second AIBF explainer: an AI influencer says comment AI to get the link, a no-entry sign slams over it, and the skill takes the pasted link, finds the real repository, audits it in quarantine, shows a BULLSHIT LEVEL from 0 to 999 with an action, and ends on the install line. Click to open the full video with sound." width="100%"></a></p>
+
+A 45-second explainer of the skill, with sound. Click the animation to open the full video in your browser; the file stays in the repository, so you can replay it any time.
+
+- [Landscape, 1280x720, 60 fps (MP4, 27 MB)](assets/video/aibf-explainer-720p.mp4)
+- [Vertical 9:16 for Reels, TikTok and Shorts, 1080x1920, 60 fps (MP4, 36 MB)](assets/video/aibf-explainer-vertical.mp4)
+- [Poster frame](assets/video/poster.png)
+
+GitHub plays a video inline only when it is uploaded through the web editor, so the README shows an animated preview that links to the file instead. The video uses fictional data and the demo handle `@bullshit.ai`.
 
 ## Problem statement
 
