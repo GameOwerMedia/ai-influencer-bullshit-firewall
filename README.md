@@ -36,21 +36,21 @@ aibf https://social.example/p/123
 
 Or in Claude Code, after installing the plugin (see [Install](#install)): paste the link and write `check this post: <url>`.
 
-You get a **BULLSHIT LEVEL from 0 to 9999**, built from named parts, each with its evidence:
+You get a **BULLSHIT LEVEL from 0 to 999**, built from named parts, each with its evidence, and a separate **action**:
 
 | Part | Points |
 |---|---|
-| bait phrasing in the post ("comment X and I'll DM you the link") | up to 2500 |
-| no repository or model found behind the post | 2500 (1000 if the source was only inferred from search) |
-| static audit flags on the best match | up to 3500 |
+| bait phrasing in the post ("comment X and I'll DM you the link") | up to 150 |
+| no repository or model found behind the post | 300 (50 if the source was only inferred from search) |
+| code signals of the best match (5 x audit risk); provenance of the repository and its owner; reputation of the posting account | up to 500; up to 150; up to 149 |
 
-The named parts add up to at most 8500 today; 9999 is the cap of the scale. Verdicts: **BULLSHIT** from 6500, **OVERSOLD** from 3500 (fixed points; they did not move when the scale grew from 9000 to 9999), **LIKELY REAL**, **UNVERIFIABLE**, **UNREACHABLE**. The report starts with flag stamps: `LINK-BAIT`, `NO REPO`, `REAL REPO FOUND: <owner/name>` and the audit verdict. The example above uses fictional data. It is a score from heuristics, not a ruling on a person: check the cited evidence before you repeat it.
+The parts can add up past 999, so 999 is a real cap. Verdicts: **BULLSHIT** from 650, **OVERSOLD** from 350, **LIKELY REAL**, **UNVERIFIABLE**, **UNREACHABLE**; malware in code lifts the level to at least 900 and a blocklist hit sets it to 999. Next to the verdict (is the post true?) the report gives an action (what to do with it): **REJECT**, **QUARANTINE**, **REWRITE FOR US** or **ABSORB** ([decision table](#score-verdict-and-action)). The report starts with flag stamps: `LINK-BAIT`, `NO REPO`, `REAL REPO FOUND: <owner/name>` and the audit verdict. The example above uses fictional data. It is a score from heuristics, not a ruling on a person: check the cited evidence before you repeat it.
 
 ## Field guide to AI hype
 
 Mock patterns only: every character is a cartoon, and no real person, account, handle, brand or post is shown.
 
-<p align="center"><img src="assets/memes/memes-grid.svg" alt="A 3x3 grid of AI hype memes, each answered by an AIBF verdict stamp. 1) Expectation vs reality: THIS CHANGES EVERYTHING versus a README with 3 stars, no code, no license and a waitlist. Stamp: BULLSHIT 2) Comment AI and I will DM you the link: AIBF finds the actual repository, claims hold. Stamp: OK 3) I built a 10k per month SaaS in 5 minutes: a cropped dashboard screenshot, no repo, no proof. Stamp: OVERSOLD 4) AI influencer bingo: the same bait account again, so it goes on the blocklist. Stamp: BLOCK with a prohibition sign 5) Free tool, no strings attached: the static audit in quarantine finds spyware and telemetry phoning home. Stamp: MALWARE 6) The 99 dollar secret prompt is Be helpful; the inventory already has it. Stamp: WE HAVE IT 7) Comment, follow and wait three days for a DM, versus aibf url: the link is recovered from video frames and OCR. Stamp: REVERSE ENGINEER 8) RIP your job, killed by a 3-line prompt, 40k likes and no source: the prompt is worth taking. Stamp: EXTRACT 9) Trust me bro, production-ready: one file, eval of user input, zero tests, but a good idea. Stamp: REWRITE" width="100%"></p>
+<p align="center"><img src="assets/memes/memes-grid.svg" alt="A 3x3 grid of AI hype memes, each answered by an AIBF verdict stamp and an action chip (REJECT, QUARANTINE, REWRITE FOR US or ABSORB). 1) Expectation vs reality: THIS CHANGES EVERYTHING versus a README with 3 stars, no code, no license and a waitlist. Stamp: BULLSHIT, action REJECT 2) Comment AI and I will DM you the link: AIBF finds the actual repository, claims hold. Stamp: OK, action ABSORB 3) I built a 10k per month SaaS in 5 minutes: a cropped dashboard screenshot, no repo, no proof. Stamp: OVERSOLD, action QUARANTINE 4) AI influencer bingo: the same bait account again, so it goes on the blocklist. Stamp: BLOCK with a prohibition sign, action REJECT 5) Free tool, no strings attached: the static audit in quarantine finds spyware and telemetry phoning home. Stamp: MALWARE, action REJECT 6) The 99 dollar secret prompt is Be helpful; the inventory already has it. Stamp: WE HAVE IT, action REJECT 7) Comment, follow and wait three days for a DM, versus aibf url: the link is recovered from video frames and OCR. Stamp: REVERSE ENGINEER, action REWRITE FOR US 8) RIP your job, killed by a 3-line prompt, 40k likes and no source: the prompt is worth taking. Stamp: EXTRACT, action ABSORB 9) Trust me bro, production-ready: one file, eval of user input, zero tests, but a good idea. Stamp: REWRITE, action REWRITE FOR US" width="100%"></p>
 
 ## Free. Open source. No coding required.
 
@@ -87,11 +87,11 @@ Help me build it, so we can wipe this bullshit out. [Issues and pull requests](C
 | Page-text backends | Peektopus CLI, Lightpanda, Scrapling, plain HTTP with automatic fallback; opt-in stealth mode for bot checks |
 | Media | public clip via yt-dlp, keyframes, near-duplicate removal, local OCR and transcript; **screenshot fallback** (full page plus the video element every N seconds) when there is no downloadable video |
 | Clues and matching | repository names, install commands, text fragments; GitHub, Hugging Face and optional web search |
-| Deep static audit | quarantine copy read as text, nothing executed: ransomware, dropper and trojan patterns, spyware, password-protected archives, obfuscation, install hooks, miners, credential stealers, telemetry, binaries without source, typosquatting, YARA rules, optional ClamAV |
-| BULLSHIT LEVEL | 0 to 9999 from named parts, each with its evidence |
+| Deep static audit | quarantine copy read as text, nothing executed: ransomware, dropper and trojan patterns, spyware, password-protected archives, obfuscation, install hooks, miners, credential stealers, telemetry with or without an opt-out, exfiltration endpoints, persistence, remote code, host-aware pipe-to-shell (a script downloaded and piped to a shell), broad token scopes, hard-coded endpoints, binaries without source, typosquatting against a list of popular packages, YARA rules, optional ClamAV |
+| BULLSHIT LEVEL | 0 to 999 from named parts (bait, source, code, provenance, reputation), each with its evidence, plus an action: REJECT, QUARANTINE, REWRITE FOR US, ABSORB |
 | Cross-examination (optional) | two judges from different model families check the same evidence, disagreements are shown and never averaged, same family is refused ([details](#cross-examination-two-model-families)) |
 | Read-only by design | no login, no cookies, no comments, likes, follows or DMs; your own blocklist is final |
-| Your inventory | `have` searches your skills, plugins and docs before you add a tool you already own |
+| Your inventory | `have` searches your skills, plugins and docs before you add a tool you already own; `capabilities.json` and `have --auto` give coverage HAVE, PARTIAL or NEW, and HAVE means REJECT (WE HAVE IT) |
 | Dependencies | the engine is a set of Python scripts that need only the standard library; media tools and extra packages are optional and detected at run time |
 
 ## Compared with the alternatives
@@ -382,8 +382,41 @@ The offline tests in `tests/test_quarantine.py` use synthetic malicious archives
 
 <p align="center"><img src="assets/how-it-works.svg" alt="Pipeline: one link, page text, clip or screenshots, frames, match, deep audit, verdict" width="100%"></p>
 
-Given the link to a post, the pipeline fetches the post text, downloads the public clip, samples keyframes and applies OCR to them, and extracts clues (repository names, install commands, text fragments, and @handles used only as search terms). It matches the clues against GitHub, Hugging Face and optionally the web, runs the static audit on the best match in quarantine, and prints a BULLSHIT LEVEL from 0 to 9999 with the evidence behind every point.
+Given the link to a post, the pipeline fetches the post text, downloads the public clip, samples keyframes and applies OCR to them, and extracts clues (repository names, install commands, text fragments, and @handles used only as search terms). It matches the clues against GitHub, Hugging Face and optionally the web, runs the static audit on the best match in quarantine, and prints a BULLSHIT LEVEL from 0 to 999 with the evidence behind every point, a truth verdict and a separate action.
 
+
+### Score, verdict and action
+
+All numbers of the scale live in one module, `scripts/aibf_score.py`; the engine, the report, the cross-examination and the tests read them from there.
+
+```text
+level = min(999, A + B + C + D + E)
+  A  bait phrasing in the post                 up to 150   (100 for the first phrase, +25 for each further one)
+  B  source: no repository or model found      300
+     source only inferred from search          50
+  C  code signals of the best match            up to 500   (5 x code risk 0-100 from the deep audit)
+  D  provenance of the repository and owner    up to 150   (young repo or owner, stars far above forks, fork, stale, archived, no licence, single contributor, binaries without source)
+  E  reputation of the posting account         up to 149   (50 per unit of decayed score; every bad verdict fades to 0 over 180 days)
+bands   OVERSOLD from 350, BULLSHIT from 650
+floors  malware in code: at least 900; blocklisted source or account: 999
+```
+
+The verdict says whether the post is true. The **action** says what to do with what it points at, and never changes the verdict. First matching row wins:
+
+| Rule | Stamp | Action |
+|---|---|---|
+| source or account on the blocklist | BLOCK | REJECT |
+| malware patterns in code | MALWARE | REJECT |
+| `capabilities.json` says you already have it (`dup_of_have`) | WE HAVE IT | REJECT |
+| level 650 or more | BULLSHIT | REJECT |
+| level 350 or more | OVERSOLD | QUARANTINE |
+| no repository or model found | OVERSOLD | QUARANTINE |
+| audit CAUTION or no recognised licence | REWRITE | REWRITE FOR US |
+| source only inferred from search | REVERSE ENGINEER | REWRITE FOR US |
+| coverage PARTIAL | EXTRACT | ABSORB |
+| otherwise | OK | ABSORB |
+
+The action is written to `report.json` (`action`, `action_detail`), to `report.md`, to the MCP result and, with `aibf check --record`, to the ledger. An account whose decayed reputation score reaches 3 gets a cheap pass (page text and clues only, no clip, frames, OCR, screenshots or audit); `--full` runs every step. `aibf accounts scores|forgive|ban` reads and edits reputation; bans go to `blocklist.local.json`, and any blocklist accepts an `accounts` key. GitHub answers are paginated (Link header) and cached for a day (`AIBF_GH_CACHE_TTL`); `AIBF_NO_GH=1` turns every GitHub call off.
 ```bash
 python $A https://social.example/posts/123                 # same as: python $A check <url>
 python $A check <url> --browser http                       # force one backend
@@ -443,10 +476,10 @@ aibf "<post url>" --cross-exam
 
 How it works:
 
-1. **Round 1, blind.** Both judges get the same evidence bundle (`evidence.json`) and answer with structured JSON: a verdict (REAL, OVERSOLD, BULLSHIT, UNVERIFIABLE) and a short reasoning for every numbered claim, an overall verdict, a bullshit level from 0 to 9999, and an injection flag. Neither sees the other's answer.
+1. **Round 1, blind.** Both judges get the same evidence bundle (`evidence.json`) and answer with structured JSON: a verdict (REAL, OVERSOLD, BULLSHIT, UNVERIFIABLE) and a short reasoning for every numbered claim, an overall verdict, a bullshit level from 0 to 999, and an injection flag. Neither sees the other's answer.
 2. **Rebuttal.** Each judge sees both round-1 answers once and may revise per claim. Holding a verdict is allowed and expected when the evidence supports it. `--no-rebuttal` skips this round.
 3. **Report.** Agreement or disagreement per claim. A disagreement is **flagged, never averaged away**: the report shows both verdicts, both levels and a `DISAGREEMENT` flag (`HARD-SPLIT` when one judge says REAL and the other BULLSHIT), and marks the case as needing a human. The official BULLSHIT LEVEL stays the deterministic one.
-4. **Hard facts win.** "No repository was found" and the static audit verdict are facts from the engine. A judge cannot overrule them: a REAL claim about a repository that does not exist becomes UNVERIFIABLE, a safety claim under audit BLOCK becomes BULLSHIT, and the report records the override (`HARD-FACT-OVERRIDE`) next to what the judge said.
+4. **Hard facts win.** "No repository was found", the static audit verdict and "you already have this" (`dup_of_have`) are facts from the engine. A judge cannot overrule them: a REAL claim about a repository that does not exist becomes UNVERIFIABLE, a safety claim under audit BLOCK becomes BULLSHIT, and the report records the override (`HARD-FACT-OVERRIDE`) next to what the judge said.
 
 **Same family is refused.** If both judges resolve to the same family, nothing is sent and the command exits with code 2 and a clear message. A hosted provider decides its own family. For a local or OpenAI-compatible model the family comes from the model name (`llama*` is meta, `qwen*` alibaba, `gemma*` google, `gpt-oss*` openai, `mistral*`, `deepseek*` and others). An unknown or ambiguous name fails closed: declare it with `AIBF_JUDGE_B_FAMILY=meta`. If one judge cannot answer even after one retry, the result is INCOMPLETE; AIBF does not fall back to a single judge.
 
@@ -475,7 +508,7 @@ Judge A: anthropic/model-a (anthropic). Judge B: openai/model-b (openai). Each j
 
 Flags: DISAGREEMENT  HARD-FACT-OVERRIDE   (disagreements are not averaged away)
 
-Level: official 6500 (deterministic) | judge A 4000 | judge B 7500 | split
+Level: official 650 (deterministic) | judge A 400 | judge B 750 | split
 Overall verdict: A OVERSOLD | B BULLSHIT | DISAGREE
 
 | Claim | A | B | Result |
@@ -496,7 +529,10 @@ Changed in rebuttal: A c3 REAL->BULLSHIT
 | Extra files to index per project | `"index_globs"` in `config.json` | README, manifests, `SKILL.md`, `CLAUDE.md`, `AGENTS.md`, `docs/*.md`, `tools/*`, `scripts/*` |
 | Extra bait patterns (other languages, other phrasings) | `"bait_patterns"` in `config.json`, as regular expressions | English set in `BAIT_PATTERNS` |
 | Claude Code configuration to inventory | `CLAUDE_CONFIG_DIR` | `~/.claude` |
-| Blocklist of owners, repositories and domains you never want touched | JSON file named by `AIBF_BLOCKLIST` or `"blocklist_file"`, and/or `"blocklist"` in `config.json` (merged) | none |
+| Blocklist of owners, repositories, domains and accounts (`"accounts"`) you never want touched | JSON file named by `AIBF_BLOCKLIST` or `"blocklist_file"`, and/or `"blocklist"` in `config.json` (merged) | none |
+| Accounts banned or forgiven from the command line | `aibf accounts ban` / `forgive @handle` writes `<home>/blocklist.local.json` (merged as source `local`) | none |
+| What you already have, for coverage HAVE / PARTIAL / NEW | `<home>/capabilities.json`: `{"capabilities": [{"name", "keywords", "coverage": "HAVE" or "PARTIAL", "where"}]}` | none (everything is NEW) |
+| GitHub calls | `AIBF_NO_GH=1` turns them all off; `AIBF_GH_CACHE_TTL` (seconds, `0` = no cache); `GITHUB_TOKEN` or `GH_TOKEN` from the environment raises the rate limit | on, 86400 |
 
 `local.json` is an optional per-machine file and is ignored by git. Example `<home>/config.json`:
 
@@ -546,7 +582,7 @@ A full verdict report from the skill depends on live posts, the model and the us
 
 This section states what the repository tests, how to reproduce it, and what is not evaluated.
 
-**Test suite.** The suite has 306 collected tests in 14 modules, plus `tests/test_mcp.py`, which is skipped when the optional `mcp` package is absent. On the reference run 304 tests pass and 3 are skipped: two need the optional `mcp` package and one needs permission to create symlinks. No test uses the network, a model, or the optional media tools. Coverage by area:
+**Test suite.** The suite has 352 collected tests in 21 modules; `tests/test_mcp.py` is skipped when the optional `mcp` package is absent. On the reference run (Windows, Python 3.14, `mcp` installed) 351 tests pass and 1 is skipped because it needs permission to create symlinks. No test uses the network, a model, or the optional media tools. Coverage by area:
 
 | What | How | Command |
 |---|---|---|
@@ -562,7 +598,13 @@ This section states what the repository tests, how to reproduce it, and what is 
 | Safety boundaries: image download refuses `file://`, `ftp://`, `data:` and redirects to them, enforces the size cap; yt-dlp argv carries `--ignore-config`, no cookies and `--` before the URL; exact host matching; repository slug validation; search query after `--`; ledger input validation; audit of eight kinds of hostile 2 MB files finishes in seconds | a local HTTP server on localhost, mocked subprocess calls, generated files | `python -m pytest tests/test_hardening.py` |
 | Quarantine: source parsing, path and link rejection, size, file-count and compression-ratio caps, read-only result, no partial quarantine after a failure, host allowlist, network-free analysis phase, sandbox command flags and fallback | synthetic malicious archives, mocked downloads | `python -m pytest tests/test_quarantine.py` |
 | Cross-examination: family resolution and same-family refusal, blind first round, rebuttal, disagreement reporting, hard-fact override, injection containment, key handling, refused redirects, host mode | mocked providers, no network | `python -m pytest tests/test_crossexam.py` |
-| One-link pipeline: backend order and fallback, stealth off by default and never past a login wall, screenshot fallback, clue ranking, deep-audit categories, BULLSHIT LEVEL scale, report flags and closing stamp | offline fixtures and stubs | `python -m pytest tests/test_trace.py` |
+| One-link pipeline: backend order and fallback, stealth off by default and never past a login wall, screenshot fallback, clue ranking, deep-audit categories, BULLSHIT LEVEL 0-999 with malware and blocklist floors, report flags and closing stamp | offline fixtures and stubs | `python -m pytest tests/test_trace.py` |
+| Scale module: part caps, bands at 350 and 650, floors at 900 and 999, clamp | unit tests | `python -m pytest tests/test_score.py` |
+| Deep-audit code signals: merged pattern table, host-aware pipe-to-shell, obfuscation, endpoints and raw IPs, telemetry opt-out, token scope, typosquatting against `popular.txt`, secret redaction, code risk without trust signals | synthetic files | `python -m pytest tests/test_deep_signals.py` |
+| Provenance: Link-header pagination and page cap, answer cache, `AIBF_NO_GH`, provenance points and cap | fake HTTP opener, no network | `python -m pytest tests/test_provenance.py` |
+| Reputation: 180-day decay, forgive and ban, `accounts` key, account from URL, cheap pass and `--full`, banned account at 999 | temp `AIBF_HOME` | `python -m pytest tests/test_reputation.py` |
+| Coverage: `capabilities.json`, HAVE / PARTIAL / NEW, `have --auto`, `dup_of_have` hard fact | temp `AIBF_HOME` | `python -m pytest tests/test_coverage.py` |
+| Actions: decision table order, meme stamps mapped to actions, action in report.json, report.md, MCP result and ledger, `check --record` | offline pipeline | `python -m pytest tests/test_actions.py` |
 | MCP server: one tool `check_post`, JSON and markdown result, input validation | in-process; needs the optional `mcp` package, otherwise skipped | `python -m pytest tests/test_mcp.py` |
 | Demo output matches the engine | regenerate and compare | `python examples/demo.py --check` |
 
@@ -653,7 +695,7 @@ The repository ships an offline test suite and a reproducible offline demo. The 
 
 **Can it read private or login-only posts?** No. Such posts are reported as UNREACHABLE.
 
-**Where is state stored?** In `AIBF_HOME` (default `~/.aibf`): `items/`, `batches/`, `quarantine/`, `ledger.jsonl`, `inventory.*` and `have_index/`. Deleting the folder resets it.
+**Where is state stored?** In `AIBF_HOME` (default `~/.aibf`): `items/`, `batches/`, `quarantine/`, `ledger.jsonl`, `inventory.*`, `have_index/`, `gh_cache/`, and the optional `capabilities.json` and `blocklist.local.json`. Deleting the folder resets it.
 
 **Is a GPU required?** No. faster-whisper tries CUDA first and falls back to CPU (int8).
 

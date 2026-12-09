@@ -79,15 +79,16 @@ python "<skill-folder>/scripts/aibf.py" fetch "<pasted text with links>"  # or -
 python "<skill-folder>/scripts/aibf.py" signals "<any text>"             # offline signal extraction
 python "<skill-folder>/scripts/aibf.py" inventory                        # what the user has + project index
 python "<skill-folder>/scripts/aibf.py" have <keyword>...                # is it already here
+python "<skill-folder>/scripts/aibf.py" have --auto [check-folder]       # coverage HAVE / PARTIAL / NEW for a finished check
 python "<skill-folder>/scripts/aibf.py" search "<words read off the screen>"
 python "<skill-folder>/scripts/aibf.py" repo owner/name [owner/name ...]
 python "<skill-folder>/scripts/aibf.py" quarantine <github-or-huggingface-repo> [--sandbox docker]  # source archive, safe extraction, static audit
 python "<skill-folder>/scripts/aibf.py" audit <local directory>          # same audit, offline
 python "<skill-folder>/scripts/aibf.py" ledger check <urls>   |   ledger add verdicts.json
-python "<skill-folder>/scripts/aibf.py" accounts
+python "<skill-folder>/scripts/aibf.py" accounts [scores|forgive|ban] [@handle ...]  # reputation; forgive or ban an account
 python "<skill-folder>/scripts/aibf.py" bans                          # which blocklist is enforced
 python "<skill-folder>/scripts/aibf.py" <url>                            # one link in, BULLSHIT LEVEL out (same as: check <url>)
-python "<skill-folder>/scripts/aibf.py" check <url | video | screenshot | text...> [--browser auto|peektopus|lightpanda|scrapling|http] [--caption "<pasted post text>"] [--offline] [--no-audit]
+python "<skill-folder>/scripts/aibf.py" check <url | video | screenshot | text...> [--browser auto|peektopus|lightpanda|scrapling|http] [--caption "<pasted post text>"] [--offline] [--no-audit] [--account @handle] [--full] [--record]
 python "<skill-folder>/scripts/aibf.py" shots <url> [--interval 2] [--max-seconds 60]  # screenshots: full page + the video element every N s
 python "<skill-folder>/scripts/aibf.py" check <url> --screenshots [--stealth]  # force screenshots; --stealth is opt-in, user-requested only
 python "<skill-folder>/scripts/aibf.py" clip <url | video file>          # public clip via yt-dlp, or a local file
@@ -154,8 +155,9 @@ The pipeline runs by itself and writes `report.md` and `report.json` into `<home
 3. Frames: scene-change keyframes plus a fixed interval, near-duplicates removed, OCR (tesseract, rapidocr or easyocr, whichever is installed). A screenshot given by the user is OCR'd the same way.
 4. Clues: GitHub and Hugging Face links, owner/repo, install commands (npm, pip, brew ...), CLI commands, README-like phrases, model names, and @handles from the post body. Handles are only search terms, never an accusation.
 5. Match: GitHub repository and code search, Hugging Face models, spaces and datasets, and web search only if a provider is configured (`AIBF_SEARXNG_URL`, `BRAVE_API_KEY`, or `GOOGLE_CSE_KEY` + `GOOGLE_CSE_CX`). Candidates are ranked with a confidence and the evidence of which clue matched where.
-6. Static audit of the best GitHub candidate, downloaded into quarantine, never executed: malware-pattern categories, obfuscation, install hooks, miners, stealers, telemetry, paid locks, typosquatting, trust signals.
-7. BULLSHIT LEVEL 0-9999 made of named parts (bait phrasing, no repository found, source only inferred, audit flags) and a verdict.
+6. Static audit of the best GitHub candidate, downloaded into quarantine, never executed: malware-pattern categories, obfuscation, install hooks, miners, stealers, telemetry with or without an opt-out, exfiltration endpoints, host-aware pipe-to-shell, broad token scopes, hard-coded endpoints, paid locks, typosquatting against `rules/popular.txt`, trust signals.
+6b. Provenance (GitHub repository and owner facts, paginated and cached; `AIBF_NO_GH=1` turns GitHub off), reputation of the posting account (decays over 180 days; a score of 3 or more gets a cheap pass without clip, frames, OCR or audit unless `--full`), and coverage against `capabilities.json` (HAVE / PARTIAL / NEW).
+7. BULLSHIT LEVEL 0-999 made of named parts (`scripts/aibf_score.py`): bait phrasing up to 150, no repository found 300 or source only inferred 50, code signals up to 500, provenance up to 150, reputation up to 149. OVERSOLD from 350, BULLSHIT from 650; malware in code floors the level at 900, a blocklist hit at 999. Then a truth verdict and, separately, an action: REJECT, QUARANTINE, REWRITE FOR US or ABSORB (decision table in the README). Report both; the action never changes the verdict.
 
 If the site blocks the fetch or wants a login, the status is `BLOCKED_BY_SITE`. Do not try another route around it:
 the report hints that the opt-in `--stealth` exists for bot checks; mention it, but run it only if the user asks. Otherwise ask the user to paste the post text (`--caption "..."`) or attach a screenshot, then run `check` again with it.
@@ -319,10 +321,13 @@ links, then run steps 5-8 for the whole group at once.
 
 ### 9. Ledger
 Write one JSON object per item and run `ledger add`:
-`{"url", "account", "platform", "verdict", "value", "finding", "source",
-"themes", "integration", "audit"}`. Account reputation builds from this:
-an account with repeated BULLSHIT verdicts is flagged in later batches, and
-`themes` feeds theme mode.
+`{"url", "account", "platform", "verdict", "action", "value", "finding", "source",
+"themes", "integration", "audit"}`. `action` is one of REJECT, QUARANTINE,
+REWRITE FOR US, ABSORB; anything else is refused. `check --record` writes the
+row for a one-link check. Account reputation builds from this: every bad
+verdict fades over 180 days, an account with repeated BULLSHIT verdicts is
+flagged in later batches and gets the cheap pass, and `themes` feeds theme mode.
+`accounts forgive @x` starts an account over; `accounts ban @x` blocks it.
 
 ### 10. Cross-examination (optional)
 Only when the user asks for it or `--cross-exam` is set. Two judges from

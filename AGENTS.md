@@ -29,7 +29,8 @@ Agents that speak MCP can call the tool `check_post(url | text, browser?, stealt
 
 The engine writes `report.md` and `report.json` into its state folder (`<home>/checks/<stamp>_<post>/`) and prints the markdown.
 
-- **BULLSHIT LEVEL: N / 9999** and a verdict (REAL, OVERSOLD, BULLSHIT, UNVERIFIABLE, UNREACHABLE). The level is a meme scale built from named parts; the table under it lists every part, its points and its evidence.
+- **BULLSHIT LEVEL: N / 999** and a verdict (REAL, OVERSOLD, BULLSHIT, UNVERIFIABLE, UNREACHABLE). The level is a meme scale built from named parts (bait up to 150, source 300 or 50, code up to 500, provenance up to 150, reputation up to 149; OVERSOLD from 350, BULLSHIT from 650; malware floors it at 900, a blocklist hit at 999); the table under it lists every part, its points and its evidence.
+- **Action**: REJECT, QUARANTINE, REWRITE FOR US or ABSORB, with the stamp and the reason. The action says what to do with the thing behind the post; it never changes the verdict. A `WE HAVE IT` action comes from the user's `capabilities.json`.
 - **Flags**: short stamps such as `LINK-BAIT`, `NO REPO`, `REAL REPO FOUND: owner/repo`, `AUDIT: CLEAN|CAUTION|BLOCK`.
 - **Candidates**: ranked repositories or models with a confidence and the clue that matched.
 - **Static audit**: categories of risky patterns with `file:line` evidence. `executed: false` means nothing from the repository was run.

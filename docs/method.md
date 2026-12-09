@@ -142,14 +142,29 @@ clue, then a plain search hit. Web results are capped lower than GitHub and Hugg
 
 **Deep audit.** Extends the base audit. Categories: ransomware, trojan/dropper, spyware/RAT, password-protected archive,
 obfuscation, install hooks, crypto miner, credential stealer, telemetry/phone-home, paid lock, decoy executables,
-binaries without source, typosquatting (one edit away from a popular package name), plus YARA and ClamAV when installed.
+binaries without source, typosquatting (one edit away from a name in `rules/popular.txt`), plus YARA and ClamAV when installed.
+The base audit's patterns are folded into the same table (exfiltration, environment harvesting, persistence, remote code,
+disabled safety, agent config edits, keyloggers, miners, secrets, which are redacted). Pipe-to-shell is host-aware: a
+well-known installer host is a small signal, an unknown host a larger one, a raw IP the largest. Telemetry counts less
+when an opt-out exists. Broad token scopes and hard-coded endpoints (raw public IPs flagged) are listed. Matches in
+documentation are kept apart from matches in code.
 Trust signals: very young repository, stars far above forks, archived, no recognised licence, binaries without source.
-Risk 0-100: BLOCK at 70, CAUTION at 30. Files are read, never run.
+Risk 0-100: BLOCK at 70, CAUTION at 30; `code_risk` is the same sum without the trust signals. Files are read, never run.
 
-**BULLSHIT LEVEL.** 0-9999 (the cap; the named parts add up to at most 8500 today), sum of named parts: bait phrasing (up to 2500), no repository or model found (2500) or
-source only inferred from search (1000), static audit flags (risk x 40, up to 3500). Verdicts (fixed points, not fractions of the scale): BULLSHIT from 6500,
-OVERSOLD from 3500, LIKELY REAL when a direct link or a confident match exists, otherwise UNVERIFIABLE; UNREACHABLE
+**BULLSHIT LEVEL.** 0-999, min(999, A + B + C + D + E), every number in `scripts/aibf_score.py`: A bait phrasing (100,
++25 per further phrase, up to 150); B no repository or model found (300) or source only inferred from search (50);
+C code signals (5 x code risk, up to 500); D provenance (young repository or owner account, stars far above forks, fork,
+no push for a year, archived, no licence, single contributor, binaries without source; up to 150; GitHub answers are
+paginated by the Link header, cached for a day, and skipped with `AIBF_NO_GH=1`); E reputation of the posting account
+(each bad verdict weighs 1, OVERSOLD 0.5, fading linearly to 0 over 180 days; 50 points per unit, up to 149). Floors: malware
+in code lifts the level to at least 900, a blocklisted source or account sets it to 999. Verdicts: BULLSHIT from 650,
+OVERSOLD from 350, LIKELY REAL when a direct link or a confident match exists, otherwise UNVERIFIABLE; UNREACHABLE
 when the site blocked and no text was given.
+
+**Action.** Separate from the verdict, from a decision table (first match wins): blocklist, malware, already have it
+(`capabilities.json` coverage HAVE), or BULLSHIT band -> REJECT; OVERSOLD band or no source -> QUARANTINE; audit CAUTION,
+unclear licence or a source only inferred -> REWRITE FOR US; coverage PARTIAL or a clean, new, real source -> ABSORB.
+An account with a decayed reputation score of 3 or more gets a cheap pass (page text and clues only) unless `--full`.
 
 ## Figures
 
