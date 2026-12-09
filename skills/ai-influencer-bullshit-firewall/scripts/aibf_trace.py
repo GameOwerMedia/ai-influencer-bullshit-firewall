@@ -1602,6 +1602,9 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
     # 5. match
     m = match(clues, offline=offline)
     report["match"] = m
+    # 5b. do we already have it? capabilities.json (offline, cheap); "have --auto" adds the full index grep
+    report["coverage"] = E.coverage(E.auto_keywords(report))
+    report["dup_of_have"] = report["coverage"]["status"] == "HAVE"
 
     # 6. audit the best GitHub candidate if asked and possible
     audit = None

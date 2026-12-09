@@ -361,8 +361,11 @@ def build_claims(post: dict[str, str], has_audit: bool) -> list[dict]:
     return claims
 
 
-def hard_facts(repo_found: bool, audit_verdict: str | None) -> list[dict]:
+def hard_facts(repo_found: bool, audit_verdict: str | None, have: list[str] | None = None) -> list[dict]:
     out = []
+    if have:
+        out.append({"id": "dup_of_have", "text": "The user already has this capability: " + ", ".join(have[:5]) + ".",
+                    "rule": "this does not change whether a claim is true; judge the claims as usual. The engine recommends REJECT (WE HAVE IT)"})
     if not repo_found:
         out.append({"id": "no_repo", "text": "No repository or model was found behind the post.",
                     "rule": "claims about the repository existing cannot be REAL or OVERSOLD; the overall verdict cannot be REAL"})
@@ -375,6 +378,13 @@ def hard_facts(repo_found: bool, audit_verdict: str | None) -> list[dict]:
     return out
 
 
+def _have_names(report: dict) -> list[str]:
+    cov = report.get("coverage") or {}
+    if cov.get("status") != "HAVE":
+        return []
+    return list(dict.fromkeys(m.get("capability") for m in cov.get("matches") or [] if m.get("coverage") == "HAVE" and m.get("capability")))
+
+
 def build_evidence(report: dict, post: dict[str, str], clues: list[dict], candidates: list[dict], audit: dict | None,
                    readme: str = "") -> dict:
     """Everything a judge may see. 'facts' holds engine-made enums and numbers; 'untrusted' holds every string
@@ -384,7 +394,8 @@ def build_evidence(report: dict, post: dict[str, str], clues: list[dict], candid
     a = audit or {}
     facts = {"official_level": report.get("bullshit_level"), "official_verdict": report.get("verdict"),
              "repo_found": repo_found, "audit_verdict": a.get("verdict"), "audit_risk_score": a.get("risk_score"),
-             "audit_executed": False, "hard_facts": hard_facts(repo_found, a.get("verdict"))}
+             "audit_executed": False, "coverage": (report.get("coverage") or {}).get("status"),
+             "hard_facts": hard_facts(repo_found, a.get("verdict"), _have_names(report))}
     budget = MAX_EVIDENCE_CHARS
     post_out = {}
     for k, v in post.items():

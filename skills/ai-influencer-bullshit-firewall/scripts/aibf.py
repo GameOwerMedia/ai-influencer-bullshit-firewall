@@ -1098,39 +1098,142 @@ def grep_files(root: Path, kw: str) -> list[str]:
     return hits
 
 
+def capabilities_file() -> Path:
+    """What the user already has, written by hand or by an agent: <home>/capabilities.json.
+    {"capabilities": [{"name": "video OCR", "keywords": ["rapidocr", "frame ocr"], "coverage": "HAVE", "where": "skill:x"}]}"""
+    return home() / "capabilities.json"
+
+
+def load_capabilities() -> list[dict]:
+    f = capabilities_file()
+    try:
+        raw = json.loads(f.read_text(encoding="utf-8-sig")) if f.exists() else []
+    except (OSError, ValueError) as e:
+        print(f"aibf: WARNING {f} unreadable ({e}); coverage uses only the have index", file=sys.stderr)
+        return []
+    items = raw.get("capabilities", []) if isinstance(raw, dict) else raw
+    out = []
+    for c in items if isinstance(items, list) else []:
+        if not isinstance(c, dict) or not isinstance(c.get("name"), str):
+            continue
+        kws = [k.strip().lower() for k in (c.get("keywords") or [c["name"]]) if isinstance(k, str) and k.strip()]
+        cov = str(c.get("coverage") or "HAVE").upper()
+        out.append({"name": c["name"], "keywords": kws, "coverage": cov if cov in ("HAVE", "PARTIAL") else "HAVE",
+                    "where": c.get("where") if isinstance(c.get("where"), str) else ""})
+    return out
+
+
+def auto_keywords(report: dict, limit: int = 8) -> list[str]:
+    """Keywords for "have --auto" and for coverage: the best candidate's name, repo names, install and CLI names.
+    @handles are never used: they name people, not capabilities."""
+    kws = []
+    cands = (report.get("match") or {}).get("candidates") or []
+    if cands and cands[0].get("id"):
+        kws.append(str(cands[0]["id"]).split("/")[-1])
+    for c in report.get("clues") or []:
+        v = str(c.get("value") or "")
+        kind = str(c.get("kind") or "")
+        if kind in ("github_repo", "huggingface", "owner_repo"):
+            kws.append(v.rstrip("/").split("/")[-1])
+        elif kind.endswith("_install") or kind == "cli_command":
+            kws.append(v.split("/")[-1].split("@")[0] if not v.startswith("@") else v)
+    out = []
+    for k in kws:
+        k = k.strip().strip("'\"").lower()
+        if len(k) >= 3 and k not in out:
+            out.append(k)
+    return out[:limit]
+
+
+def coverage(terms: list[str], index_hits: dict | None = None) -> dict:
+    """HAVE (capabilities.json says the user has it), PARTIAL (a partial capability, or the name turns up in the
+    user's skills, plugins or projects) or NEW. Keywords match whole words only."""
+    caps = load_capabilities()
+    matches = []
+    for t in terms:
+        tl = str(t).lower()
+        for c in caps:
+            for k in c["keywords"]:
+                if k == tl or re.search(r"(?<![a-z0-9-])" + re.escape(k) + r"(?![a-z0-9-])", tl):
+                    m = {"term": t, "capability": c["name"], "coverage": c["coverage"], "where": c["where"]}
+                    if m not in matches:
+                        matches.append(m)
+                    break
+    hits = {k: n for k, n in (index_hits or {}).items() if n}
+    if any(m["coverage"] == "HAVE" for m in matches):
+        status = "HAVE"
+    elif matches or hits:
+        status = "PARTIAL"
+    else:
+        status = "NEW"
+    return {"status": status, "matches": matches[:10], "index_hits": hits, "terms": list(terms)[:8],
+            "source": "capabilities.json" if caps else "none"}
+
+
+def have_groups(kw: str, claude: Path, idx: Path | None) -> dict:
+    """{place: [files]} where kw turns up: skills, plugin cache, agents, and the project index built by inventory."""
+    groups = {}
+    # Skills, plugins and agents are small enough to grep directly.
+    for root, label in [(claude / "skills", "skill"), (claude / "plugins" / "cache", "plugin"),
+                        (claude / "agents", "agent")]:
+        if not root.exists():
+            continue
+        for h in grep_files(root, kw):
+            hp = Path(h).resolve()
+            if hp.is_relative_to(SKILL_DIR):
+                continue
+            rel = Path(h).relative_to(root).parts
+            key = f"{label}:{rel[0] if label != 'plugin' else '/'.join(rel[:2])}"
+            groups.setdefault(key, []).append(Path(h).as_posix())
+    low = kw.lower()
+    for f in (idx.glob("*.txt") if idx is not None and idx.exists() else []):
+        t = f.read_text(encoding="utf-8", errors="replace")
+        tl = t.lower()
+        pos = tl.find(low)
+        while pos != -1:
+            head = t.rfind("\n" + INDEX_MARK, 0, pos)
+            start = head + 1 + len(INDEX_MARK)
+            src = t[start:t.find("\n", start)] if head != -1 else f.stem
+            bucket = groups.setdefault(f"project:{f.stem}", [])
+            if src not in bucket:
+                bucket.append(src)
+            pos = tl.find(low, pos + len(low))
+    return groups
+
+
+def _latest_report() -> Path | None:
+    checks = home() / "checks"
+    reps = sorted(checks.glob("*/report.json"), key=lambda p: p.stat().st_mtime) if checks.exists() else []
+    return reps[-1] if reps else None
+
+
+def cmd_have_auto(args):
+    """have --auto [check folder | report.json]: keywords from a finished check, then coverage HAVE / PARTIAL / NEW."""
+    src = Path(args.auto) if args.auto != "latest" else _latest_report()
+    if src is not None and src.is_dir():
+        src = src / "report.json"
+    if src is None or not src.exists():
+        raise SystemExit("have --auto: no report.json found; run a check first or give its folder")
+    report = load_json(src)
+    kws = [k.lower() for k in (args.keywords or [])] + [k for k in auto_keywords(report) if k not in (args.keywords or [])]
+    idx = home() / "have_index"
+    claude = claude_dir()
+    hits = {kw: sum(len(v) for v in have_groups(kw, claude, idx).values()) for kw in kws}
+    print(json.dumps({"report": src.as_posix(), "keywords": kws, "coverage": coverage(kws, hits)}, ensure_ascii=False, indent=2))
+
+
 def cmd_have(args):
     """Is it already here? Greps skills, plugin cache, agents and the project index built by `inventory`."""
+    if getattr(args, "auto", None):
+        return cmd_have_auto(args)
     claude = claude_dir()
     idx = home() / "have_index"
     if not idx.exists():
         raise SystemExit("run `inventory` first: it builds the project index")
+    if not args.keywords:
+        raise SystemExit("have: give keywords, or --auto [check folder]")
     for kw in args.keywords:
-        groups = {}
-        # Skills, plugins and agents are small enough to grep directly.
-        for root, label in [(claude / "skills", "skill"), (claude / "plugins" / "cache", "plugin"),
-                            (claude / "agents", "agent")]:
-            if not root.exists():
-                continue
-            for h in grep_files(root, kw):
-                hp = Path(h).resolve()
-                if hp.is_relative_to(SKILL_DIR):
-                    continue
-                rel = Path(h).relative_to(root).parts
-                key = f"{label}:{rel[0] if label != 'plugin' else '/'.join(rel[:2])}"
-                groups.setdefault(key, []).append(Path(h).as_posix())
-        low = kw.lower()
-        for f in idx.glob("*.txt"):
-            t = f.read_text(encoding="utf-8", errors="replace")
-            tl = t.lower()
-            pos = tl.find(low)
-            while pos != -1:
-                head = t.rfind("\n" + INDEX_MARK, 0, pos)
-                start = head + 1 + len(INDEX_MARK)
-                src = t[start:t.find("\n", start)] if head != -1 else f.stem
-                bucket = groups.setdefault(f"project:{f.stem}", [])
-                if src not in bucket:
-                    bucket.append(src)
-                pos = tl.find(low, pos + len(low))
+        groups = have_groups(kw, claude, idx)
         total = sum(len(v) for v in groups.values())
         print(f"# {kw}: {total} files in {len(groups)} places")
         for g, fs in sorted(groups.items(), key=lambda x: -len(x[1]))[:args.limit]:
@@ -1676,7 +1779,9 @@ def build_parser() -> argparse.ArgumentParser:
     sg.set_defaults(fn=cmd_signals)
     sub.add_parser("inventory", help="what the user already has").set_defaults(fn=cmd_inventory)
     hv = sub.add_parser("have", help="is it already on disk")
-    hv.add_argument("keywords", nargs="+")
+    hv.add_argument("keywords", nargs="*")
+    hv.add_argument("--auto", nargs="?", const="latest", metavar="CHECK",
+                    help="keywords from a finished check (folder or report.json; default: the latest) and coverage HAVE / PARTIAL / NEW")
     hv.add_argument("--limit", type=int, default=8)
     hv.set_defaults(fn=cmd_have)
     se = sub.add_parser("search", help="GitHub repo search")
