@@ -66,7 +66,25 @@ Mock patterns only: every character is a cartoon, and no real person, account, h
 </tr>
 </table>
 
+## Free. Open source. No coding required.
+
+**Free, and open source ([MIT](LICENSE)).** You do not need to write code. Install the skill for your agent and paste the link, or ask any agent that can run a shell command to run it for you ([Install for your agent](#install-for-your-agent)).
+
+Let's be honest: the feed is flooded with AI-influencer bait, and every "comment AI and I'll DM you the link" costs you a scroll, a comment and a wait. Some of the repositories behind those links carry malware, spyware or telemetry into your agents and your workflows. This skill finds the real source and audits it as text, without running it, and flags the malware, spyware and telemetry patterns it checks for.
+
+Help me build it, so we can wipe this bullshit out. [Issues and pull requests](CONTRIBUTING.md) are welcome.
+
+— [OverJK](https://github.com/GameOwerMedia), the creator
+
 ## Why
+
+### Problem statement
+
+Posts that promote AI tools frequently withhold the tool and gate it behind engagement: "comment MOTION and I'll DM you the link". Complying costs a comment, a follow or a direct-message thread, and the link that arrives is often a public repository that is oversold or unsafe to install. The cost is time spent scrolling and engaging; the risk is importing unreviewed code, including malware, spyware and telemetry, into an agent or a workflow.
+
+AIBF addresses this as a read-only skill for any AI agent. It collects the public evidence in and around a post, identifies the repository or model the post refers to, scores the claims against that evidence, and audits a candidate repository as text in quarantine before anything is installed.
+
+Design goals:
 
 - **You do not have to engage.** The skill never comments, likes, follows or DMs, and never logs in. yt-dlp runs with `--ignore-config` and without cookies, so your own yt-dlp configuration or browser session is never used. Everything it reads is public.
 - **The gated link is usually findable.** It sits in a pinned author reply, on screen for half a second, in the transcript, or on a carousel slide. The engine collects all of these; the model reads them in that order and stops when it has the source.
@@ -323,7 +341,7 @@ The audit also lists `package.json` install hooks (`preinstall`, `install`, `pos
 
 ## How quarantine works
 
-Short answer: the quarantine is a locked-down folder, not a virtual machine. It is safe because nothing in it is ever run, and the download and extraction are written so a hostile repository cannot write outside the folder, plant links to your files, or fill your disk. With `--sandbox docker` the analysis can additionally run inside a container that has no network.
+In summary, the quarantine is a locked-down folder, not a virtual machine. It is safe because nothing in it is ever run, and the download and extraction are written so a hostile repository cannot write outside the folder, plant links to your files, or fill your disk. With `--sandbox docker` the analysis can additionally run inside a container that has no network.
 
 **Two phases, kept apart in the code** (`scripts/aibf_quarantine.py`):
 
@@ -419,7 +437,7 @@ Other optional tools: `yt-dlp` (clip and subtitles), `ffmpeg` (keyframes), `tess
 
 ## Cross-examination (two model families)
 
-One model can be wrong, flattered or tricked. With `--cross-exam` the finished check is handed to **two independent judges from different model families** (for example Anthropic and OpenAI, Google, xAI or a local Llama or Qwen). It is optional, off by default, and it comes after the deterministic pipeline, which stays the ground truth.
+A single model can be wrong, susceptible to sycophancy, or manipulated by instructions embedded in the evidence. With `--cross-exam` the finished check is handed to **two independent judges from different model families** (for example Anthropic and OpenAI, Google, xAI or a local Llama or Qwen). It is optional, off by default, and it comes after the deterministic pipeline, which stays the ground truth.
 
 ```bash
 export AIBF_JUDGE_A=anthropic:<model>     ANTHROPIC_API_KEY=...
@@ -579,7 +597,7 @@ Run everything with `python -m pip install -r requirements-dev.txt && python -m 
 
 ## Background
 
-Posts that promote AI tools often withhold the tool itself: "comment MOTION and I'll DM you the link". Following the gate costs a comment, a follow and a DM thread, and what arrives is usually a public repository, sometimes oversold and occasionally risky to install. This project packages the checking as a Claude Code skill. A deterministic Python engine collects the public evidence for each link (caption, public comments, a local transcript, OCR of video frames and carousel slides) and extracts signals such as bait phrases, GitHub links and install commands. The model then identifies the real source, checks each claim against the repository, and assigns one of five verdicts with a value score; for news and benchmark claims a second script counts independent origins instead of links. The engine compares each find with what the user already has, and repositories the user wants are cloned shallow into a quarantine and audited as text, never executed. The repository ships a test suite of offline unit and integration tests and a reproducible offline demo. The accuracy of verdicts on real posts has not been measured (see [Evaluation](#evaluation)).
+Posts that promote AI tools often withhold the tool itself: "comment MOTION and I'll DM you the link". Following the gate costs a comment, a follow and a DM thread, and what arrives is usually a public repository, sometimes oversold and occasionally risky to install. This project packages the checking as a skill for any AI agent (the open Agent Skills format, `AGENTS.md`, and an MCP server). A deterministic Python engine collects the public evidence for each link (caption, public comments, a local transcript, OCR of video frames and carousel slides) and extracts signals such as bait phrases, GitHub links and install commands. The model then identifies the real source, checks each claim against the repository, and assigns one of five verdicts with a value score; for news and benchmark claims a second script counts independent origins instead of links. The engine compares each find with what the user already has, and repositories the user wants are downloaded as a source archive (no git) into a quarantine and audited as text, never executed. The repository ships a test suite of offline unit and integration tests and a reproducible offline demo. The accuracy of verdicts on real posts has not been measured (see [Evaluation](#evaluation)).
 
 <p align="center"><img src="assets/demo.svg" alt="Demo: a gated post is read, the real repository is found and audited in quarantine without running anything, and a verdict with a value score comes back (fictional data)" width="100%"></p>
 
@@ -633,7 +651,7 @@ Security reports go through [SECURITY.md](SECURITY.md), not public issues. The m
 
 ## Like it?
 
-If it saved you a DM thread, a star helps other people find it.
+If this skill saved you a DM thread, a star helps other people find it.
 
 [Star on GitHub](https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall) · [Open an issue](https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall/issues/new/choose)
 
