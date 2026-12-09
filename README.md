@@ -20,7 +20,7 @@
 
 <h3 align="center">"Comment AI and I will DM you the link."<br>F*** YOU. HERE'S THE ACTUAL REPO.</h3>
 
-<p align="center"><b>A read-only skill for any AI agent (Claude Code, Codex, Cursor, Gemini CLI, Copilot, MCP) that watches AI-tool hype on social media for you: it reads the post, frames and comments, finds the real repository, gives an evidence-based verdict, checks what you already have, and audits code in quarantine before anything is installed.</b></p>
+<p align="center"><b>A read-only skill for any AI agent (Claude Code, Codex, Cursor, Gemini CLI, Copilot, Devin, MCP) that watches AI-tool hype on social media for you: it reads the post, frames and comments, finds the real repository, gives an evidence-based verdict, checks what you already have, and audits code in quarantine before anything is installed.</b></p>
 
 <p align="center"><a href="#one-link-one-verdict-30-second-start">Quick start</a> · <a href="#field-guide-to-ai-hype">Memes</a> · <a href="#how-it-works">How it works</a> · <a href="#compared-with-the-alternatives">Compared</a> · <a href="#faq">FAQ</a> · <a href="#contributing">Contributing</a></p>
 
@@ -147,6 +147,7 @@ AIBF is a skill for any AI agent: the workflow is plain markdown (`SKILL.md` fol
 | Cursor | copy the skill folder to `.agents/skills/` or `.cursor/skills/`, or keep `AGENTS.md`; or add the MCP server (below) | verified (skill location) |
 | Gemini CLI | copy the skill folder to `~/.gemini/skills/` or `~/.agents/skills/`; or add the MCP server to `settings.json` | verified (skill location) |
 | GitHub Copilot | copy the skill folder to `.github/skills/`, `.claude/skills/` or `.agents/skills/` (personal: `~/.copilot/skills`); MCP through `.vscode/mcp.json` in VS Code | verified (skill location) |
+| Devin (CLI) | copy the skill folder to `~/.config/devin/skills/` (user) or `.devin/skills/` or `.agents/skills/` (project); Devin also reads `AGENTS.md`; MCP server in `.devin/mcp_config.json` (the Devin app: Customize, MCPs) | verified (skill location, MCP config format) |
 | Claude Desktop | MCP server in `claude_desktop_config.json` | verified (config format) |
 | ChatGPT | custom MCP servers need a public HTTPS endpoint or a Secure MCP Tunnel; the local stdio server cannot be added directly | untested |
 
@@ -170,7 +171,7 @@ cp -r ai-influencer-bullshit-firewall/skills/ai-influencer-bullshit-firewall ~/.
 
 The skill is then available as `/ai-influencer-bullshit-firewall`. On Windows, run the same commands in Git Bash or copy the folder with Explorer.
 
-### Codex CLI, Cursor, Gemini CLI, GitHub Copilot (skill folder)
+### Codex CLI, Cursor, Gemini CLI, GitHub Copilot, Devin (skill folder)
 
 ```bash
 git clone https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall
@@ -179,6 +180,7 @@ cp -r ai-influencer-bullshit-firewall/skills/ai-influencer-bullshit-firewall ~/.
 # Cursor (project):        <project>/.agents/skills/  or  <project>/.cursor/skills/
 # Gemini CLI (user):       ~/.gemini/skills/          or  ~/.agents/skills/
 # GitHub Copilot (project): <project>/.github/skills/
+# Devin (project):          <project>/.devin/skills/   or  <project>/.agents/skills/;  user: ~/.config/devin/skills/
 ```
 
 These agents also read `AGENTS.md` at the repository root, which tells them when to use AIBF, how to run it and how to read the report.
@@ -211,6 +213,16 @@ Cursor (`.cursor/mcp.json` in a project, or `~/.cursor/mcp.json`):
 ```
 
 Gemini CLI (`~/.gemini/settings.json` or `.gemini/settings.json`):
+
+```json
+{
+  "mcpServers": {
+    "aibf": { "command": "aibf", "args": ["mcp"] }
+  }
+}
+```
+
+Devin (CLI, `.devin/mcp_config.json` in a project, or `~/.config/devin/mcp_config.json`):
 
 ```json
 {

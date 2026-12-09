@@ -1,6 +1,6 @@
 # AGENTS.md: AI Influencer Bullshit Firewall (AIBF)
 
-Instructions for any coding or chat agent that reads `AGENTS.md` (Codex, Cursor, Jules, Amp, Gemini CLI, Copilot and others). The same workflow is in `skills/ai-influencer-bullshit-firewall/SKILL.md`, which follows the open Agent Skills format.
+Instructions for any coding or chat agent that reads `AGENTS.md` (Codex, Cursor, Jules, Amp, Gemini CLI, Copilot, Devin and others). The same workflow is in `skills/ai-influencer-bullshit-firewall/SKILL.md`, which follows the open Agent Skills format.
 
 ## When to use it
 
