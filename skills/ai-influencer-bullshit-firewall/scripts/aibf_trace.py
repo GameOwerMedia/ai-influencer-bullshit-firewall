@@ -1446,6 +1446,24 @@ def capture_shots(url: str, out_dir: Path, interval: float = 2.0, max_seconds: f
 
 # ============================================================== pipeline
 
+ACCOUNT_URL_RX = [
+    (re.compile(r"(?i)^https?://(?:www\.|m\.)?(?:tiktok|threads)\.(?:com|net)/@([\w.-]{1,64})"), 1),
+    (re.compile(r"(?i)^https?://(?:www\.|m\.)?youtube\.com/@([\w.-]{1,64})"), 1),
+    (re.compile(r"(?i)^https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/([\w]{1,30})/status/"), 1),
+    (re.compile(r"(?i)^https?://(?:www\.)?linkedin\.com/in/([\w.-]{1,64})"), 1),
+    (re.compile(r"(?i)^https?://(?:www\.)?instagram\.com/(?!p/|reel/|reels/|tv/|stories/|explore/)([\w.]{1,30})/?(?:$|\?)"), 1),
+]
+
+
+def account_from_url(url: str) -> str:
+    """The posting account when the URL itself names it (TikTok, Threads, YouTube @, X, LinkedIn, an Instagram profile)."""
+    for rx, g in ACCOUNT_URL_RX:
+        m = rx.match((url or "").strip())
+        if m:
+            return E.norm_account(m.group(g))
+    return ""
+
+
 def _is_url(s: str) -> bool:
     return bool(re.match(r"^https?://", s.strip(), re.I))
 
@@ -1453,7 +1471,7 @@ def _is_url(s: str) -> bool:
 def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = None, offline: bool = False,
              do_audit: bool = True, out_dir: Path | None = None, stealth: bool = False, screenshots: bool = False,
              shot_interval: float = 2.0, shot_max_seconds: float = 60.0, sandbox: str = "none",
-             cross_exam: str | None = None, rebuttal: bool = True) -> dict:
+             cross_exam: str | None = None, rebuttal: bool = True, account: str | None = None, full: bool = False) -> dict:
     urls = [x for x in inputs if _is_url(x)]
     files = [Path(x) for x in inputs if not _is_url(x) and Path(x).is_file()]
     texts = [x for x in inputs if not _is_url(x) and not Path(x).is_file()]
@@ -1464,11 +1482,25 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
     sources: dict[str, str] = {}
     blocked_site = False
 
-    for u in urls:
-        why = E.blocked(u)
+    acct = E.norm_account(account) or (account_from_url(urls[0]) if urls else "")
+    if acct:
+        report["account"] = acct
+    for why in [E.blocked(u) for u in urls] + [E.blocked_account(acct) if acct else None]:
         if why:
-            report.update({"status": "BLOCK", "note": why})
+            report.update({"status": "BLOCK", "note": why, **bullshit_level("", [], [], None, False, blocklisted=why)})
             return report
+
+    # Reputation (part E). A repeat offender gets the cheap pass: page text and clues only, no clip, frames,
+    # OCR, screenshots or audit, unless --full.
+    rep = E.reputation_score(acct) if acct else None
+    if rep and rep["verdicts"]:
+        report["reputation"] = rep
+    cheap = bool(rep and rep["cheap_pass"] and not full)
+    if cheap:
+        do_audit = False
+        report["cheap_pass"] = {"account": acct, "score": rep["score"], "threshold": E.REP_CHEAP_PASS,
+                                "skipped": ["clip", "frames", "OCR", "screenshots", "audit"], "how_to_run_everything": "--full"}
+        report["notes"].append(f"cheap pass: @{acct} has a decayed reputation score of {rep['score']} (>= {E.REP_CHEAP_PASS}); add --full to run every step")
 
     if caption:
         sources["pasted_caption"] = caption
@@ -1497,7 +1529,9 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
     video = None
     local_videos = [f for f in files if f.suffix.lower() in VIDEO_EXT]
     images = [f for f in files if f.suffix.lower() in IMAGE_EXT]
-    if local_videos:
+    if cheap:
+        c = {"status": "SKIPPED", "detail": "cheap pass"}
+    elif local_videos:
         c = clip(str(local_videos[0]), d / "clip")
     elif urls and not offline and not screenshots:
         c = clip(urls[0], d / "clip", caption)
@@ -1537,7 +1571,7 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
         if not eng:
             report["notes"].append("no OCR engine for the screenshot; the model can read the image directly")
     # screenshot fallback: the yt-dlp download failed, was blocked or found no video, or --screenshots forces it
-    need_shots = bool(urls) and not offline and not video and (
+    need_shots = bool(urls) and not offline and not video and not cheap and (
         screenshots or c.get("status") in ("BLOCKED_BY_SITE", "NO_YTDLP", "NO_VIDEO"))
     if screenshots and offline:
         report["notes"].append("offline: no screenshots")
@@ -1594,7 +1628,8 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
         report["provenance"] = prov
 
     # 8. level
-    lvl = bullshit_level(post_text, clues, m["candidates"], audit, blocked_site, provenance=prov)
+    rep_part = {"points": rep["points"], "summary": rep["summary"]} if rep and rep["points"] else None
+    lvl = bullshit_level(post_text, clues, m["candidates"], audit, blocked_site, provenance=prov, reputation=rep_part)
     report.update(lvl)
     if blocked_site and not post_text.strip():
         report["status"] = "BLOCKED_BY_SITE"
@@ -1691,7 +1726,9 @@ def closing_stamp(r: dict) -> str:
 def render_markdown(r: dict) -> str:
     L = ["# AIBF report", ""]
     if r.get("status") == "BLOCK":
-        return f"# AIBF report\n\nBLOCK: {r.get('note')}\n"
+        note = str(r.get("note") or "")
+        return (f"# AIBF report\n\n**BULLSHIT LEVEL: {r.get('bullshit_level', LEVEL_MAX)} / {LEVEL_MAX}**. "
+                f"{note if note.startswith('BLOCK') else 'BLOCK: ' + note}\n")
     L.append(f"**BULLSHIT LEVEL: {r.get('bullshit_level', 0)} / {LEVEL_MAX}**. Verdict: **{r.get('verdict')}**")
     L.append("")
     if r.get("status") == "BLOCKED_BY_SITE":
@@ -1745,6 +1782,8 @@ def _add_common(p):
                    help="after the pipeline, two judges from DIFFERENT model families check the same evidence (providers from AIBF_JUDGE_A / AIBF_JUDGE_B, keys from the environment). "
                         "'host' only writes a judge pack for a host agent")
     p.add_argument("--no-rebuttal", action="store_true", help="with --cross-exam: skip the rebuttal round")
+    p.add_argument("--account", help="the posting account (@handle), when the URL does not name it; used for reputation and account bans")
+    p.add_argument("--full", action="store_true", help="run every step even for a repeat offender (no cheap pass)")
     p.add_argument("--json", action="store_true", help="print JSON instead of the markdown report")
     p.add_argument("--out", help="output folder")
 
@@ -1757,7 +1796,8 @@ def cmd_check(args):
         raise SystemExit("give a link, a video, a screenshot or pasted text")
     r = pipeline(inputs, args.browser, args.caption, args.offline, not args.no_audit, Path(args.out) if args.out else None, stealth=args.stealth,
                  screenshots=args.screenshots, shot_interval=args.shot_interval, shot_max_seconds=args.shot_max_seconds,
-                 sandbox=args.sandbox, cross_exam=args.cross_exam, rebuttal=not args.no_rebuttal)
+                 sandbox=args.sandbox, cross_exam=args.cross_exam, rebuttal=not args.no_rebuttal,
+                 account=getattr(args, "account", None), full=getattr(args, "full", False))
     print(json.dumps(r, ensure_ascii=False, indent=2) if args.json else render_markdown(r))
     if (r.get("cross_exam") or {}).get("status") == "REFUSED":
         print(str(r["cross_exam"].get("error")), file=sys.stderr)

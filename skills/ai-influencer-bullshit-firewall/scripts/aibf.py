@@ -167,7 +167,7 @@ def bait_regex(extra: list[str] | None = None) -> re.Pattern:
 CODE_HOSTS = {"github.com", "www.github.com", "raw.githubusercontent.com", "codeload.github.com", "objects.githubusercontent.com",
               "api.github.com", "gitlab.com", "bitbucket.org", "ghcr.io", "docker.io", "hub.docker.com", "registry.hub.docker.com", "quay.io"}
 PATH_PREFIXES = {"repos", "r", "u", "_", "v2", "orgs", "users"}
-BLOCKLIST_LISTS = ("owners", "repos", "repoNames", "domains")
+BLOCKLIST_LISTS = ("owners", "repos", "repoNames", "domains", "accounts")
 _BANS: dict | None = None
 
 
@@ -177,7 +177,7 @@ def blocklist_file() -> Path | None:
 
 
 def normalise_blocklist(b) -> dict:
-    """Any accepted blocklist shape -> {"repos": [patterns], "domains": [...], "reason": str}. ValueError on a wrong shape."""
+    """Any accepted blocklist shape -> {"repos": [patterns], "domains": [...], "accounts": [...], "reason": str}. ValueError on a wrong shape."""
     if not isinstance(b, dict):
         raise ValueError("a blocklist must be a JSON object")
     for k in BLOCKLIST_LISTS:
@@ -187,6 +187,7 @@ def normalise_blocklist(b) -> dict:
     reason = b.get("reason")
     return {"repos": list(dict.fromkeys(x.lower() for x in repos)),
             "domains": list(dict.fromkeys(x.lower() for x in b.get("domains", []))),
+            "accounts": list(dict.fromkeys(norm_account(x) for x in b.get("accounts", []) if norm_account(x))),
             "reason": reason if isinstance(reason, str) else ""}
 
 
@@ -206,6 +207,13 @@ def bans() -> dict:
         except (OSError, ValueError) as e:
             err = f"{f}: {e}"
             print(f"aibf: WARNING blocklist file unreadable ({err}); using only the blocklist from config.json", file=sys.stderr)
+    lf = local_bans_file()
+    if lf.exists():
+        try:
+            parts.append(normalise_blocklist(json.loads(lf.read_text(encoding="utf-8-sig"))))
+            sources.append("local")
+        except (OSError, ValueError) as e:
+            print(f"aibf: WARNING {lf} unreadable ({e}); ignored", file=sys.stderr)
     c = settings().get("blocklist")
     if c is not None:
         try:
@@ -217,9 +225,30 @@ def bans() -> dict:
     reasons = list(dict.fromkeys(p["reason"] for p in parts if p["reason"]))
     merged = {"repos": list(dict.fromkeys(x for p in parts for x in p["repos"])),
               "domains": list(dict.fromkeys(x for p in parts for x in p["domains"])),
+              "accounts": list(dict.fromkeys(x for p in parts for x in p.get("accounts", []))),
               "reason": "; ".join(reasons)}
     _BANS = {"blocklist": merged, "source": "+".join(sources) or "none", "hash": digest, "error": err, "file": str(f) if f else None}
     return _BANS
+
+
+def norm_account(handle) -> str:
+    """"@Acme.Studio" -> "acme.studio"; anything that is not a plausible handle -> ""."""
+    h = str(handle or "").strip().lstrip("@").lower()
+    return h if re.fullmatch(r"[a-z0-9_.-]{1,64}", h) else ""
+
+
+def local_bans_file() -> Path:
+    """Accounts banned with "aibf accounts ban"; merged into the blocklist as source "local"."""
+    return home() / "blocklist.local.json"
+
+
+def blocked_account(handle) -> str | None:
+    """"BLOCK: @x is on the blocklist (...)" when the posting account is banned, else None."""
+    h = norm_account(handle)
+    b = blocklist()
+    if h and h in (b.get("accounts") or []):
+        return f"BLOCK: @{h} is on the blocklist ({b.get('reason') or 'blocklist'})"
+    return None
 
 
 def blocklist() -> dict:
@@ -665,15 +694,62 @@ def ledger_rows() -> list[dict]:
     return rows
 
 
+REP_DECAY_DAYS = 180     # a verdict weighs 1 today and 0 after this many days (linear)
+REP_CHEAP_PASS = 3.0     # an account at or above this decayed score gets the cheap pass unless --full
+REP_POINTS_PER_UNIT = 50 # points of part E per unit of decayed score (capped at 149 in aibf_score.py)
+REP_BAD = {"BULLSHIT": 1.0, "BLOCK": 1.0, "MALWARE": 1.0, "OVERSOLD": 0.5}
+
+
+def _live_rows() -> list[dict]:
+    """Ledger rows with an account, minus everything an "accounts forgive" row wiped (rows before it, per account)."""
+    rows = ledger_rows()
+    last_forgive = {}
+    for i, r in enumerate(rows):
+        if r.get("forgive") and norm_account(r.get("account")):
+            last_forgive[norm_account(r.get("account"))] = i
+    out = []
+    for i, r in enumerate(rows):
+        a = norm_account(r.get("account"))
+        if not a or r.get("forgive") or i < last_forgive.get(a, -1):
+            continue
+        out.append(r)
+    return out
+
+
 def reputation() -> dict:
     rep = {}
-    for r in ledger_rows():
+    for r in _live_rows():
         a = r.get("account")
-        if not a:
-            continue
         c = rep.setdefault(a, {})
         c[r.get("verdict", "?")] = c.get(r.get("verdict", "?"), 0) + 1
     return {a: ", ".join(f"{k} {v}" for k, v in c.items()) for a, c in rep.items()}
+
+
+def _verdict_key(v) -> str:
+    v = str(v or "").upper()
+    return "BULLSHIT" if v.startswith("BULLSHIT") else v.split(" ")[0]
+
+
+def reputation_score(handle, today: dt.date | None = None) -> dict:
+    """Decayed reputation of one account: {"account", "score", "points", "verdicts", "summary"}.
+    Every bad verdict weighs 1 (OVERSOLD 0.5) on the day it was recorded and fades linearly to 0 over 180 days."""
+    h = norm_account(handle)
+    today = today or dt.date.today()
+    score, counts = 0.0, {}
+    for r in _live_rows():
+        if norm_account(r.get("account")) != h:
+            continue
+        v = _verdict_key(r.get("verdict"))
+        counts[v] = counts.get(v, 0) + 1
+        try:
+            age = (today - dt.date.fromisoformat(str(r.get("date"))[:10])).days
+        except ValueError:
+            age = 0
+        score += REP_BAD.get(v, 0.0) * max(0.0, 1 - max(age, 0) / REP_DECAY_DAYS)
+    score = round(score, 2)
+    summary = f"@{h}: decayed score {score}" + (f" ({', '.join(f'{k} {n}' for k, n in counts.items())})" if counts else "")
+    return {"account": h, "score": score, "points": round(score * REP_POINTS_PER_UNIT), "verdicts": counts,
+            "cheap_pass": score >= REP_CHEAP_PASS, "summary": summary}
 
 
 # ---------------------------------------------------------------- fetch
@@ -1505,15 +1581,62 @@ def cmd_ledger(args):
     print(f"ledger +{len(new)} -> {ledger_path().as_posix()}")
 
 
+def _save_local_bans(accounts: list[str], reason: str | None = None) -> None:
+    f = local_bans_file()
+    try:
+        cur = json.loads(f.read_text(encoding="utf-8-sig")) if f.exists() else {}
+    except (OSError, ValueError):
+        cur = {}
+    cur = cur if isinstance(cur, dict) else {}
+    cur["accounts"] = sorted(set(accounts))
+    if reason:
+        cur["reason"] = reason
+    cur.setdefault("reason", "banned with aibf accounts ban")
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(cur, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    global _BANS
+    _BANS = None
+
+
+def _local_banned() -> list[str]:
+    f = local_bans_file()
+    try:
+        cur = json.loads(f.read_text(encoding="utf-8-sig")) if f.exists() else {}
+        return [norm_account(x) for x in (cur.get("accounts") or []) if norm_account(x)]
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
 def cmd_accounts(args):
-    for a, s in sorted(reputation().items()):
-        print(f"@{a}: {s}")
+    action = getattr(args, "action", None) or "list"
+    handles = [norm_account(h) for h in getattr(args, "handles", None) or []]
+    if action in ("forgive", "ban") and (not handles or not all(handles)):
+        raise SystemExit(f"accounts {action}: give one or more @handles")
+    if action == "list":
+        for a, s in sorted(reputation().items()):
+            print(f"@{a}: {s}")
+    elif action == "scores":
+        names = handles or sorted({norm_account(a) for a in reputation()})
+        for h in names:
+            print(json.dumps(reputation_score(h), ensure_ascii=False))
+    elif action == "forgive":
+        # History before this row stops counting; the rows stay in the ledger as a record.
+        with open(ledger_path(), "a", encoding="utf-8") as f:
+            for h in handles:
+                f.write(json.dumps({"account": h, "forgive": True, "date": dt.date.today().isoformat(),
+                                    "note": getattr(args, "reason", None) or "forgiven"}, ensure_ascii=False) + "\n")
+        _save_local_bans([a for a in _local_banned() if a not in handles])
+        print(f"forgiven: {', '.join('@' + h for h in handles)}")
+    elif action == "ban":
+        _save_local_bans(_local_banned() + handles, getattr(args, "reason", None))
+        print(f"banned: {', '.join('@' + h for h in handles)} -> {local_bans_file().as_posix()}")
 
 
 def cmd_bans(args):
     s = bans()
     print(json.dumps({"source": s["source"], "hash": s["hash"], "error": s["error"], "file": s["file"],
-                      "repos": len(s["blocklist"].get("repos", [])), "domains": len(s["blocklist"].get("domains", []))}))
+                      "repos": len(s["blocklist"].get("repos", [])), "domains": len(s["blocklist"].get("domains", [])),
+                      "accounts": len(s["blocklist"].get("accounts", []))}))
 
 
 def cmd_doctor(args):
@@ -1577,7 +1700,11 @@ def build_parser() -> argparse.ArgumentParser:
     lg.add_argument("action", choices=["check", "add"])
     lg.add_argument("items", nargs="+")
     lg.set_defaults(fn=cmd_ledger)
-    sub.add_parser("accounts", help="reputation per account").set_defaults(fn=cmd_accounts)
+    ac = sub.add_parser("accounts", help="reputation per account; forgive or ban an account")
+    ac.add_argument("action", nargs="?", default="list", choices=["list", "scores", "forgive", "ban"])
+    ac.add_argument("handles", nargs="*")
+    ac.add_argument("--reason")
+    ac.set_defaults(fn=cmd_accounts)
     sub.add_parser("doctor", help="optional tools and state location").set_defaults(fn=cmd_doctor)
     sub.add_parser("bans", help="which blocklist is enforced (source, sha256 of the file, counts)").set_defaults(fn=cmd_bans)
     sub.add_parser("mcp", help="run the stdio MCP server (optional extra: pip install 'aibf[mcp]')").set_defaults(fn=cmd_mcp)
