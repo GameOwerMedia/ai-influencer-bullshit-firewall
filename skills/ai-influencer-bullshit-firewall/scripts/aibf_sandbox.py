@@ -72,7 +72,7 @@ def build_command(exe: str, image: str, quarantine: Path, scripts_copy: Path, mo
 
 
 def _copy_scripts(dst: Path) -> None:
-    for name in ("aibf.py", "aibf_trace.py", "aibf_verify.py", "aibf_quarantine.py"):
+    for name in ("aibf.py", "aibf_trace.py", "aibf_verify.py", "aibf_quarantine.py", "aibf_score.py"):
         shutil.copy2(SCRIPTS_DIR / name, dst / name)
     if (SCRIPTS_DIR / "rules").is_dir():
         shutil.copytree(SCRIPTS_DIR / "rules", dst / "rules")

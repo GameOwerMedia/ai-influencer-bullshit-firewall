@@ -1,0 +1,114 @@
+"""BULLSHIT LEVEL: the one place that holds the scale.
+
+Every number of the scale lives here: the cap, the five named parts, the verdict bands and the
+floors. The engine, the cross-examination, the report and the docs read them from this module, so
+the scale cannot drift between files.
+
+    level = min(999, A + B + C + D + E)
+
+    A  bait phrasing in the post            up to 150
+    B  source: no repository found           300
+       source only inferred from search      50
+    C  code signals of the best match        up to 500  (5 x audit code risk, risk 0..100)
+    D  provenance of the best match          up to 150
+    E  reputation of the posting account     up to 149
+
+Verdict bands are fixed points: OVERSOLD from 350, BULLSHIT from 650. Two floors override the
+sum: a malware finding lifts the level to at least 900, a blocklist hit sets it to 999.
+Pure functions, no I/O, no imports from the rest of the skill.
+"""
+from __future__ import annotations
+
+LEVEL_MAX = 999
+
+BAIT_FIRST = 100       # first distinct bait phrase
+BAIT_EACH = 25         # every further distinct phrase
+BAIT_MAX = 150         # A
+SOURCE_NONE = 300      # B: no repository or model found behind the post
+SOURCE_INFERRED = 50   # B: the source was only inferred from search, no direct link
+CODE_PER_RISK = 5      # C: points per point of audit code risk
+CODE_MAX = 500         # C
+PROVENANCE_MAX = 150   # D
+REPUTATION_MAX = 149   # E
+
+OVERSOLD_AT = 350
+BULLSHIT_AT = 650
+FLOOR_MALWARE = 900
+FLOOR_BLOCKLIST = 999
+
+# Cross-examination: two judge levels closer than this are "close"; a judge more than
+# INJECTION_DROP below the official level on evidence with an injection attempt is suspicious.
+JUDGE_CLOSE = 150
+INJECTION_DROP = 300
+
+MALWARE_CATEGORIES = frozenset({"ransomware", "trojan_dropper", "spyware_rat", "credential_stealer", "crypto_miner",
+                                "dropper_decoy", "exfiltration", "yara", "clamav"})
+
+
+def clamp(n) -> int:
+    """Any number into 0..LEVEL_MAX; anything that is not a number counts as 0."""
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(LEVEL_MAX, n))
+
+
+def bait_points(distinct_phrases: int) -> int:
+    if distinct_phrases <= 0:
+        return 0
+    return min(BAIT_MAX, BAIT_FIRST + BAIT_EACH * (distinct_phrases - 1))
+
+
+def source_points(kind: str) -> int:
+    """kind: "none" (nothing found), "inferred" (search match only) or "direct" (a link in the post)."""
+    return {"none": SOURCE_NONE, "inferred": SOURCE_INFERRED}.get(kind, 0)
+
+
+def code_points(code_risk) -> int:
+    try:
+        r = max(0, min(100, int(code_risk or 0)))
+    except (TypeError, ValueError):
+        r = 0
+    return min(CODE_MAX, CODE_PER_RISK * r)
+
+
+def provenance_points(points: int) -> int:
+    return max(0, min(PROVENANCE_MAX, int(points or 0)))
+
+
+def reputation_points(points: int) -> int:
+    return max(0, min(REPUTATION_MAX, int(points or 0)))
+
+
+def is_malware(categories) -> bool:
+    """True when the audit found a category that is malware, not a smell (doc mentions do not count)."""
+    return any(k in MALWARE_CATEGORIES for k in (categories or {}))
+
+
+def apply_floors(total: int, malware: bool = False, blocklisted: bool = False) -> tuple[int, list[str]]:
+    """The summed level with the floors applied; also the names of the floors that lifted it."""
+    total = clamp(total)
+    floors = []
+    if malware and total < FLOOR_MALWARE:
+        total, floors = FLOOR_MALWARE, floors + ["malware"]
+    if blocklisted and total < FLOOR_BLOCKLIST:
+        total, floors = FLOOR_BLOCKLIST, floors + ["blocklist"]
+    return total, floors
+
+
+def band(level: int) -> str | None:
+    """"BULLSHIT", "OVERSOLD" or None below the bands (the caller then decides REAL or UNVERIFIABLE)."""
+    if level >= BULLSHIT_AT:
+        return "BULLSHIT"
+    if level >= OVERSOLD_AT:
+        return "OVERSOLD"
+    return None
+
+
+def scale() -> dict:
+    """The scale as data, for report.json, the MCP server and the docs."""
+    return {"max": LEVEL_MAX, "parts": {"bait": BAIT_MAX, "source_none": SOURCE_NONE, "source_inferred": SOURCE_INFERRED,
+                                        "code": CODE_MAX, "provenance": PROVENANCE_MAX, "reputation": REPUTATION_MAX},
+            "bands": {"OVERSOLD": OVERSOLD_AT, "BULLSHIT": BULLSHIT_AT},
+            "floors": {"malware": FLOOR_MALWARE, "blocklist": FLOOR_BLOCKLIST}}

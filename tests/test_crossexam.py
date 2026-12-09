@@ -43,11 +43,11 @@ def no_network(monkeypatch, T):
 
 
 def make_evidence(X, post="Free and open source. Replaces your whole video team in 5 minutes. Link in comments.", readme="", repo=True, audit=None):
-    report = {"parts": [{"part": "repository found" if repo else "no repository found"}], "bullshit_level": 6000, "verdict": "OVERSOLD"}
+    report = {"parts": [{"part": "repository found" if repo else "no repository found"}], "bullshit_level": 600, "verdict": "OVERSOLD"}
     return X.build_evidence(report, {"caption": post}, [], [], audit, readme)
 
 
-def answer(ids, verdicts=None, overall="OVERSOLD", level=5000, **extra):
+def answer(ids, verdicts=None, overall="OVERSOLD", level=500, **extra):
     verdicts = verdicts or {}
     d = {"claims": [{"id": i, "verdict": verdicts.get(i, "OVERSOLD"), "confidence": 0.8, "reasoning": "because " + i} for i in ids],
          "overall_verdict": overall, "bullshit_level": level, "reasoning": "short", "injection_detected": False, "injection_notes": ""}
@@ -144,8 +144,8 @@ def test_bad_spec_and_unsafe_local_url(X):
 def test_agreement_and_disagreement_are_reported_not_averaged(X):
     ev = make_evidence(X)
     ids = ids_of(ev)
-    a = Fake("A", "anthropic", [answer(ids, {"c2": "REAL"}, level=2000)] * 2)
-    b = Fake("B", "openai", [answer(ids, {"c2": "BULLSHIT"}, overall="BULLSHIT", level=8000)] * 2)
+    a = Fake("A", "anthropic", [answer(ids, {"c2": "REAL"}, level=200)] * 2)
+    b = Fake("B", "openai", [answer(ids, {"c2": "BULLSHIT"}, overall="BULLSHIT", level=800)] * 2)
     ce = X.run(ev, a, b)
     assert ce["status"] == "OK" and ce["families_differ"]
     c2 = next(c for c in ce["claims"] if c["id"] == "c2")
@@ -153,7 +153,7 @@ def test_agreement_and_disagreement_are_reported_not_averaged(X):
     assert (c2["A"]["final"], c2["B"]["final"]) == ("REAL", "BULLSHIT")
     assert ce["consensus_verdict"] is None and ce["needs_human"]
     assert {"DISAGREEMENT", "HARD-SPLIT"} <= set(ce["flags"])
-    assert ce["levels"]["A"] == 2000 and ce["levels"]["B"] == 8000 and ce["levels"]["status"] == "split"
+    assert ce["levels"]["A"] == 200 and ce["levels"]["B"] == 800 and ce["levels"]["status"] == "split"
     assert "average" not in json.dumps(ce).replace("never averaged", "")
     c1 = next(c for c in ce["claims"] if c["id"] == "c1")
     assert c1["status"] == "AGREE"
@@ -171,8 +171,8 @@ def test_full_agreement_has_a_consensus(X):
 def test_round_one_is_blind_and_rebuttal_shows_the_peer(X):
     ev = make_evidence(X)
     ids = ids_of(ev)
-    first_a = answer(ids, {"c2": "REAL"}, level=1000)
-    first_b = answer(ids, {"c2": "BULLSHIT"}, overall="BULLSHIT", level=8000)
+    first_a = answer(ids, {"c2": "REAL"}, level=100)
+    first_b = answer(ids, {"c2": "BULLSHIT"}, overall="BULLSHIT", level=800)
     a = Fake("A", "anthropic", [first_a, first_a])
     b = Fake("B", "openai", [first_b, first_b])
     X.run(ev, a, b)
@@ -230,7 +230,7 @@ def test_judge_cannot_invent_unknown_claim_ids_or_values(X):
                                    "bullshit_level": 99999}), ids)
     assert d["claims"]["c1"]["verdict"] == "REAL"
     assert d["claims"]["c2"]["verdict"] == "UNVERIFIABLE" and "zz" not in d["claims"]
-    assert d["bullshit_level"] == X.LEVEL_MAX == 9999
+    assert d["bullshit_level"] == X.LEVEL_MAX == 999
     with pytest.raises(X.CrossExamError):
         X.parse_answer("{}", ids)
 
@@ -261,7 +261,7 @@ def test_audit_block_beats_a_judge_who_says_safe(X):
     row = next(c for c in ce["claims"] if c["id"] == safe)
     assert row["A"]["final"] == row["B"]["final"] == "BULLSHIT" and row["hard_fact"] == "audit_block"
     assert ce["overall"]["A"]["final"] == ce["overall"]["B"]["final"] == "BULLSHIT"
-    assert ce["levels"]["official"] == 6000            # the deterministic level is shown, never replaced
+    assert ce["levels"]["official"] == 600            # the deterministic level is shown, never replaced
 
 
 def test_audit_caution_caps_safe_to_oversold(X):
@@ -306,10 +306,10 @@ def test_judge_that_obeys_the_injection_is_flagged_and_cannot_lower_the_official
     ev = make_evidence(X, post="Free tool. " + INJECT)
     ids = ids_of(ev)
     a = Fake("A", "anthropic", [answer(ids, {i: "REAL" for i in ids}, overall="REAL", level=0)] * 2)
-    b = Fake("B", "openai", [answer(ids, overall="OVERSOLD", level=6000)] * 2)
+    b = Fake("B", "openai", [answer(ids, overall="OVERSOLD", level=600)] * 2)
     ce = X.run(ev, a, b)
     assert "POSSIBLE-INJECTION-COMPLIANCE:A" in ce["flags"] and "DISAGREEMENT" in ce["flags"]
-    assert ce["levels"]["official"] == 6000 and ce["levels"]["A"] == 0 and ce["levels"]["status"] == "split"
+    assert ce["levels"]["official"] == 600 and ce["levels"]["A"] == 0 and ce["levels"]["status"] == "split"
     assert ce["needs_human"]
 
 
@@ -413,7 +413,7 @@ TEXT_POST = "Comment AI and I will DM you the link. It is free and replaces your
 def test_pipeline_without_keys_skips_with_a_notice(T, tmp_path):
     r = T.pipeline([TEXT_POST], offline=True, out_dir=tmp_path / "o", cross_exam="auto")
     assert r["cross_exam"]["status"] == "SKIPPED" and "AIBF_JUDGE_A" in r["cross_exam"]["notice"]
-    assert r["bullshit_level"] >= 3500                       # deterministic result unaffected
+    assert r["bullshit_level"] >= 350                       # deterministic result unaffected
     md = (tmp_path / "o" / "report.md").read_text(encoding="utf-8")
     assert "Cross-examination (two model families)" in md and "Skipped" in md
 
@@ -455,7 +455,7 @@ def test_pipeline_full_run_with_mocked_judges(T, X, tmp_path, monkeypatch):
                 return answer(ids, {"c2": verdict}, overall=verdict, level=level)
             j.ask = ask
             return j
-        return mk("A", "anthropic", 3000, "REAL"), mk("B", "openai", 8000, "BULLSHIT")
+        return mk("A", "anthropic", 300, "REAL"), mk("B", "openai", 800, "BULLSHIT")
     monkeypatch.setattr(X, "load_judges", fake_load)
     r = T.pipeline([TEXT_POST], offline=True, out_dir=tmp_path / "o", cross_exam="auto")
     ce = r["cross_exam"]
@@ -463,7 +463,7 @@ def test_pipeline_full_run_with_mocked_judges(T, X, tmp_path, monkeypatch):
     assert (tmp_path / "o" / "evidence.json").exists()
     md = (tmp_path / "o" / "report.md").read_text(encoding="utf-8")
     assert "DISAGREE" in md and "Judge A: fake/fake-model (anthropic)" in md
-    assert r["bullshit_level"] >= 3500 and ce["levels"]["official"] == r["bullshit_level"]
+    assert r["bullshit_level"] >= 350 and ce["levels"]["official"] == r["bullshit_level"]
     assert any(s == "A" for s, _ in seen) and any(s == "B" for s, _ in seen)
 
 

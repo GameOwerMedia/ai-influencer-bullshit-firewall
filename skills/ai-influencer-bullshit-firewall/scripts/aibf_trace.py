@@ -1041,38 +1041,54 @@ BAIT_RX = re.compile(r"(?i)comment\s+[\"'“]?[A-Z0-9]{2,}[\"'”]?\b.{0,40}(dm|
                      r"\brip\b.{0,30}(job|developer|designer)|99\s?% of (people|developers)|\$\d+\s?k\s?(/|per )\s?(mo|month)|in \d+ (minutes|seconds)|thread\s*🧵|\b\d+/\d+\s*$")
 
 
-LEVEL_MAX = 9999  # top of the BULLSHIT LEVEL scale; verdict bands below are fixed points, not fractions of it
+S = E._sibling("score")
+LEVEL_MAX = S.LEVEL_MAX  # 999, the top of the BULLSHIT LEVEL scale; every number of the scale lives in aibf_score.py
 
 
-def bullshit_level(post_text: str, clues: list[dict], candidates: list[dict], audit: dict | None, blocked_site: bool) -> dict:
-    """0..LEVEL_MAX (9999), a meme scale built from named parts so every point can be explained."""
+def bullshit_level(post_text: str, clues: list[dict], candidates: list[dict], audit: dict | None, blocked_site: bool,
+                   provenance: dict | None = None, reputation: dict | None = None, blocklisted: str | None = None) -> dict:
+    """0..999, a meme scale built from named parts (aibf_score.py) so every point can be explained."""
     parts = []
     bait = sorted({m.group(0).strip()[:60] for m in BAIT_RX.finditer(post_text or "")})
     if bait:
-        parts.append({"part": "bait phrasing in the post", "points": min(2500, 1200 + 400 * (len(bait) - 1)), "evidence": bait[:4]})
+        parts.append({"part": "bait phrasing in the post", "points": S.bait_points(len(bait)), "evidence": bait[:4]})
     direct = [c for c in clues if c["kind"] in ("github_repo", "huggingface")]
     top = candidates[0] if candidates else None
     if not direct and not (top and top["confidence"] >= 0.35):
-        parts.append({"part": "no repository or model found behind the post", "points": 2500, "evidence": []})
+        parts.append({"part": "no repository or model found behind the post", "points": S.source_points("none"), "evidence": []})
     elif not direct:
-        parts.append({"part": "source only inferred from search, no direct link", "points": 1000, "evidence": [top["id"]]})
+        parts.append({"part": "source only inferred from search, no direct link", "points": S.source_points("inferred"), "evidence": [top["id"]]})
     if audit:
-        risk = audit.get("risk_score", 0)
+        risk = audit.get("code_risk", audit.get("risk_score", 0))
         if risk:
-            parts.append({"part": "static audit flags", "points": min(3500, risk * 40),
+            parts.append({"part": "code signals in the best match", "points": S.code_points(risk),
                           "evidence": sorted(k for k in audit.get("categories", {}))[:8]})
-    total = min(LEVEL_MAX, sum(p["points"] for p in parts))
-    if total >= 6500:
-        verdict = "BULLSHIT"
-    elif total >= 3500:
-        verdict = "OVERSOLD"
-    elif direct or (top and top["confidence"] >= 0.6):
-        verdict = "LIKELY REAL (check the evidence)"
-    else:
-        verdict = "UNVERIFIABLE"
+    if provenance and provenance.get("points"):
+        parts.append({"part": "provenance of the best match", "points": S.provenance_points(provenance["points"]),
+                      "evidence": [s["signal"] for s in provenance.get("signals", [])][:6]})
+    if reputation and reputation.get("points"):
+        parts.append({"part": "reputation of the posting account", "points": S.reputation_points(reputation["points"]),
+                      "evidence": [reputation.get("summary") or ""]})
+    summed = min(S.LEVEL_MAX, LEVEL_MAX, sum(p["points"] for p in parts))
+    malware = bool(audit) and S.is_malware(audit.get("categories"))
+    total, floors = S.apply_floors(summed, malware=malware, blocklisted=bool(blocklisted))
+    total = min(total, LEVEL_MAX)
+    if floors:
+        f = floors[-1]
+        ev = [blocklisted] if f == "blocklist" else sorted(k for k in (audit or {}).get("categories", {}) if k in S.MALWARE_CATEGORIES)[:6]
+        parts.append({"part": f"{f} floor: the level is at least {total}", "points": total - summed, "evidence": ev})
+    verdict = S.band(total)
+    if verdict is None:
+        if direct or (top and top["confidence"] >= 0.6):
+            verdict = "LIKELY REAL (check the evidence)"
+        else:
+            verdict = "UNVERIFIABLE"
     if blocked_site and not post_text:
         verdict = "UNREACHABLE"
-    return {"bullshit_level": total, "scale_max": LEVEL_MAX, "verdict": verdict, "parts": parts}
+    out = {"bullshit_level": total, "scale_max": LEVEL_MAX, "verdict": verdict, "parts": parts}
+    if floors:
+        out["floors"] = floors
+    return out
 
 
 # ============================================================== screenshot fallback

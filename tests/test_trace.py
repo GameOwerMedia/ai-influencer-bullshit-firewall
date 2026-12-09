@@ -282,7 +282,7 @@ def test_lev1(T):
 def test_pipeline_pasted_text_offline(T, tmp_path):
     r = T.pipeline(["Comment 'AI' and I'll DM you the link"], offline=True, out_dir=tmp_path / "o")
     assert r["status"] == "OK"
-    assert r["bullshit_level"] >= 3500
+    assert r["bullshit_level"] >= 350
     assert (tmp_path / "o" / "report.md").exists()
 
 
@@ -326,28 +326,45 @@ def test_clip_local_non_video(T, tmp_path):
 
 def test_bullshit_scale(T):
     b = T.bullshit_level("Comment AI and I'll DM you the link. This changes everything", [], [], None, False)
-    assert 0 <= b["bullshit_level"] <= 9999
+    assert 0 <= b["bullshit_level"] <= 999
     assert b["verdict"] in ("BULLSHIT", "OVERSOLD")
 
 
-def test_bullshit_scale_max_is_9999_and_clamps(T, monkeypatch):
-    assert T.LEVEL_MAX == 9999
-    args = ("Comment AI and I'll DM you the link. This changes everything", [], [], {"risk_score": 100, "categories": {}}, False)
+def test_bullshit_scale_max_is_999_and_parts_add_up(T):
+    S = T.S
+    assert T.LEVEL_MAX == S.LEVEL_MAX == 999
+    args = ("Comment AI and I'll DM you the link. This changes everything", [], [], {"code_risk": 100, "categories": {}}, False)
     b = T.bullshit_level(*args)
-    assert b["scale_max"] == 9999
-    assert 0 <= b["bullshit_level"] <= 9999
-    assert b["bullshit_level"] == sum(p["points"] for p in b["parts"])
-    # the cap is a real clamp: shrink it and the same evidence is cut to the cap, verdict follows the fixed bands
-    monkeypatch.setattr(T, "LEVEL_MAX", 5000)
-    c = T.bullshit_level(*args)
-    assert c["bullshit_level"] == 5000 and c["scale_max"] == 5000 and c["verdict"] == "OVERSOLD"
-    monkeypatch.setattr(T, "LEVEL_MAX", 9999)
-    assert T.bullshit_level("", [], [], None, False)["bullshit_level"] >= 0
+    assert b["scale_max"] == 999
+    assert b["bullshit_level"] == sum(p["points"] for p in b["parts"]) == S.bait_points(2) + 300 + 500
+    assert b["verdict"] == "BULLSHIT"
+    # every part at its cap sums past the top; the level is clamped to 999
+    full = T.bullshit_level(*args, provenance={"points": 999, "signals": []}, reputation={"points": 999, "summary": "x"})
+    assert full["bullshit_level"] == 999
+    assert {p["part"]: p["points"] for p in full["parts"]}["provenance of the best match"] == 150
+    assert {p["part"]: p["points"] for p in full["parts"]}["reputation of the posting account"] == 149
+    assert T.bullshit_level("", [], [], None, False)["bullshit_level"] == 300
 
 
-def test_report_shows_scale_9999(T):
-    r = {"bullshit_level": 2400, "verdict": "LIKELY REAL", "parts": [], "flags": []}
-    assert "2400 / 9999" in T.render_markdown(r)
+def test_malware_and_blocklist_floors(T):
+    mal = T.bullshit_level("", [{"kind": "github_repo", "value": "a/b"}], [], {"code_risk": 40, "categories": {"crypto_miner": ["x"]}}, False)
+    assert mal["bullshit_level"] == 900 and mal["verdict"] == "BULLSHIT" and mal["floors"] == ["malware"]
+    assert mal["bullshit_level"] == sum(p["points"] for p in mal["parts"])
+    doc = T.bullshit_level("", [{"kind": "github_repo", "value": "a/b"}], [], {"code_risk": 3, "categories": {"crypto_miner_mentioned_in_docs": ["x"]}}, False)
+    assert doc["bullshit_level"] == 15 and "floors" not in doc
+    bl = T.bullshit_level("", [{"kind": "github_repo", "value": "a/b"}], [], None, False, blocklisted="BLOCK: a/b is on the blocklist")
+    assert bl["bullshit_level"] == 999 and bl["floors"] == ["blocklist"]
+
+
+def test_verdict_bands_are_350_and_650(T):
+    S = T.S
+    assert (S.OVERSOLD_AT, S.BULLSHIT_AT) == (350, 650)
+    assert S.band(349) is None and S.band(350) == "OVERSOLD" and S.band(649) == "OVERSOLD" and S.band(650) == "BULLSHIT"
+
+
+def test_report_shows_scale_999(T):
+    r = {"bullshit_level": 240, "verdict": "LIKELY REAL", "parts": [], "flags": []}
+    assert "240 / 999" in T.render_markdown(r)
 
 # ----------------------------------------------------------------------------------------------- screenshot fallback
 
@@ -594,9 +611,9 @@ def test_shots_cli_defaults(T, tmp_path, monkeypatch, capsys):
 
 
 def test_report_flags_stamps(T):
-    r = {"bullshit_level": 5000, "verdict": "OVERSOLD",
-         "parts": [{"part": "bait phrasing in the post", "points": 1200, "evidence": ["comment AI"]},
-                   {"part": "no repository or model found behind the post", "points": 2500, "evidence": []}],
+    r = {"bullshit_level": 500, "verdict": "OVERSOLD",
+         "parts": [{"part": "bait phrasing in the post", "points": 100, "evidence": ["comment AI"]},
+                   {"part": "no repository or model found behind the post", "points": 300, "evidence": []}],
          "match": {"candidates": []}}
     md = T.render_markdown(r)
     assert "Flags: LINK-BAIT  NO REPO" in md
@@ -608,8 +625,8 @@ def test_report_flags_stamps(T):
 
 
 def test_closing_stamp_only_for_link_bait(T):
-    bait = {"bullshit_level": 5000, "verdict": "OVERSOLD",
-            "parts": [{"part": "bait phrasing in the post", "points": 1200, "evidence": ["comment AI"]}]}
+    bait = {"bullshit_level": 500, "verdict": "OVERSOLD",
+            "parts": [{"part": "bait phrasing in the post", "points": 100, "evidence": ["comment AI"]}]}
     md = T.render_markdown(bait)
     assert md.rstrip().endswith("F*** YOU. HERE'S THE ACTUAL REPO.")
     plain = {"bullshit_level": 100, "verdict": "LIKELY REAL", "parts": []}
