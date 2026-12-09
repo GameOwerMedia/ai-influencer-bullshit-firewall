@@ -8,7 +8,7 @@
   },
   "homepage": "https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall",
   "repository": "https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "keywords": [
     "claude-code",
     "skill",

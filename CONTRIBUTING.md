@@ -15,8 +15,9 @@ Thanks for helping. Keep changes small and focused.
    Windows, macOS and Linux.
 7. Never add code that writes to a social platform or logs in to one.
 
-By contributing you agree that your work is released under the MIT License and that you follow
-the [Code of Conduct](CODE_OF_CONDUCT.md).
+By contributing you agree that your contribution is licensed under the Apache License 2.0 (inbound = outbound,
+section 5 of the license), and that you follow the [Code of Conduct](CODE_OF_CONDUCT.md). The name and logo are
+trademarks of the author and are not part of the license: see [TRADEMARKS.md](TRADEMARKS.md).
 
 ## Pull requests
 

@@ -1,7 +1,7 @@
 <p align="center"><img src="assets/hero.svg" alt="AI Influencer Bullshit Firewall: a generic post card says Comment AI and I will DM you the link; a red prohibition sign slams over it, a big stamp answers F*** YOU. HERE IS THE ACTUAL REPO. and a card reads REAL REPO FOUND github.com/acme/tool" width="100%"></p>
 
 <p align="center">
-  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
+  <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-blue.svg"></a>
   <a href="https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall/actions/workflows/ci.yml/badge.svg"></a>
   <img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-informational">
   <img alt="Skill for any AI agent" src="https://img.shields.io/badge/skill-any%20AI%20agent-d97757">
@@ -54,7 +54,7 @@ Mock patterns only: every character is a cartoon, and no real person, account, h
 
 ## Free. Open source. No coding required.
 
-**Free, and open source ([MIT](LICENSE)).** You do not need to write code. Install the skill for your agent and paste the link, or ask any agent that can run a shell command to run it for you ([Install for your agent](#install-for-your-agent)).
+**Free, and open source ([Apache-2.0](LICENSE)).** You do not need to write code. Install the skill for your agent and paste the link, or ask any agent that can run a shell command to run it for you ([Install for your agent](#install-for-your-agent)).
 
 Let's be honest: the feed is flooded with AI-influencer bait, and every "comment AI and I'll DM you the link" costs you a scroll, a comment and a wait. Some of the repositories behind those links carry malware, spyware or telemetry into your agents and your workflows. This skill finds the real source and audits it as text, without running it, and flags the malware, spyware and telemetry patterns it checks for.
 
@@ -719,7 +719,7 @@ The repository ships an offline test suite and a reproducible offline demo. The 
 
 **What if the video cannot be downloaded?** The pipeline falls back to screenshots from a headless browser (`aibf shots <url>` performs only that step) and applies the same OCR and clue extraction to them.
 
-**Does it cost anything?** No. The skill is MIT-licensed. The optional cross-examination uses the judge providers you configure, under their own pricing.
+**Does it cost anything?** No. The skill is licensed under Apache-2.0. The optional cross-examination uses the judge providers you configure, under their own pricing.
 
 ## Roadmap
 
@@ -748,4 +748,4 @@ If you use this in research, cite it with the metadata in [CITATION.cff](CITATIO
 
 ## License
 
-Released under the [MIT License](LICENSE) (SPDX identifier MIT), an open-source licence approved by the Open Source Initiative. The tools the skill calls are separate programs under their own licences: yt-dlp (Unlicense), faster-whisper (MIT), RapidOCR (Apache-2.0), FFmpeg (LGPL/GPL), GitHub CLI (MIT), ripgrep (MIT or Unlicense).
+Released under the [Apache License 2.0](LICENSE) (SPDX identifier Apache-2.0), an open-source licence approved by the Open Source Initiative; see [NOTICE](NOTICE). The name "AI Influencer Bullshit Firewall", "AIBF", the logo and the @bullshit.ai branding are trademarks of the author and are not licensed with the code: see [TRADEMARKS.md](TRADEMARKS.md). The tools the skill calls are separate programs under their own licences: yt-dlp (Unlicense), faster-whisper (MIT), RapidOCR (Apache-2.0), FFmpeg (LGPL/GPL), GitHub CLI (MIT), ripgrep (MIT or Unlicense).
