@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/hero.png" alt="AI Influencer Bullshit Firewall: a generic post card says Comment AI and I will DM you the link; a big stamp answers F*** YOU. HERE IS THE ACTUAL REPO. next to a card reading REAL REPO FOUND github.com/acme/tool" width="100%"></p>
+<p align="center"><img src="assets/hero.svg" alt="AI Influencer Bullshit Firewall: a generic post card says Comment AI and I will DM you the link; a red prohibition sign slams over it, a big stamp answers F*** YOU. HERE IS THE ACTUAL REPO. and a card reads REAL REPO FOUND github.com/acme/tool" width="100%"></p>
 
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
@@ -50,21 +50,7 @@ Verdicts: **BULLSHIT** from 6500, **OVERSOLD** from 3500, **LIKELY REAL**, **UNV
 
 Mock patterns only: every character is a cartoon, and no real person, account, handle, brand or post is shown.
 
-<table>
-<tr>
-<td width="33%" align="center"><img src="assets/memes/meme-drake.png" alt="Meme: two panels. Top, a cartoon with a frown rejects: comment AI, follow, wait for the DM, get a link in 3 days. Bottom, the same cartoon smiling approves: aibf url and read the BULLSHIT LEVEL" width="100%"><br><sub>Pick your workflow</sub></td>
-<td width="33%" align="center"><img src="assets/memes/meme-expectation-reality.png" alt="Meme: expectation is a rocket and THIS CHANGES EVERYTHING; reality is a README with 3 stars, no code, no license and a waitlist, stamped NO REPO" width="100%"><br><sub>Expectation vs reality</sub></td>
-<td width="33%" align="center"><img src="assets/memes/meme-10k-saas.png" alt="Meme: I built a $10k a month SaaS in 5 minutes, shown as a cropped dashboard screenshot, stamped LINK-BAIT and NO REPO, with the note evidence none attached" width="100%"><br><sub>The cropped dashboard</sub></td>
-</tr>
-<tr>
-<td width="33%" align="center"><img src="assets/memes/meme-rip-job.png" alt="Meme: a tombstone reading RIP YOUR JOB, killed by a 3-line prompt says a thread; cause of death a post with 40k likes and no source" width="100%"><br><sub>RIP [job]</sub></td>
-<td width="33%" align="center"><img src="assets/memes/meme-99-prompt.png" alt="Meme: 99 percent of people do not know this prompt, a pie chart that is almost entirely 99 percent, and the secret prompt turns out to be: Be helpful" width="100%"><br><sub>The secret prompt</sub></td>
-<td width="33%" align="center"><img src="assets/memes/meme-bingo.png" alt="AI Influencer Bingo card with squares such as Comment AI, This changes everything, Thread 1/47, RIP job, No repo, and a free centre square reading BULLSHIT" width="100%"><br><sub>Bingo: one line and you can close the tab</sub></td>
-</tr>
-<tr>
-<td colspan="3" align="center"><img src="assets/memes/meme-dm-link.png" alt="Meme: a generic post card says Comment AI and I'll DM you the link; a big stamp answers Fuck you.; below, a card titled THE ACTUAL REPO with github.com/acme/tool" width="50%"><br><sub>The DM link, answered</sub></td>
-</tr>
-</table>
+<p align="center"><img src="assets/memes/memes-grid.svg" alt="A 3x3 grid of AI hype memes, each answered by an AIBF verdict stamp. 1) Expectation vs reality: THIS CHANGES EVERYTHING versus a README with 3 stars, no code, no license and a waitlist. Stamp: BULLSHIT 2) Comment AI and I will DM you the link: AIBF finds the actual repository, claims hold. Stamp: OK 3) I built a 10k per month SaaS in 5 minutes: a cropped dashboard screenshot, no repo, no proof. Stamp: OVERSOLD 4) AI influencer bingo: the same bait account again, so it goes on the blocklist. Stamp: BLOCK with a prohibition sign 5) Free tool, no strings attached: the static audit in quarantine finds spyware and telemetry phoning home. Stamp: MALWARE 6) The 99 dollar secret prompt is Be helpful; the inventory already has it. Stamp: WE HAVE IT 7) Comment, follow and wait three days for a DM, versus aibf url: the link is recovered from video frames and OCR. Stamp: REVERSE ENGINEER 8) RIP your job, killed by a 3-line prompt, 40k likes and no source: the prompt is worth taking. Stamp: EXTRACT 9) Trust me bro, production-ready: one file, eval of user input, zero tests, but a good idea. Stamp: REWRITE" width="100%"></p>
 
 ## Free. Open source. No coding required.
 
@@ -307,7 +293,7 @@ For a plugin install the script lives under `~/.claude/plugins/cache/ai-influenc
 
 <p align="center">
   <img src="assets/architecture.svg" alt="Pipeline: links, fetch (engine), look/resolve/verify (model), compare (engine), integration plan (model), quarantine and static audit (engine), user decision, forge (model, only on go); a ledger feeds prior verdicts back into fetch" width="100%">
-  <br><sub>Figure 1. The engine (teal) does all mechanical, repeatable work; the model (violet) makes the judgements; the user (amber) is the only gate to installing or forging anything.</sub>
+  <br><sub>Figure 1. The engine (cyan) does all mechanical, repeatable work; the model (violet) makes the judgements; the user (yellow) is the only gate to installing or forging anything.</sub>
 </p>
 
 The skill separates mechanical work from judgement. The engine is the set of Python scripts under `scripts/` (`aibf.py` is the entry point). It needs no third-party packages and, apart from the optional [cross-examination](#cross-examination-two-model-families) stage, never calls a model. `SKILL.md` (and `AGENTS.md`) is the workflow the agent follows on top of it. Longer notes are in [docs/method.md](docs/method.md). The pipeline has seven stages:
@@ -382,7 +368,7 @@ The offline tests in `tests/test_quarantine.py` use synthetic malicious archives
 
 ## One link in: `aibf <url>`
 
-<p align="center"><img src="assets/how-it-works.png" alt="Pipeline: one link, page text, clip or screenshots, frames, match, deep audit, verdict" width="100%"></p>
+<p align="center"><img src="assets/how-it-works.svg" alt="Pipeline: one link, page text, clip or screenshots, frames, match, deep audit, verdict" width="100%"></p>
 
 Given the link to a post, the pipeline fetches the post text, downloads the public clip, samples keyframes and applies OCR to them, and extracts clues (repository names, install commands, text fragments, and @handles used only as search terms). It matches the clues against GitHub, Hugging Face and optionally the web, runs the static audit on the best match in quarantine, and prints a BULLSHIT LEVEL from 0 to 9000 with the evidence behind every point.
 
