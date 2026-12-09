@@ -2,8 +2,8 @@
 
 ## Scope
 
-This repository contains a Claude Code skill (instructions for the model) and a Python script
-that downloads public social media content and clones GitHub repositories for a static, text-only
+This repository contains a skill for AI agents (instructions for the model) and Python scripts
+that download public social media content and GitHub repositories (as source archives, without git) for a static, text-only
 audit. It never executes what it downloads.
 
 Relevant reports include:
