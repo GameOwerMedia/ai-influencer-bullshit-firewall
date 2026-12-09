@@ -42,7 +42,7 @@ JUDGE_CLOSE = 150
 INJECTION_DROP = 300
 
 MALWARE_CATEGORIES = frozenset({"ransomware", "trojan_dropper", "spyware_rat", "credential_stealer", "crypto_miner",
-                                "dropper_decoy", "exfiltration", "yara", "clamav"})
+                                "dropper_decoy", "yara", "clamav"})
 
 
 def clamp(n) -> int:

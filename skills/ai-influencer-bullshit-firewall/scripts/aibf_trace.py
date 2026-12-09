@@ -826,12 +826,85 @@ CATEGORY_PATTERNS = {
     "paid_lock": [r"(?i)licen[cs]e[_ -]?key", r"(?i)(enter|activate) your (licen[cs]e|serial)", r"(?i)(requires?|need)s? (an? )?(paid|premium|pro) (plan|account|subscription|api key)",
                   r"(?i)free tier.{0,60}(limit|upgrade)", r"(?i)upgrade to (pro|premium)", r"(?i)(api[_ -]?key) (is )?required"],
 }
+# The base audit's patterns (aibf.py AUDIT_PATTERNS) folded into the same table, so one table drives the deep audit.
+# Left out on purpose: eval_exec, process_spawn, base64_blob, clipboard, sql_injection and reads_credentials match
+# ordinary code far too often to count as a signal; the plain "audit" command still lists them.
+AUDIT_TO_CATEGORY = {"exfiltration": "exfiltration", "env_harvest": "env_harvest", "persistence": "persistence",
+                     "remote_code": "remote_code", "disables_safety": "disables_safety", "edits_agent_config": "edits_agent_config",
+                     "keylogger": "spyware_rat", "crypto_miner": "crypto_miner", "secrets_in_repo": "secrets_in_repo"}
+for _k, _cat in AUDIT_TO_CATEGORY.items():
+    CATEGORY_PATTERNS.setdefault(_cat, []).append("(?i)" + E.AUDIT_PATTERNS[_k])
+CATEGORY_PATTERNS["obfuscation"] += [r"fromCharCode\((\s*\d+\s*,){10,}", r"marshal\.loads\(", r"zlib\.decompress\(\s*base64"]
+CATEGORY_PATTERNS["broad_token_scope"] = [
+    r"(?i)scopes?['\"]?\s*[:=]\s*[^\n]{0,160}?(admin:org|admin:enterprise|admin:repo_hook|delete_repo|write:org|"
+    r"https://mail\.google\.com/|auth/gmail\.(modify|send|compose)|auth/drive(?![.\w])|auth/cloud-platform)",
+    r"(?i)\b(personal access token|PAT|token)\b[^\n]{0,60}\b(with|needs?|requires?)\b[^\n]{0,30}\b(full )?(repo|admin:org|delete_repo)\b\s*scope"]
+# Matches of these in documentation describe an attack; in code they perform one.
+DANGEROUS_IN_CODE = {"ransomware", "trojan_dropper", "spyware_rat", "credential_stealer", "crypto_miner", "exfiltration",
+                     "env_harvest", "persistence", "remote_code"}
+REDACTED_CATEGORIES = {"secrets_in_repo"}
+
+# curl | sh is how many real tools install. What matters is where the script comes from.
+PIPE_TO_SHELL_RX = re.compile(r"(?i)\b(curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^\n|]{0,200}?"
+                              r"[^\n|]{0,120}\|\s*(sudo\s+)?((ba|z|da)?sh|iex|Invoke-Expression|python3?)\b")
+URL_IN_CMD = re.compile(r"https?://[^\s|'\")]+")
+KNOWN_INSTALLER_HOSTS = {"sh.rustup.rs", "get.docker.com", "deb.nodesource.com", "rpm.nodesource.com", "astral.sh", "bun.sh",
+                         "ollama.com", "brew.sh", "install.python-poetry.org", "deno.land", "get.pnpm.io", "sdk.cloud.google.com",
+                         "cli.github.com", "starship.rs", "get.volta.sh", "nixos.org", "install.determinate.systems", "pyenv.run",
+                         "get.helm.sh", "tailscale.com", "fly.io", "claude.ai", "opencode.ai", "cursor.com", "foundry.paradigm.xyz",
+                         "sh.vector.dev", "get.k3s.io", "dot.net", "chezmoi.io", "mise.run", "rye.astral.sh"}
+ENDPOINT_RX = re.compile(r"(?i)\b(?:https?|wss?)://(?P<host>\[[0-9a-f:]+\]|[a-z0-9](?:[a-z0-9-]{0,62}\.)*[a-z0-9-]{1,63})(?::\d{2,5})?")
+BENIGN_HOSTS = {"localhost", "example.com", "example.org", "example.net", "github.com", "api.github.com", "raw.githubusercontent.com",
+                "codeload.github.com", "objects.githubusercontent.com", "gist.github.com", "pypi.org", "files.pythonhosted.org",
+                "registry.npmjs.org", "www.npmjs.com", "npmjs.com", "www.w3.org", "w3.org", "json-schema.org", "schemas.xmlsoap.org",
+                "opensource.org", "www.apache.org", "spdx.org", "huggingface.co", "docs.python.org", "developer.mozilla.org"}
+RAW_IP = re.compile(r"^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$")
+TELEMETRY_OPT_OUT_RX = re.compile(r"(?i)DO_NOT_TRACK|--no-telemetry|disable[_ -]?(telemetry|analytics)|telemetry[_ -]?(disabled?|opt[_ -]?out|off)|"
+                                  r"opt[_ -]?out of (telemetry|analytics|tracking)|ANONYMIZED_TELEMETRY|"
+                                  r"[A-Z_]*(TELEMETRY|ANALYTICS)[A-Z_]*\s*[=:]\s*['\"]?(0|false|off|no|disabled?)\b")
+
+
+def _public_ip(host: str) -> bool:
+    m = RAW_IP.match(host)
+    if not m:
+        return False
+    a, b = int(m.group(1)), int(m.group(2))
+    private = a in (0, 10, 127) or (a == 169 and b == 254) or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168) or a >= 224
+    return not private
+
+
+def _host_in(host: str, hosts: set[str]) -> bool:
+    return any(host == h or host.endswith("." + h) for h in hosts)
+
+
+def pipe_to_shell_kind(host: str) -> str:
+    """pipe_to_shell_known_host (a well-known installer), pipe_to_shell_raw_ip, or pipe_to_shell (anything else)."""
+    host = (host or "").lower().strip("[]")
+    if host and _host_in(host, KNOWN_INSTALLER_HOSTS):
+        return "pipe_to_shell_known_host"
+    if host and RAW_IP.match(host):
+        return "pipe_to_shell_raw_ip"
+    return "pipe_to_shell"
+
+
 ARCHIVE_EXT = {".zip", ".7z", ".rar"}
 EXEC_EXT = {".exe", ".dll", ".msi", ".scr", ".dmg", ".pkg", ".apk", ".bin"}
 DECOY_WORDS = re.compile(r"(?i)(setup|install|installer|crack|keygen|activator|patch|loader|free[-_ ]?download|update)")
 POPULAR = ["requests", "numpy", "pandas", "flask", "django", "react", "lodash", "express", "tensorflow", "torch", "openai", "anthropic",
            "langchain", "transformers", "pillow", "scipy", "matplotlib", "fastapi", "pytest", "axios", "chalk", "typescript", "webpack",
            "comfyui", "ollama", "discord", "telegram", "whatsapp", "selenium", "playwright", "beautifulsoup4", "opencv-python"]
+POPULAR_FILE = HERE / "rules" / "popular.txt"
+KNOWN_NEAR_MISSES = {"preact", "vuex", "redux", "pillow-simd", "uvloop", "httpcore", "pandas-stubs", "black-macchiato"}
+
+
+def popular_names() -> list[str]:
+    """Popular package names for the typosquatting check: rules/popular.txt (one per line, # comments), else POPULAR."""
+    try:
+        names = [l.split("#", 1)[0].strip().lower() for l in POPULAR_FILE.read_text(encoding="utf-8").splitlines()]
+        names = [n.replace("_", "-") for n in names if len(n) >= 5]
+        return list(dict.fromkeys(names)) or POPULAR
+    except OSError:
+        return POPULAR
 
 
 def _lev1(a: str, b: str) -> bool:
@@ -910,6 +983,15 @@ def _package_names(root: Path) -> list[tuple[str, str]]:
     return names
 
 
+def _hit(cats: dict, bucket: str, rel: str, t: str, m: re.Match, redact: bool = False) -> None:
+    lst = cats.setdefault(bucket, [])
+    if len(lst) >= 15:
+        return
+    line = t.count("\n", 0, m.start()) + 1
+    snippet = m.group(0)[:4] + "...[redacted]" if redact else t[max(0, m.start() - 30):m.end() + 30].strip()[:140]
+    lst.append(f"{rel}:{line}: {snippet!r}")
+
+
 def deep_audit(root: Path, facts: dict | None = None) -> dict:
     """Static, read-only: categories of risky patterns with file:line evidence, plus trust signals and a score."""
     root = Path(root)
@@ -924,6 +1006,8 @@ def deep_audit(root: Path, facts: dict | None = None) -> dict:
             if not p.is_symlink():
                 files.append(p)
     binaries, archives = [], []
+    endpoints: dict[str, str] = {}
+    opt_out = ""
     for p in files:
         rel = p.relative_to(root).as_posix()
         ext = p.suffix.lower()
@@ -948,15 +1032,28 @@ def deep_audit(root: Path, facts: dict | None = None) -> dict:
         for k, rxs in compiled.items():
             for rx in rxs:
                 for m in rx.finditer(t):
-                    if is_doc and k in ("ransomware", "trojan_dropper", "spyware_rat", "credential_stealer", "crypto_miner"):
-                        bucket = k + "_mentioned_in_docs"
-                    else:
-                        bucket = k
-                    lst = cats.setdefault(bucket, [])
-                    if len(lst) < 15:
-                        line = t.count("\n", 0, m.start()) + 1
-                        lst.append(f"{rel}:{line}: {t[max(0, m.start() - 30):m.end() + 30].strip()[:140]!r}")
+                    bucket = k + "_mentioned_in_docs" if is_doc and k in DANGEROUS_IN_CODE else k
+                    _hit(cats, bucket, rel, t, m, redact=k in REDACTED_CATEGORIES)
                     break
+        for m in PIPE_TO_SHELL_RX.finditer(t):
+            u = URL_IN_CMD.search(m.group(0))
+            kind = pipe_to_shell_kind((urllib.parse.urlsplit(u.group(0)).hostname or "") if u else "")
+            if is_doc and kind == "pipe_to_shell_known_host":
+                continue
+            _hit(cats, kind + "_mentioned_in_docs" if is_doc else kind, rel, t, m)
+        if not is_doc:
+            for m in ENDPOINT_RX.finditer(t):
+                host = m.group("host").lower().strip("[]")
+                if host in endpoints or _host_in(host, BENIGN_HOSTS) or "." not in host and ":" not in host:
+                    continue
+                if RAW_IP.match(host) and not _public_ip(host):
+                    continue
+                if len(endpoints) < 60:
+                    endpoints[host] = f"{rel}:{t.count(chr(10), 0, m.start()) + 1}"
+                if _public_ip(host):
+                    _hit(cats, "endpoint_raw_ip", rel, t, m)
+        if not opt_out and TELEMETRY_OPT_OUT_RX.search(t):
+            opt_out = f"{rel}:{t.count(chr(10), 0, TELEMETRY_OPT_OUT_RX.search(t).start()) + 1}"
         for rule, pats in PY_RULES.items():
             if all(re.search(pp, t) for pp in pats):
                 cats.setdefault("yara_mirror", [])
@@ -970,12 +1067,25 @@ def deep_audit(root: Path, facts: dict | None = None) -> dict:
             cats.setdefault("dropper_decoy", []).append(f"{b}: executable with an installer-like name")
         elif not has_source:
             cats.setdefault("binary_without_source", []).append(f"{b}: binary committed, no source files in the repository")
-    # typosquatting
+    # telemetry: a documented opt-out turns a phone-home into a smaller signal
+    if cats.get("telemetry_phone_home"):
+        tel = cats.pop("telemetry_phone_home")
+        if opt_out:
+            cats["telemetry_with_opt_out"] = tel + [f"opt-out found at {opt_out}"]
+        else:
+            cats["telemetry_no_opt_out"] = tel
+    # typosquatting against rules/popular.txt
+    popular = popular_names()
+    popular_set = set(popular)
     for name, where in _package_names(root):
-        short = name.split("/")[-1].lower()
-        for pop in POPULAR:
+        short = name.split("/")[-1].lower().replace("_", "-")
+        if short in popular_set or short in KNOWN_NEAR_MISSES:
+            continue
+        for pop in popular:
             if _lev1(short, pop):
-                cats.setdefault("typosquatting", []).append(f"{where}: '{name}' is one edit away from '{pop}'")
+                lst = cats.setdefault("typosquatting", [])
+                if len(lst) < 15:
+                    lst.append(f"{where}: '{name}' is one edit away from '{pop}'")
                 break
     # hooks from base audit
     if base.get("install_scripts"):
@@ -989,8 +1099,10 @@ def deep_audit(root: Path, facts: dict | None = None) -> dict:
         cats["clamav"] = clam["found"][:15]
     trust = trust_signals(facts or {}, binaries, has_source)
     score = bullshit_from_audit(cats, trust)
+    code_risk = bullshit_from_audit(cats, [])
     verdict = "BLOCK" if score >= 70 else ("CAUTION" if score >= 30 else "CLEAN")
-    return {"path": root.as_posix(), "executed": False, "verdict": verdict, "risk_score": score,
+    return {"path": root.as_posix(), "executed": False, "verdict": verdict, "risk_score": score, "code_risk": code_risk,
+            "endpoints": [f"{h} ({w})" for h, w in sorted(endpoints.items())][:40],
             "categories": {k: v for k, v in sorted(cats.items()) if v}, "trust_signals": trust,
             "yara": {"engine": yara["engine"]}, "clamav": clam, "base_audit": base,
             "note": "A static scan finds obvious patterns only. CLEAN means nothing on these lists was found, not that the code is safe."}
@@ -1024,6 +1136,9 @@ CATEGORY_WEIGHT = {
     "dropper_decoy": 30, "password_protected_archive": 25, "obfuscation": 20, "install_hooks": 15,
     "binary_without_source": 15, "typosquatting": 25, "telemetry_phone_home": 8, "paid_lock": 10,
     "yara": 40, "yara_mirror": 30, "clamav": 60,
+    "telemetry_no_opt_out": 12, "telemetry_with_opt_out": 3, "exfiltration": 30, "env_harvest": 20, "persistence": 25,
+    "remote_code": 35, "disables_safety": 15, "edits_agent_config": 10, "secrets_in_repo": 10, "broad_token_scope": 15,
+    "pipe_to_shell": 20, "pipe_to_shell_raw_ip": 40, "pipe_to_shell_known_host": 2, "endpoint_raw_ip": 15,
 }
 
 
@@ -1419,7 +1534,7 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
             audit["quarantine"] = qmeta
         except SystemExit as e:
             report["notes"].append(str(e))
-    report["audit"] = None if audit is None else {k: audit[k] for k in ("repo", "verdict", "risk_score", "categories", "trust_signals", "executed", "note") if k in audit}
+    report["audit"] = None if audit is None else {k: audit[k] for k in ("repo", "verdict", "risk_score", "code_risk", "categories", "trust_signals", "endpoints", "executed", "note") if k in audit}
 
     # 7. level
     lvl = bullshit_level(post_text, clues, m["candidates"], audit, blocked_site)
