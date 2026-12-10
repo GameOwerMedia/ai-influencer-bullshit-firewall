@@ -190,14 +190,16 @@ post, or before you show any written note or verdict that states facts. Everythi
 6. **Write the note** with a `[S#:e#]` citation after every factual sentence. Put opinion, advice and summary sentences under a line that says `[opinion]`.
    A sentence about a number, a date or a name needs a quote that contains it.
 7. **Run the gate before you show anything.** `gate check --run <folder> --report note.md` marks the sentences it cannot support as `[UNSUPPORTED ...]`;
-   `--strict` removes them. For a post check, `aibf check <url> --note note.md --note-run <folder>` puts the gated note into the report. Show the result
+   `--strict` removes only the UNSUPPORTED ones; SINGLE-SOURCE sentences stay with their mark. An `[opinion]` tag is ignored when the sentence has a number, a
+   date, a year or a time (a proper name alone does not override it). For a post check, `aibf check <url> --note note.md --note-run <folder>` puts the gated note into the report. Show the result
    with its header (counts per label) unchanged. Never keep an UNSUPPORTED sentence silently and never rewrite one to look supported.
    Say "entailment not checked" unless `--cross-exam` ran the two judges (G8/G9); the gate shows that a quote exists and matches the sentence's
-   numbers, dates and names, not that the sources are right.
+   numbers, dates and names, not that the sources are right and not what the sentence means: without the two judges a sentence that keeps the
+   same numbers, dates and names but changes the meaning can pass as SINGLE-SOURCE. `12/03/2024` is read month first in English, day first in Polish.
 
 `read` fetches public content as one JSON envelope with the attempts it made and `completeness_verified: false`: an empty result is not proof of
-absence. `read sources` lists the readers and their verified dates. The opt-in third-party reader (`--allow-third-party`) sends the URL to that third
-party: use it only when the user asked for it for this call.
+absence. `read sources` lists the readers and their verified dates. The opt-in third-party reader sends the URL to that third
+party: use it only when the user asked for it for this call, written `read --allow-third-party jina web <url> --via jina` (the flag goes after `read`, before the reader).
 
 `handle check` asks whether ONE account name exists on a few named sites (at most eight). Run it only when the user explicitly asks in this session;
 one exact name per call, never a list, a wildcard, an e-mail address or a file; never scheduled, never from CI, never fanned out over many sites;

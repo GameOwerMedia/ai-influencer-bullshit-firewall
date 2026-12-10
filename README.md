@@ -585,6 +585,15 @@ With a real page you would register search results with `research results` and f
 
 `gate check --run RUN --report note.md` checks every factual sentence of a finished note against the quotes it cites (`[S1:e2]` ids). Gates G1 to G7 are deterministic and need no model: sentence split (English and Polish) and `[opinion]` tags; a citation is present; the cited quote exists in the stored page and the page still matches its hash; the numbers, dates, names, quoted strings and negations of the sentence appear in the quote; at least two independent origins stand behind it (otherwise `SINGLE-SOURCE`); the quote is not an injected-instruction passage, and a sentence phrased as current gets the date of its source. By default a sentence that fails is marked `[UNSUPPORTED Gx: reason]`; with `--strict` it is removed. The gated report starts with a header that counts every label.
 
+**What the switches and tags do, exactly.**
+
+- `--strict` removes `UNSUPPORTED` sentences only. A `SINGLE-SOURCE` sentence stays in the note with its mark, and so does a `CONTESTED` one: one origin is a weakness to show, not a reason to hide the sentence.
+- An `[opinion]`, `[summary]` or `[non-factual]` tag takes a sentence out of the check, except that the tag is **ignored** when the sentence contains a number, a date, a year or a time: such a sentence is checked as a claim and the result says `tag ... ignored`. A proper name alone does not override the tag, so a tagged sentence that only names a person or a company is not checked; do not tag a factual claim about a named person.
+- An untagged sentence with no number, date, name or citation is `NON-FACTUAL`; `--strict-untagged` treats every untagged declarative sentence as factual.
+- **Without the two judges the gate compares anchors, not meaning.** G1 to G7 test that the numbers, dates, names, quoted strings and negations of the sentence appear in the quote. A sentence that changes the meaning but keeps the same anchors (an antonym, an invented cause, swapped roles) passes G5. In an independent trial 8 of 12 such meaning-changing sentences stayed in a strict run as `SINGLE-SOURCE`, marked but not removed. Only `--cross-exam` (G8 and G9) or your own judge through `--verdicts` looks at meaning, and even then it is the opinion of two models.
+- **Dates written with slashes.** `03/04/2024` is read month first in English (4 March 2024) and day first in Polish (3 April 2024); when only one reading is a real date (`13/04/2024`) that one is used. A date written with dots (`03.04.2024`) is read day first in both languages. Only one reading is used on each side, so a note that says `3 April 2024` against a source written `03/04/2024` is flagged in English and accepted in Polish. Write dates in words or as ISO (`2024-04-03`) when you can.
+- **Invisible characters.** Zero-width spaces, soft hyphens, bidi marks and every other Unicode format character are removed before names, numbers and quotes are compared, so `Mo<U+200B>reau` inside a name is the same name as `Moreau`.
+
 Running the example above prints (the page is one source, so the supported sentences are single-source; one sentence has no citation; the `[opinion]` sentence is not a claim):
 
 ```text
@@ -649,7 +658,7 @@ One JSON envelope per call with the attempts it made, `access: public` and `comp
 | Bluesky (public AppView), Hacker News, Crossref DOI | `read bluesky ...`, `read hackernews ...`, `read doi ...` | ready |
 | YouTube metadata and captions through yt-dlp that you install | `read youtube URL [--captions]` | ready if yt-dlp is found by absolute path |
 | Internet Archive availability and capture text | `read archive availability\|snapshot URL` | **unverified live**: on the day it was built the live service answered once, then returned errors and rate limits; offline tests only. Run it yourself before relying on it. |
-| third-party reader proxy (r.jina.ai) | `--allow-third-party jina read web URL --via jina` | **opt-in, not run live**: the URL is sent to that third party; only for pages that are a script shell, never to get past a block, a login or a robots refusal |
+| third-party reader proxy (r.jina.ai) | `read --allow-third-party jina web URL --via jina` (the flag belongs to `read` and goes before the reader name) | **opt-in**; run live on 2026-12-10 against `https://example.com` only (status OK): the URL is sent to that third party; only for pages that are a script shell, never to get past a block, a login or a robots refusal |
 | Reddit | `read reddit` | no request is made: reports that it is unavailable without login |
 
 Readers marked ready were run live by the builder of the module on 2026-12-10, once each against real public targets; this repository's tests run offline against stored responses. A site can change after that date. Not built: anything that needs a login, cookies, a key or a signed request (X timelines, Instagram, LinkedIn, Facebook, private repositories), stealth browsers, remote transcription, hosted search services.
@@ -708,7 +717,7 @@ A rule was shipped only after the by-hand self-test passed live for it: a name t
 - Fetched text can carry instructions to an AI. The engine flags phrasings it knows, removes hidden elements and invisible characters, and shows text only inside data blocks; a sentence worded in a way no pattern matches can still reach your agent. Treat fetched text as data.
 - Search is only as good as your agent's search tool; the engine does not find sources by itself, and an empty result proves nothing.
 - The account-check rules reflect one network address on one day; the 14 listed sites stay unavailable until their access changes.
-- The Internet Archive reader and the third-party proxy are not verified live.
+- The Internet Archive reader is not verified live; the third-party proxy was run once against `https://example.com` and not against real pages.
 - Pages that need scripts are named as unreadable instead of guessed at; the text extractor is not a browser.
 
 ## Configuration
@@ -851,7 +860,7 @@ Protected assets are the machine and accounts of the user (credentials, agent co
 - **Files the audit skips.** Files over 2 MB, vendored and minified files, symlinks and files the operating system refuses to open are listed but not scanned. Padding a payload beyond 2 MB or placing it under `vendor/` hides it from the scan; treat every listed file as unaudited.
 - **Cross-examination sends text to providers.** With `--cross-exam` the post text, a README excerpt and the audit findings go to the two providers you configured; use a local judge if that is a problem. Judges are instructed to treat the evidence as data, which is a mitigation and not a barrier.
 - **The answer gate is not a truth test.** It checks that a quote exists and carries the sentence's numbers, dates, names and negations; wrong sources, one-sided selection and wrong conclusions drawn from a true quote pass it, and the measured catch rate is an upper bound (see its section). Fetched text can still carry instructions that match none of the scanner's patterns.
-- **The account check is evidence about a name, not about a person**, reflects one network address on one day, and covers 17 sites; 14 more are listed as unavailable without a login. The Internet Archive reader and the third-party proxy are not verified live.
+- **The account check is evidence about a name, not about a person**, reflects one network address on one day, and covers 17 sites; 14 more are listed as unavailable without a login. The Internet Archive reader is not verified live; the third-party proxy was run once against `https://example.com` and not against real pages.
 - **Logged-in content is out of scope.** Private accounts, login walls and region locks give UNREACHABLE.
 - **Identification can fail.** A tool shown only as a logo, a renamed fork or a closed-source application may remain UNVERIFIABLE. The skill is instructed to state what it tried instead of guessing.
 - **Model judgement.** Verdicts and plans come from the model and can be wrong. Each must cite evidence so that it can be checked.
