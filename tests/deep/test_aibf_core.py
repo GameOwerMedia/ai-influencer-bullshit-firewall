@@ -66,6 +66,12 @@ class TextNormalisation(unittest.TestCase):
         self.assertEqual(cs.normalize("１２３"), "123")
         self.assertEqual(cs.normalize("a​b­c"), "abc")
 
+    def test_every_invisible_format_character_is_dropped(self):
+        """A format character inside a proper name must not split it or hide it from the gate."""
+        for ch in ("​", "­", "⁠", "﻿", "⁢", "‮", "⁦", "‍", "᠎", "؜"):
+            self.assertEqual(cs.normalize("Lena Mo" + ch + "reau"), "Lena Moreau", hex(ord(ch)))
+        self.assertEqual(cs.normalize("Lena Moreau⁢ spoke"), "Lena Moreau spoke")
+
     def test_hyphenation_both_forms(self):
         text = "The new infra-\nstructure plan was published."
         self.assertIsNotNone(cs.find_verbatim(text, "The new infrastructure plan"))
@@ -963,6 +969,26 @@ class GateUnits(unittest.TestCase):
 
     def anchored(self, sent, span, lang="en"):
         return aibf_gate.check_anchors(aibf_gate.normalize(sent), aibf_gate.normalize(span), lang)
+
+    def test_a_format_character_inside_a_name_does_not_change_the_verdict(self):
+        span = "The mayor Lena Moreau opened the bridge on 4 March 2024."
+        for ch in ("​", "⁢", "­", "‮"):
+            sent = "Lena Mo" + ch + "reau opened the bridge."
+            self.assertEqual(self.anchored(aibf_gate.analysis_text(sent), span), [], hex(ord(ch)))
+            self.assertEqual(aibf_gate.extract_names(aibf_gate.analysis_text(sent)), ["Lena", "Moreau"], hex(ord(ch)))
+        self.assertTrue(self.anchored(aibf_gate.analysis_text("Lena Ma⁢rtel opened the bridge."), span), "a different name still fails")
+
+    def test_slash_dates_are_read_month_first_in_english_and_day_first_in_polish(self):
+        def reading(text, lang):
+            return [d["cands"][0] for d in aibf_gate.extract_dates(text, lang)[0]]
+        self.assertEqual(reading("opened 03/04/2024", "en"), [(2024, 3, 4)])      # March 4th
+        self.assertEqual(reading("opened 03/04/2024", "pl"), [(2024, 4, 3)])      # 3 April
+        self.assertEqual(reading("opened 13/04/2024", "en"), [(2024, 4, 13)])     # only one reading exists: day first
+        self.assertEqual(reading("opened 04/13/2024", "pl"), [(2024, 4, 13)])
+        self.assertEqual(reading("opened 03.04.2024", "en"), [(2024, 4, 3)])      # dots are always day.month.year
+        self.assertEqual(reading("opened 03.04.2024", "pl"), [(2024, 4, 3)])
+        self.assertTrue(self.anchored("It opened on 3 April 2024.", "It opened on 03/04/2024.", "en"))
+        self.assertEqual(self.anchored("It opened on 3 April 2024.", "It opened on 03/04/2024.", "pl"), [])
 
     def test_numbers_and_rounding(self):
         self.assertEqual(self.anchored("Revenue was 3,214,500 dollars.", "Revenue reached $3,214,500 last year."), [])
