@@ -125,7 +125,7 @@ def validate_single_name(name) -> str:
         raise GuardrailRefusal("BAD_NAME", "name variants and patterns are refused: give the exact name")
     if "@" in n:
         raise GuardrailRefusal("BAD_NAME", "e-mail addresses and user@instance forms are refused: give one account name")
-    if "/" in n or "\\" in n or n.lower().endswith(_FILE_SUFFIXES):
+    if n in (".", "..") or "/" in n or "\\" in n or n.lower().endswith(_FILE_SUFFIXES):
         raise GuardrailRefusal("BAD_NAME", "paths and file names are refused: give one account name")
     if not _NAME_CHARS.match(n):
         raise GuardrailRefusal("BAD_NAME", "only letters, digits, underscore, dot and hyphen are accepted")
@@ -528,12 +528,12 @@ def _allowed_hosts(rule: dict, name: str) -> set[str]:
     return {h for h in hosts if h}
 
 
-def _block_text(ctx: _Ctx) -> str | None:
-    low = ctx.lower[:200_000].replace(ctx.name.lower(), "")   # a name that echoes into the page must not trip a marker
+def _block_text(ctx: _Ctx, *, weak_any_size: bool = False) -> str | None:
+    low = ctx.lower[:200_000]
     for m in STRONG_BLOCK_TEXT:
         if m in low:
             return m
-    if len(ctx.text) < WEAK_BLOCK_MAX_BODY:
+    if weak_any_size or len(ctx.text) < WEAK_BLOCK_MAX_BODY:
         for m in WEAK_BLOCK_TEXT:
             if m in low:
                 return m
@@ -574,14 +574,16 @@ def evaluate(rule: dict, name: str, resp: _Resp, request_url: str) -> dict:
     pres = rule["presence"]
     present = status in pres["status"] and _marker_hit(pres["marker"], ctx)
     absent_sig = next((s for s in rule["absence"] if _signal_hit(s, ctx)), None)
+    bt = _block_text(ctx, weak_any_size=bool(present or absent_sig is not None))
+    if bt:
+        return out(BLOCKED, "CHALLENGE_PAGE", "the page looks like a bot check, captcha or access-denied page")
     if present and absent_sig is not None:
         return out(UNKNOWN, "CONFLICTING_SIGNALS", "the page shows both the positive marker and an absence signal")
     if present:
         return out(EXISTS, None, "positive marker found", f"HTTP {status} and {describe_signal(pres['marker'])}")
-    bt = _block_text(ctx)
-    if bt:
-        return out(BLOCKED, "CHALLENGE_PAGE", "the page looks like a bot check, captcha or access-denied page")
     if absent_sig is not None:
+        if ctx.truncated and absent_sig["type"] not in ("status", "redirect"):
+            return out(UNKNOWN, "BODY_TRUNCATED", "the response was cut before a marker could be found")
         return out(NOT_FOUND, None, "the site's documented 'no such account' signal was seen",
                    f"{describe_signal(absent_sig)}" + (f" with HTTP {status}" if absent_sig["type"] != "status" else ""))
     if ctx.truncated:
@@ -652,8 +654,10 @@ def check_site(rule: dict, name: str, *, http_get, pacer: HostPacer, now=None) -
                     reason=f"cannot be checked without login ({rule['reason_code']}): {rule['reason']}")
         return finish(base, name)
     rx = re.compile(rule["name_regex"])
-    if name in rule.get("reserved_names", []) or not rx.match(name):
-        why = "a reserved path on this site" if name in rule.get("reserved_names", []) else f"does not match the site's name rule {rule['name_regex']}"
+    if name in (".", "..") or name in rule.get("reserved_names", []) or not rx.match(name):
+        why = ("a dot path segment" if name in (".", "..")
+               else "a reserved path on this site" if name in rule.get("reserved_names", [])
+               else f"does not match the site's name rule {rule['name_regex']}")
         base.update(state=INVALID_NAME, error_code="INVALID_NAME", reason=f"the name {why}; no request was made")
         return finish(base, name)
     q = _quote(name)

@@ -99,7 +99,7 @@ _LOGIN_TEXT = ("sign in to continue", "log in to continue", "please log in", "pl
 _PAYWALL_TEXT = ("subscribe to continue reading", "subscribe to read", "subscribers only", "for subscribers only",
                  "already a subscriber", "this article is for subscribers", "to continue reading, please",
                  "become a member to read")
-_LOGIN_PATH = re.compile(r"/(login|log-in|signin|sign-in|sign_in|accounts?/login|sso|authenticate)(/|$|\?)", re.I)
+_LOGIN_PATH = re.compile(r"/(login|log-in|signin|sign-in|sign_in|accounts?/login|sso|auth|authenticate|session/new|i/flow/login|consent)(/|$|\?)", re.I)
 
 # =================================================================================================
 # helpers
@@ -221,7 +221,9 @@ def _normalize(raw, request_url: str, limit: int) -> _Resp:
     if len(body) > limit:
         body, truncated = body[:limit], True
     url = getattr(raw, "url", None) or getattr(raw, "final_url", None)
-    return _Resp(status, hdrs, bytes(body), url if isinstance(url, str) and url else request_url, truncated)
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("response has no final URL")
+    return _Resp(status, hdrs, bytes(body), url, truncated)
 
 
 # =================================================================================================
@@ -422,6 +424,13 @@ def _default_runner(argv, env, cwd, timeout):
     return p.returncode, p.stdout[:YTDLP_MAX_OUT], p.stderr[:20_000]
 
 
+def _in_dir(path: str, directory: str) -> bool:
+    try:
+        return os.path.commonpath([os.path.normcase(path), os.path.normcase(directory)]) == os.path.normcase(directory)
+    except ValueError:
+        return False
+
+
 def resolve_executable(name: str, *, explicit: str | None = None, env=None, cwd=None) -> str | None:
     """Absolute path of an installed tool, or None. Never resolved from the current directory, never a relative
     PATH entry, never auto-installed. ``explicit`` must itself be an absolute path to an existing file."""
@@ -429,14 +438,18 @@ def resolve_executable(name: str, *, explicit: str | None = None, env=None, cwd=
     cwd_real = os.path.realpath(cwd or os.getcwd())
     if explicit:
         p = Path(explicit)
-        return str(p) if p.is_absolute() and p.is_file() and os.path.realpath(p.parent) != cwd_real else None
+        if not (p.is_absolute() and p.is_file()):
+            return None
+        if _in_dir(os.path.realpath(p.parent), cwd_real) or _in_dir(os.path.realpath(str(p)), cwd_real):
+            return None
+        return str(p)
     names = [name, name + ".exe"] if os.name == "nt" else [name]
     for d in str(env.get("PATH", "")).split(os.pathsep):
-        if not d or not os.path.isabs(d) or os.path.realpath(d) == cwd_real:
+        if not d or not os.path.isabs(d) or _in_dir(os.path.realpath(d), cwd_real):
             continue
         for n in names:
             c = Path(d) / n
-            if c.is_file():
+            if c.is_file() and not _in_dir(os.path.realpath(str(c)), cwd_real):
                 return str(c)
     return None
 
@@ -458,7 +471,8 @@ class Reach:
 
     # ---- transport ----------------------------------------------------------------------------
     def _get(self, run: _Run, url: str, *, backend: str, headers: dict | None = None, limit: int = MAX_API_BODY,
-             accept_404: bool = False, status_map: dict | None = None):
+             accept_404: bool = False, status_map: dict | None = None, pin_host: bool = True,
+             accept_statuses: tuple[int, ...] = ()):
         """One request with pacing, cooldown, classification and an attempt record. Returns a _Resp or None
         (after recording the failure on the run)."""
         if backend != "robots":
@@ -513,6 +527,15 @@ class Reach:
             run.fail(UPSTREAM_BROKEN, f"the fetcher returned an unusable response ({exc})")
             return None
         att.update(outcome="response", http_status=resp.status)
+        final_host = _host(resp.url)
+        if not final_host:
+            att.update(outcome="error", error_code=UPSTREAM_BROKEN)
+            run.fail(UPSTREAM_BROKEN, "the fetcher returned a response with an unusable final URL")
+            return None
+        if pin_host and final_host != host:
+            att["error_code"] = UPSTREAM_BROKEN
+            run.fail(UPSTREAM_BROKEN, f"request to {host} redirected off-host to {final_host}; the response was not used")
+            return None
         self._note_rate_limit(run, resp)
         st = resp.status
         if st == 429:
@@ -527,12 +550,13 @@ class Reach:
             att["error_code"] = RATE_LIMITED
             run.fail(RATE_LIMITED, f"HTTP 403 from {host} with the rate limit exhausted; not retried")
             return None
+        low_head = resp.text()[:20_000].lower() if st in (400, 403, 404, 410, 503) else ""
         if resp.headers.get("cf-mitigated", "").lower() == "challenge" or (
-                st in (403, 503) and any(m in resp.text()[:20000].lower() for m in ("just a moment", "client challenge", "checking your browser"))):
+                st in (400, 403, 404, 410, 503) and any(m in low_head for m in _CHALLENGE)):
             att["error_code"] = PLATFORM_BLOCKED
             run.fail(PLATFORM_BLOCKED, f"HTTP {st} from {host}: a bot challenge; no way around it is attempted")
             return None
-        if st in (401, 407):
+        if st in (401, 407) or (st in (404, 410) and any(m in low_head for m in _LOGIN_TEXT)):
             att["error_code"] = LOGIN_REQUIRED
             run.fail(LOGIN_REQUIRED, f"HTTP {st} from {host}: authentication is required")
             return None
@@ -553,7 +577,7 @@ class Reach:
             att["error_code"] = UPSTREAM_BROKEN
             run.fail(UPSTREAM_BROKEN, f"HTTP {st} from {host}: the service had an error; this says nothing about the content")
             return None
-        if st >= 400 and st not in (404, 410):
+        if st >= 400 and st not in (404, 410) and st not in accept_statuses:
             att["error_code"] = UPSTREAM_BROKEN
             run.fail(UPSTREAM_BROKEN, f"HTTP {st} from {host}: unexpected answer")
             return None
@@ -632,12 +656,18 @@ class Reach:
         text, low = page["text"], html[:300_000].lower()
         final = urllib.parse.urlsplit(resp.url)
         req = urllib.parse.urlsplit(url)
+        fh, rh = _host(resp.url), _host(url)
         short = len(text) < SHORT_TEXT
-        if short and any(m in low[:80_000] for m in _CHALLENGE):
+        redirected = resp.url != url
+        if (_LOGIN_PATH.search(final.path) and not _LOGIN_PATH.search(req.path)) or (
+                fh != rh and fh.startswith(("login.", "accounts.", "consent."))):
+            run.fail(LOGIN_REQUIRED, "the request was redirected to a login page")
+            return None
+        if (short or redirected) and any(m in low[:80_000] for m in _CHALLENGE):
             run.fail(PLATFORM_BLOCKED, "the page is a bot check or captcha; no way around it is attempted")
             return None
-        if _LOGIN_PATH.search(final.path) and not _LOGIN_PATH.search(req.path) and short:
-            run.fail(LOGIN_REQUIRED, "the request was redirected to a login page")
+        if req.path not in ("", "/") and final.path in ("", "/"):
+            run.fail(UPSTREAM_BROKEN, "the request was redirected to the site root instead of the requested page")
             return None
         if short and (page["has_password_input"] or any(m in low for m in _LOGIN_TEXT)):
             run.fail(LOGIN_REQUIRED, "the page asks the visitor to sign in")
@@ -671,7 +701,7 @@ class Reach:
                                              "(--allow-third-party) for this call").result()
         if not self._robots_allows(run, url):
             return run.result()
-        resp = self._get(run, url, backend="direct", limit=MAX_BODY, accept_404=False)
+        resp = self._get(run, url, backend="direct", limit=MAX_BODY, accept_404=False, pin_host=False)
         if resp is not None:
             run.backend = "direct"
             page = self._read_html(run, resp, url, backend="direct")
@@ -1023,7 +1053,7 @@ class Reach:
             return run.fail(BAD_INPUT, why or "timestamp must be 4 to 14 digits (YYYY[MMDDhhmmss])").result()
         api = f"https://archive.org/wayback/available?url={_q(url)}" + (f"&timestamp={timestamp}" if timestamp else "")
         run.backend = "wayback-availability"
-        resp = self._get(run, api, backend="wayback-availability", limit=200_000)
+        resp = self._get(run, api, backend="wayback-availability", limit=200_000, status_map={404: UPSTREAM_BROKEN, 410: UPSTREAM_BROKEN})
         d = resp and self._json(run, resp, "Wayback availability")
         if not isinstance(d, dict):
             return run.result()
@@ -1071,6 +1101,8 @@ class Reach:
         resp = self._get(run, raw, backend="wayback-capture", limit=MAX_BODY)
         if resp is None:
             return run.result()
+        if _host(resp.url) != "web.archive.org":
+            return run.fail(UPSTREAM_BROKEN, "archive capture did not come from web.archive.org").result()
         page = self._read_html(run, resp, raw, backend="wayback-capture", kind="archive_text")
         if page is None:
             return run.result()
@@ -1191,6 +1223,25 @@ class Reach:
         run.fail(BAD_INPUT, "expected a handle such as name.bsky.social or a did:plc identifier")
         return None
 
+    def _bsky_check_400(self, run: _Run, resp: _Resp, *, post: bool = False) -> bool:
+        """Classify a Bluesky HTTP 400: NOT_FOUND only for the documented not-found message, else UPSTREAM_BROKEN."""
+        if resp.status != 400:
+            return False
+        d = self._json(run, resp, "Bluesky error")
+        if isinstance(d, dict):
+            msg = str(d.get("message") or "")
+            err = str(d.get("error") or "")
+            if msg in ("Profile not found", "Actor not found") or (post and (err == "NotFound" or msg.startswith("Post not found"))):
+                run.attempts[-1]["error_code"] = NOT_FOUND
+                run.fail(NOT_FOUND, f"HTTP 400 from public.api.bsky.app: {msg[:120]}")
+                return True
+        if not run.failed:
+            run.attempts[-1]["error_code"] = UPSTREAM_BROKEN
+            run.fail(UPSTREAM_BROKEN, "HTTP 400 from public.api.bsky.app: unexpected error")
+        else:
+            run.attempts[-1]["error_code"] = run.status
+        return True
+
     def bluesky(self, action: str, target: str, *, limit: int = 5) -> dict:
         run = _Run(self, f"bluesky.{action}", target)
         run.backend = "bluesky-appview-public"
@@ -1214,8 +1265,10 @@ class Reach:
                     return run.result()
                 who = d["did"]
             uri = f"at://{who}/app.bsky.feed.post/{mm.group(2)}"
-            resp = self._get(run, f"{self._BSKY}/app.bsky.feed.getPostThread?uri={_q(uri)}&depth=0&parentHeight=0", backend="bluesky-appview-public", status_map={400: NOT_FOUND})
-            d = resp and self._json(run, resp, "Bluesky post")
+            resp = self._get(run, f"{self._BSKY}/app.bsky.feed.getPostThread?uri={_q(uri)}&depth=0&parentHeight=0", backend="bluesky-appview-public", accept_statuses=(400,))
+            if resp is None or self._bsky_check_400(run, resp, post=True):
+                return run.result()
+            d = self._json(run, resp, "Bluesky post")
             th = d.get("thread") if isinstance(d, dict) else None
             if not isinstance(th, dict):
                 if d is not None and not run.failed:
@@ -1234,8 +1287,10 @@ class Reach:
         if actor is None:
             return run.result()
         if action == "profile":
-            resp = self._get(run, f"{self._BSKY}/app.bsky.actor.getProfile?actor={_q(actor)}", backend="bluesky-appview-public", status_map={400: NOT_FOUND})
-            d = resp and self._json(run, resp, "Bluesky profile", ("did",))
+            resp = self._get(run, f"{self._BSKY}/app.bsky.actor.getProfile?actor={_q(actor)}", backend="bluesky-appview-public", accept_statuses=(400,))
+            if resp is None or self._bsky_check_400(run, resp):
+                return run.result()
+            d = self._json(run, resp, "Bluesky profile", ("did",))
             if not isinstance(d, dict) or "did" not in d:
                 if d is not None and not run.failed:
                     run.fail(UPSTREAM_BROKEN, "the answer was not a profile record")
@@ -1247,8 +1302,10 @@ class Reach:
             run.text("bluesky_bio", str(d.get("description") or ""), f"https://bsky.app/profile/{_q(d.get('handle') or actor)}", 3000)
             return run.result()
         n = max(1, min(int(limit), 20))
-        resp = self._get(run, f"{self._BSKY}/app.bsky.feed.getAuthorFeed?actor={_q(actor)}&limit={n}&filter=posts_no_replies", backend="bluesky-appview-public", status_map={400: NOT_FOUND})
-        d = resp and self._json(run, resp, "Bluesky feed")
+        resp = self._get(run, f"{self._BSKY}/app.bsky.feed.getAuthorFeed?actor={_q(actor)}&limit={n}&filter=posts_no_replies", backend="bluesky-appview-public", accept_statuses=(400,))
+        if resp is None or self._bsky_check_400(run, resp):
+            return run.result()
+        d = self._json(run, resp, "Bluesky feed")
         feed = d.get("feed") if isinstance(d, dict) else None
         if not isinstance(feed, list):
             if d is not None and not run.failed:
@@ -1343,7 +1400,7 @@ class Reach:
         run = _Run(self, "doi", doi)
         d0 = (doi or "").strip()
         d0 = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", d0, flags=re.I)
-        if not self._DOI.match(d0):
+        if not self._DOI.match(d0) or any(seg in (".", "..") for seg in d0.split("/")):
             return run.fail(BAD_INPUT, "expected a DOI such as 10.1000/xyz123").result()
         run.backend = "crossref-public"
         resp = self._get(run, f"https://api.crossref.org/works/{_q(d0, safe='/()-._;:')}", backend="crossref-public")
@@ -1419,7 +1476,7 @@ class Reach:
             return run.fail(TOOL_MISSING, "yt-dlp was not found by absolute path (PATH entries that are relative or the current "
                                           "folder are ignored); install it yourself or set AIBF_REACH_YTDLP to its full path. It is never installed automatically.").result()
         canon = f"https://www.youtube.com/watch?v={vid}"
-        base = [exe, "--ignore-config", "--no-cache-dir", "--no-playlist", "--no-warnings", "--socket-timeout", "20"]
+        base = [exe, "--ignore-config", "--no-cache-dir", "--no-playlist", "--no-warnings", "--socket-timeout", "20", "--proxy", ""]
         with tempfile.TemporaryDirectory(prefix="aibf-reach-") as td:
             att = {"n": 1, "backend": "yt-dlp", "url": canon, "method": "SUBPROCESS", "http_status": None, "outcome": "error", "error_code": None, "skipped": False, "elapsed_ms": None}
             run.attempts.append(att)
@@ -1456,29 +1513,42 @@ class Reach:
                                        "tags": [_s(t, 40) for t in (info.get("tags") or [])[:20] if isinstance(t, str)]}, canon)
             run.text("youtube_description", str(info.get("description") or ""), canon, 6000)
             if captions:
-                have = (isinstance(subs, dict) and lang in subs) or (isinstance(auto, dict) and lang in auto)
-                att2 = {"n": 2, "backend": "yt-dlp", "url": canon, "method": "SUBPROCESS", "http_status": None, "outcome": "error", "error_code": None, "skipped": False, "elapsed_ms": None}
-                run.attempts.append(att2)
-                t1 = self.clock()
-                try:
-                    rc2, _o, err2 = self.runner(base + ["--skip-download", "--write-subs", "--write-auto-subs", "--sub-langs", lang, "--sub-format", "vtt",
-                                                         "-o", os.path.join(td, "%(id)s.%(ext)s"), canon], self._ytdlp_env(td), td, YTDLP_TIMEOUT)
-                except (subprocess.TimeoutExpired, OSError) as e:
-                    att2.update(error_code=TIMEOUT if isinstance(e, subprocess.TimeoutExpired) else TOOL_MISSING)
-                    run.notes.append("the caption download failed; this is not 'no captions'")
-                    return run.result()
-                att2.update(outcome="response", elapsed_ms=round((self.clock() - t1) * 1000))
-                files = sorted(Path(td).glob(f"{vid}*.vtt"))
-                if rc2 != 0 or not files:
-                    att2["error_code"] = UPSTREAM_BROKEN if have or rc2 != 0 else NOT_FOUND
+                from_subs = isinstance(subs, dict) and lang in subs
+                from_auto = isinstance(auto, dict) and lang in auto
+                have = from_subs or from_auto
+                cap_url = self._pick_vtt_url(subs.get(lang)) if from_subs else None
+                automatic = False
+                if cap_url is None and from_auto:
+                    cap_url = self._pick_vtt_url(auto.get(lang))
+                    automatic = True
+                if not cap_url:
+                    att2 = {"n": len(run.attempts) + 1, "backend": "yt-dlp", "url": canon, "method": "GET", "http_status": None,
+                            "outcome": "skipped", "error_code": UPSTREAM_BROKEN if have else NOT_FOUND, "skipped": True, "elapsed_ms": None}
+                    run.attempts.append(att2)
                     run.notes.append(f"no caption file was produced for language {lang}; "
                                      + ("the video lists one, so this is a failed download, not 'no captions'" if have
                                         else "the video does not list one (other languages may exist); this is not proof the video has no captions"))
                     return run.result()
-                cues = vtt_to_text(files[0].read_bytes()[:2_000_000].decode("utf-8", "replace"))
-                run.item("youtube_captions", {"language": lang, "cue_lines": cues["lines"], "automatic": not (isinstance(subs, dict) and lang in subs)}, canon)
+                resp = self._get(run, cap_url, backend="yt-dlp-captions", limit=2_000_000)
+                if resp is None:
+                    if run.status == REFUSED_BY_GUARD:
+                        return run.result()
+                    run.status, run.error = OK, None
+                    run.notes.append(f"no caption file was produced for language {lang}; the video lists one, so this is a failed download, not 'no captions'")
+                    return run.result()
+                cues = vtt_to_text(resp.text())
+                run.item("youtube_captions", {"language": lang, "cue_lines": cues["lines"], "automatic": automatic}, canon)
                 run.text("youtube_captions", cues["text"], canon)
         return run.result()
+
+    @staticmethod
+    def _pick_vtt_url(tracks) -> str | None:
+        if not isinstance(tracks, list):
+            return None
+        for t in tracks:
+            if isinstance(t, dict) and t.get("ext") == "vtt" and isinstance(t.get("url"), str) and t["url"].strip():
+                return t["url"].strip()
+        return None
 
     @staticmethod
     def _ytdlp_error(stderr: str) -> tuple[str, str]:
@@ -1487,7 +1557,7 @@ class Reach:
             return PLATFORM_BLOCKED, "YouTube asked this client to confirm it is not a bot; no way around it is attempted (this alone does not show the video needs a login)"
         if "private video" in low or "members-only" in low or "join this channel" in low or "sign in" in low and "age" in low:
             return LOGIN_REQUIRED, "the video is private, members-only or age-restricted: it is not public"
-        if "429" in low or "too many requests" in low:
+        if "http error 429" in low or "too many requests" in low:
             return RATE_LIMITED, "YouTube rate-limited this client; not retried"
         if "video unavailable" in low or "this video is not available" in low or "has been removed" in low or "does not exist" in low:
             return NOT_FOUND, "YouTube says the video is unavailable to this client; that is not proof the video never existed"

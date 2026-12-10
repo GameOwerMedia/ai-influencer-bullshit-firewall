@@ -129,6 +129,25 @@ def test_web_login_redirect_is_login_required():
     assert r.web(PAGE)["status"] == "LOGIN_REQUIRED"
 
 
+def test_web_long_login_home_and_challenge_redirects_are_not_ok():
+    long_text = "<html><body><p>" + "word " * 500 + "</p></body></html>"
+    for dest in ("https://news.example.com/i/flow/login", "https://news.example.com/auth/sso"):
+        net = FakeNet().add(ROBOTS, 404, "").add(PAGE, 200, long_text, {"content-type": "text/html"}, final_url=dest)
+        assert mk(net)[0].web(PAGE)["status"] == "LOGIN_REQUIRED", dest
+    net = FakeNet().add(ROBOTS, 404, "").add(PAGE, 200, long_text, {"content-type": "text/html"}, final_url="https://news.example.com/")
+    assert mk(net)[0].web(PAGE)["status"] == "UPSTREAM_BROKEN"
+    long_chl = "<html><body><p>Just a moment... " + "word " * 500 + "</p></body></html>"
+    net = FakeNet().add(ROBOTS, 404, "").add(PAGE, 200, long_chl, {"content-type": "text/html"}, final_url="https://news.example.com/check")
+    assert mk(net)[0].web(PAGE)["status"] == "PLATFORM_BLOCKED"
+
+
+def test_404_with_challenge_or_login_body_is_not_not_found():
+    r, _ = mk(web_net(page_status=404, page_body="<html><title>Just a moment...</title><body>Checking your browser</body></html>"))
+    assert r.web(PAGE)["status"] == "PLATFORM_BLOCKED"
+    r, _ = mk(web_net(page_status=410, page_body="<html><body>Please sign in to continue</body></html>"))
+    assert r.web(PAGE)["status"] == "LOGIN_REQUIRED"
+
+
 def test_web_cooldown_after_rate_limit_is_honoured_without_asking_again():
     net = web_net(page_status=429, page_body="slow down")
     r, clk = mk(net)
@@ -466,24 +485,31 @@ def test_youtube_only_real_video_urls_reach_yt_dlp(url, expected):
     assert mk(FakeNet())[0].youtube_id(url) == expected
 
 
+YT_CAP_URL = f"https://www.youtube.com/api/timedtext?v={VID}&lang=en&fmt=vtt"
+
+
 def ytdlp_stub(tmp_path, info=None, rc=0, err=b"", captions=True, record=None, caption_rc=0):
     exe = tmp_path / "bin" / ("yt-dlp.exe" if os.name == "nt" else "yt-dlp")
     exe.parent.mkdir(exist_ok=True)
     exe.write_bytes(b"stub")
     info = info if info is not None else fx_json("yt_info.json")
+    if not captions and isinstance(info, dict):
+        info = json.loads(json.dumps(info))
+        for tracks in (info.get("subtitles") or {}).values():
+            for t in tracks:
+                t.pop("url", None)
 
     def runner(argv, env, cwd, timeout):
         if record is not None:
             record.append({"argv": list(argv), "env": dict(env), "cwd": cwd, "timeout": timeout})
         if "--dump-single-json" in argv:
             return rc, json.dumps(info).encode(), err
-        if "--write-subs" in argv:
-            if captions:
-                out = argv[argv.index("-o") + 1]
-                Path(out.replace("%(id)s", info["id"]).replace("%(ext)s", "en.vtt")).write_bytes(fx_bytes("yt_captions.vtt"))
-            return caption_rc, b"", b""
         raise AssertionError(argv)
     return str(exe), runner
+
+
+def yt_cap_net(status=200, body=None, exc=None):
+    return FakeNet().add(YT_CAP_URL, status, fx_bytes("yt_captions.vtt") if body is None else body, {"content-type": "text/vtt"}, exc=exc)
 
 
 def test_youtube_metadata_with_a_stub_tool(tmp_path):
@@ -500,11 +526,14 @@ def test_youtube_runs_yt_dlp_safely(tmp_path):
     rec: list = []
     exe, runner = ytdlp_stub(tmp_path, record=rec)
     secret_env = {"PATH": "x", "OPENAI_API_KEY": "sk-leak", "HTTPS_PROXY": "http://p", "GITHUB_TOKEN": "ghp", "HOME": "/home/u", "SYSTEMROOT": "C:/Windows"}
-    r, _ = mk(FakeNet(), ytdlp_path=exe, runner=runner, env=secret_env)
+    r, _ = mk(yt_cap_net(), ytdlp_path=exe, runner=runner, env=secret_env)
     r.youtube(f"https://www.youtube.com/watch?v={VID}", captions=True)
+    assert len(rec) == 1                                                                          # captions fetched via http_get, never --write-subs
     first = rec[0]
     assert os.path.isabs(first["argv"][0]) and first["argv"][0] == exe
     assert "--ignore-config" in first["argv"] and "--no-playlist" in first["argv"] and "--no-cache-dir" in first["argv"] and "--skip-download" in first["argv"]
+    assert "--proxy" in first["argv"] and first["argv"][first["argv"].index("--proxy") + 1] == ""
+    assert "--write-subs" not in first["argv"]
     assert first["argv"][-1] == f"https://www.youtube.com/watch?v={VID}"                        # rebuilt from the id, not the caller's string
     assert not any("cookie" in a.lower() or "login" in a.lower() or "password" in a.lower() or "netrc" in a.lower() for a in first["argv"])
     assert "OPENAI_API_KEY" not in first["env"] and "HTTPS_PROXY" not in first["env"] and "GITHUB_TOKEN" not in first["env"] and "PATH" not in first["env"]
@@ -514,10 +543,19 @@ def test_youtube_runs_yt_dlp_safely(tmp_path):
 
 def test_youtube_captions(tmp_path):
     exe, runner = ytdlp_stub(tmp_path)
-    res = check_envelope(mk(FakeNet(), ytdlp_path=exe, runner=runner)[0].youtube(f"https://youtu.be/{VID}", captions=True, lang="en"))
+    net = yt_cap_net()
+    res = check_envelope(mk(net, ytdlp_path=exe, runner=runner)[0].youtube(f"https://youtu.be/{VID}", captions=True, lang="en"))
     cap = [c for c in res["content"] if c["kind"] == "youtube_captions"][0]["block"]
     assert res["status"] == "OK" and "Hello there" in cap and "this is a & test" in cap and "-->" not in cap and "WEBVTT" not in cap and cap.count("this is a & test") == 1
     assert [i["kind"] for i in res["items"]] == ["youtube_video", "youtube_captions"] and len(res["attempts"]) == 2
+    assert net.urls() == [YT_CAP_URL]
+
+
+def test_youtube_caption_guard_refusal_is_final(tmp_path):
+    exe, runner = ytdlp_stub(tmp_path)
+    net = yt_cap_net(exc=GuardRefused("169.254.169.254 refused"))
+    res = check_envelope(mk(net, ytdlp_path=exe, runner=runner)[0].youtube(f"https://youtu.be/{VID}", captions=True, lang="en"))
+    assert res["status"] == "REFUSED_BY_GUARD" and res["error"]["final"] is True
 
 
 def test_youtube_missing_captions_are_not_no_captions(tmp_path):
@@ -532,6 +570,7 @@ def test_youtube_missing_captions_are_not_no_captions(tmp_path):
     (b"ERROR: [youtube] x: Sign in to confirm you're not a bot", "PLATFORM_BLOCKED"), ("ERROR: Sign in to confirm you\u2019re not a bot".encode(), "PLATFORM_BLOCKED"),
     (b"ERROR: [youtube] x: Private video. Sign in if you've been granted access", "LOGIN_REQUIRED"), (b"ERROR: Join this channel to get access to members-only content", "LOGIN_REQUIRED"),
     (b"ERROR: HTTP Error 429: Too Many Requests", "RATE_LIMITED"), (b"ERROR: [youtube] x: Video unavailable", "NOT_FOUND"),
+    (b"ERROR: [youtube] abcdefgh429: Video unavailable", "NOT_FOUND"),
     (b"ERROR: unable to download: timed out", "TIMEOUT"), (b"ERROR: something odd", "UPSTREAM_BROKEN"),
 ])
 def test_youtube_error_text_maps_to_honest_states(tmp_path, err, status):
@@ -594,6 +633,18 @@ def test_resolve_executable_never_uses_the_current_directory(tmp_path, monkeypat
     assert cr.resolve_executable(name, explicit=name) is None
     assert cr.resolve_executable(name, explicit=str(good / name)) == str(good / name)
     assert cr.resolve_executable(name, explicit=str(good / "missing")) is None
+    sub = cwd / "sub"
+    sub.mkdir()
+    (sub / name).write_bytes(b"planted")
+    assert cr.resolve_executable(name, explicit=str(sub / name)) is None
+    link_dir = tmp_path / "links"
+    link_dir.mkdir()
+    fake_link = link_dir / name
+    fake_link.write_bytes(b"real")
+    real_realpath = os.path.realpath
+    monkeypatch.setattr(os.path, "realpath", lambda p: real_realpath(str(cwd / name)) if os.path.normcase(str(p)) == os.path.normcase(str(fake_link)) else real_realpath(p))
+    assert cr.resolve_executable(name, explicit=str(fake_link)) is None
+    assert cr.resolve_executable(name, env={"PATH": str(link_dir)}) is None
 
 
 # =============================================================================================== wikipedia / wikidata
@@ -674,6 +725,9 @@ def test_archive_internal_error_with_empty_result_is_not_no_capture():
 def test_archive_snapshot_urls_from_the_service_are_host_checked():
     res = mk(FakeNet().add(AVAIL, 200, fx_bytes("archive_offsite.json")))[0].archive_snapshot("https://example.com/")
     assert res["status"] == "NOT_FOUND"                                                         # an off-host replay URL is never fetched
+    net = FakeNet().add(AVAIL, 200, fx_bytes("archive_available.json")).add(CAP, 200, fx_bytes("archive_capture.html"), {"content-type": "text/html"}, final_url="https://example.com/")
+    assert mk(net)[0].archive_snapshot("https://example.com/")["status"] == "UPSTREAM_BROKEN"
+    assert mk(FakeNet().add(AVAIL, 404, "not found"))[0].archive_availability("https://example.com/")["status"] == "UPSTREAM_BROKEN"
     r = cr.Reach
     assert r.raw_snapshot_url("http://web.archive.org/web/20261101000000/https://example.com/") == CAP
     assert r.raw_snapshot_url("https://web.archive.org/web/20261101000000im_/https://example.com/") == CAP
@@ -762,6 +816,11 @@ def test_bluesky_profile_feed_post():
 def test_bluesky_failures():
     net = FakeNet().add(f"{BS}/app.bsky.actor.getProfile", 400, b'{"error":"InvalidRequest","message":"Profile not found"}')
     assert check_envelope(mk(net)[0].bluesky("profile", "nobody.bsky.social"))["status"] == "NOT_FOUND"
+    assert check_envelope(mk(FakeNet().add(f"{BS}/app.bsky.actor.getProfile", 400, b'{"error":"UpstreamFailure","message":"backend timeout"}'))[0].bluesky("profile", "nobody.bsky.social"))["status"] == "UPSTREAM_BROKEN"
+    assert check_envelope(mk(FakeNet().add(f"{BS}/app.bsky.actor.getProfile", 400, b"<html>Just a moment</html>"))[0].bluesky("profile", "nobody.bsky.social"))["status"] == "PLATFORM_BLOCKED"
+    assert check_envelope(mk(FakeNet().add(f"{BS}/app.bsky.feed.getAuthorFeed", 400, b'{"error":"InvalidRequest","message":"Bad parameter"}'))[0].bluesky("feed", "nobody.bsky.social"))["status"] == "UPSTREAM_BROKEN"
+    assert check_envelope(mk(FakeNet().add(f"{BS}/app.bsky.feed.getPostThread", 400, b'{"error":"NotFound","message":"Post not found: at://x"}'))[0].bluesky("post", "at://did:plc:abcdefghijklmnopqrstuvwx/app.bsky.feed.post/3kabcdefghij2"))["status"] == "NOT_FOUND"
+    assert check_envelope(mk(FakeNet().add(f"{BS}/app.bsky.feed.getPostThread", 400, b'{"error":"InvalidRequest","message":"Bad uri"}'))[0].bluesky("post", "at://did:plc:abcdefghijklmnopqrstuvwx/app.bsky.feed.post/3kabcdefghij2"))["status"] == "UPSTREAM_BROKEN"
     thread = FakeNet().add(f"{BS}/com.atproto.identity.resolveHandle", 200, fx_bytes("bluesky_resolve.json")).add(f"{BS}/app.bsky.feed.getPostThread", 200, fx_bytes("bluesky_thread_notfound.json"))
     assert mk(thread)[0].bluesky("post", "https://bsky.app/profile/fixtureowl.bsky.social/post/3kabcdefghij2")["status"] == "NOT_FOUND"
     assert mk(FakeNet().add(f"{BS}/app.bsky.actor.getProfile", 200, b"{}"))[0].bluesky("profile", "x.bsky.social")["status"] == "UPSTREAM_BROKEN"
@@ -808,8 +867,9 @@ def test_doi_and_reddit():
     assert res["status"] == "OK" and d["title"] == "A fictional study" and d["authors"] == ["Pat Example"] and d["issued"] == "2025-3-1" and any("retractions" in n for n in res["notes"])
     assert mk(FakeNet().add("https://api.crossref.org/works/", 404, "Resource not found."))[0].doi("10.5555/none")["status"] == "NOT_FOUND"
     assert mk(FakeNet().add("https://api.crossref.org/works/", 200, b"{}"))[0].doi("10.5555/none")["status"] == "UPSTREAM_BROKEN"
-    for bad in ("", "11.1/x", "10.5555/ x", "not a doi", None):
-        assert mk(FakeNet())[0].doi(bad)["status"] == "BAD_INPUT"
+    for bad in ("", "11.1/x", "10.5555/ x", "not a doi", None, "10.1000/../../v1/works", "10.1000/.", "10.1000/a/../b"):
+        net = FakeNet()
+        assert mk(net)[0].doi(bad)["status"] == "BAD_INPUT" and net.calls == []
     net = FakeNet()
     res = check_envelope(mk(net)[0].reddit("r/anything"))
     assert res["status"] == "NOT_AVAILABLE_WITHOUT_LOGIN" and net.calls == [] and "403" in res["error"]["message"] and res["attempts"] == []
@@ -985,9 +1045,17 @@ def test_cli_has_no_login_proxy_or_stealth_options(flag):
     assert code == 2
 
 
+def test_cross_host_redirect_and_missing_final_url_fail_closed():
+    net = FakeNet().add(f"{GH}/users/alice", 200, b'{"login":"alice"}', final_url="https://attacker.example/x.json")
+    assert check_envelope(mk(net)[0].github("user", "alice"))["status"] == "UPSTREAM_BROKEN"
+    no_url = type("R", (), {"status": 200, "headers": {}, "body": b'{"login":"alice"}'})()
+    net2 = FakeNet().add_resp(f"{GH}/users/alice", no_url)
+    assert check_envelope(mk(net2)[0].github("user", "alice"))["status"] == "UPSTREAM_BROKEN"
+
+
 def test_cli_youtube_uses_the_stub(tmp_path):
     exe, runner = ytdlp_stub(tmp_path)
-    code, out, _ = cli(["youtube", f"https://youtu.be/{VID}", "--captions"], env={"AIBF_REACH_YTDLP": exe}, runner=runner)
+    code, out, _ = cli(["youtube", f"https://youtu.be/{VID}", "--captions"], net=yt_cap_net(), env={"AIBF_REACH_YTDLP": exe}, runner=runner)
     d = json.loads(out)
     assert code == 0 and [i["kind"] for i in d["items"]] == ["youtube_video", "youtube_captions"]
     code, out, _ = cli(["youtube", f"https://youtu.be/{VID}"], env={"PATH": ""})

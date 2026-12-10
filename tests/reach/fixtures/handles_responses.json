@@ -172,7 +172,7 @@
   "name": "fixtureowl",
   "exists": {
    "status": 200,
-   "body": "{\"id\":\"x1abc\",\"screenname\":\"Fixture Owl\"}"
+   "body": "{\"id\":\"x1abc\",\"username\":\"{name}\",\"screenname\":\"Fixture Owl\"}"
   },
   "absent": {
    "status": 404,

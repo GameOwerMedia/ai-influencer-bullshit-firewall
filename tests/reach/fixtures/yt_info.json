@@ -15,7 +15,8 @@
  "subtitles": {
   "en": [
    {
-    "ext": "vtt"
+    "ext": "vtt",
+    "url": "https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&lang=en&fmt=vtt"
    }
   ]
  },

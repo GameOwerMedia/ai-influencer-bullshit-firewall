@@ -208,8 +208,11 @@ def make_fetcher(*, timeout: float = DEFAULT_TIMEOUT, max_bytes: int = DEFAULT_M
                     k = k.lower()
                     rh[k] = f"{rh[k]}, {v}" if k in rh else v
                 if status in (301, 302, 303, 307, 308) and rh.get("location"):
+                    nxt = urllib.parse.urljoin(current, rh["location"])
+                    if p.scheme == "https" and urllib.parse.urlsplit(nxt).scheme.lower() == "http":
+                        raise Refused("refusing https-to-http redirect downgrade")
                     chain.append(current)
-                    current = urllib.parse.urljoin(current, rh["location"])
+                    current = nxt
                     continue
                 raw = b"" if method == "HEAD" else resp.read(max_bytes + 1)
             except socket.timeout:

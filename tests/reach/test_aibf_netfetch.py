@@ -133,6 +133,13 @@ def test_redirect_targets_are_checked(location):
     assert len(log) == 1
 
 
+def test_https_to_http_redirect_downgrade_is_refused():
+    f, log = fetcher([FakeResponse(302, [("Location", "http://example.com/x")], b""), FakeResponse(200, [], b"forged")])
+    with pytest.raises(nf.Refused):
+        f("https://example.com/x", "GET", {})
+    assert len(log) == 1
+
+
 def test_redirect_chain_is_followed_and_reported():
     f, log = fetcher([FakeResponse(301, [("Location", "/b")], b""), FakeResponse(302, [("Location", "https://other.example.org/c")], b""), FakeResponse(200, [], b"end")])
     r = f("https://example.com/a", "GET", {})

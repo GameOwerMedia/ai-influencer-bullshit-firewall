@@ -272,16 +272,16 @@
       "kind": "user",
       "availability": "checkable",
       "profile_url": "https://www.dailymotion.com/{name}",
-      "probe_url": "https://api.dailymotion.com/user/{name}",
+      "probe_url": "https://api.dailymotion.com/user/{name}?fields=id,username",
       "method": "GET",
       "name_regex": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,60}$",
       "absence": [
         {"type": "json_field", "path": "error.type", "equals": "not_found", "when_status": [404]}
       ],
-      "presence": {"status": [200], "marker": {"type": "json_field", "path": "id", "non_empty": true}},
+      "presence": {"status": [200], "marker": {"type": "json_field", "path": "username", "equals_name": true}},
       "known_name": "dailymotion",
       "verified": "2026-12-10",
-      "notes": "Public Data API. The lookup also accepts a user id in place of a name, so a name that is exactly another user's id answers EXISTS."
+      "notes": "Public Data API. Requests username explicitly so a lookup that matches another user's id does not answer EXISTS."
     },
     {
       "id": "mixcloud",

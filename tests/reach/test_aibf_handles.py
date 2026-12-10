@@ -266,6 +266,46 @@ def test_conflicting_signals_are_unknown():
     assert site(rule, "fixtureowl", net_with(rule, 200, both))["error_code"] == "CONFLICTING_SIGNALS"
 
 
+def test_block_scan_runs_on_raw_body_before_presence_and_absence():
+    sub = RULES["by_id"]["substack"]
+    assert site(sub, "blocked", net_with(sub, 404, "Sorry, you have been blocked", name="blocked"))["state"] == h.BLOCKED
+    assert site(sub, "a", net_with(sub, 404, "Just a moment...", name="a"))["state"] == h.BLOCKED
+    big_denied = "<html><body>" + "x" * 25_000 + "Access Denied</body></html>"
+    assert site(sub, "fixtureowl", net_with(sub, 404, big_denied, name="fixtureowl"))["state"] == h.BLOCKED
+    tg = RULES["by_id"]["telegram"]
+    tg_challenge = '<html><title>Just a moment...</title><div class="tgme_page_title">x</div></html>'
+    assert site(tg, "fixtureowl", net_with(tg, 200, tg_challenge, name="fixtureowl"))["state"] == h.BLOCKED
+
+
+def test_truncated_body_with_body_absence_is_unknown_not_not_found():
+    tg = RULES["by_id"]["telegram"]
+    _, absent_body = spec(tg, "absent")
+    net = FakeNet().add(probe_url(tg, "fixtureowl"), 200, fill(absent_body, "fixtureowl"), truncated=True)
+    r = site(tg, "fixtureowl", net)
+    assert r["state"] == h.UNKNOWN and r["error_code"] == "BODY_TRUNCATED"
+    sub = RULES["by_id"]["substack"]
+    net2 = FakeNet().add(probe_url(sub, "fixtureowl"), 404, "not found", truncated=True)
+    assert site(sub, "fixtureowl", net2)["state"] == h.NOT_FOUND
+
+
+def test_dailymotion_id_lookup_for_another_user_is_not_exists():
+    dm = RULES["by_id"]["dailymotion"]
+    r = site(dm, "x1y2z3", net_with(dm, 200, '{"id":"x1y2z3","username":"someoneelse"}', name="x1y2z3"))
+    assert r["state"] == h.UNKNOWN
+    r2 = site(dm, "x1y2z3", net_with(dm, 200, '{"id":"x1y2z3","screenname":"Other"}', name="x1y2z3"))
+    assert r2["state"] == h.UNKNOWN
+
+
+def test_dot_segments_are_refused_as_names():
+    for dot in (".", ".."):
+        with pytest.raises(h.GuardrailRefusal) as e:
+            h.validate_single_name(dot)
+        assert e.value.code == "BAD_NAME"
+        net = FakeNet()
+        r = site(RULES["by_id"]["codeberg"], dot, net)
+        assert r["state"] == h.INVALID_NAME and net.calls == []
+
+
 def test_login_required_rules_return_unknown_with_reason_and_no_request():
     for rule in LOGIN:
         net = FakeNet()
