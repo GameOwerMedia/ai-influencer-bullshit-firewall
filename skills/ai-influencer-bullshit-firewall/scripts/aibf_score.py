@@ -15,6 +15,10 @@ the scale cannot drift between files.
 
 Verdict bands are fixed points: OVERSOLD from 350, BULLSHIT from 650. Two floors override the
 sum: a malware finding lifts the level to at least 900, a blocklist hit sets it to 999.
+
+Two states carry no level and no band: a post that could not be read (UNREACHABLE: the level is None) and a
+repository that could not be confirmed (UNVERIFIABLE: the parts add no points for it). Not being able to look is
+not evidence of bullshit and not evidence of anything real.
 Pure functions, no I/O, no imports from the rest of the skill.
 """
 from __future__ import annotations
@@ -123,35 +127,46 @@ MEME_ACTION = {"BLOCK": "REJECT", "MALWARE": "REJECT", "WE HAVE IT": "REJECT", "
                "OVERSOLD": "QUARANTINE",
                "REVERSE ENGINEER": "REWRITE FOR US", "REWRITE": "REWRITE FOR US",
                "EXTRACT": "ABSORB", "OK": "ABSORB"}
+# Stamps for "could not check": no meme, always QUARANTINE (arm's length), never ABSORB.
+STATUS_ACTION = {"UNREACHABLE": "QUARANTINE", "UNVERIFIED": "QUARANTINE", "NOT AUDITED": "QUARANTINE"}
 
 # The decision table, first matching row wins: (rule, stamp, action, why).
 DECISION_TABLE = (
     ("blocklisted", "BLOCK", "REJECT", "the source or the account is on the blocklist"),
     ("malware", "MALWARE", "REJECT", "the static audit found malware patterns in code"),
     ("dup_of_have", "WE HAVE IT", "REJECT", "capabilities.json says you already have this"),
+    ("post unreachable", "UNREACHABLE", "QUARANTINE", "the post could not be read, so there is nothing to judge: paste its text or a screenshot"),
+    ("source not confirmed", "UNVERIFIED", "QUARANTINE", "the repository behind the post could not be confirmed or audited: keep it at arm's length"),
     ("level >= 650", "BULLSHIT", "REJECT", "the level is in the BULLSHIT band"),
     ("level >= 350", "OVERSOLD", "QUARANTINE", "the level is in the OVERSOLD band: keep it at arm's length until the evidence improves"),
     ("no source found", "OVERSOLD", "QUARANTINE", "no repository or model was found to check"),
     ("audit CAUTION or unclear licence", "REWRITE", "REWRITE FOR US", "the idea is worth having, the code or its licence is not: write our own"),
     ("source only inferred", "REVERSE ENGINEER", "REWRITE FOR US", "the source was only inferred from search: rebuild the idea from what the post shows"),
+    ("no static audit", "NOT AUDITED", "QUARANTINE", "no static audit ran, so there is nothing to absorb yet: audit it first"),
     ("coverage PARTIAL", "EXTRACT", "ABSORB", "you have part of this: take the missing piece"),
-    ("otherwise", "OK", "ABSORB", "real source, clean static audit, new to you"),
+    ("otherwise", "OK", "ABSORB", "confirmed source, clean static audit, new to you"),
 )
 
 
-def decide_action(level: int, *, blocklisted: bool = False, malware: bool = False, dup_of_have: bool = False,
+def decide_action(level: int | None, *, blocklisted: bool = False, malware: bool = False, dup_of_have: bool = False,
                   source: str = "direct", audit_verdict: str | None = None, licence_ok: bool = True,
-                  coverage: str = "NEW") -> dict:
-    """{"action", "stamp", "rule", "why"} from the decision table. source: "direct", "inferred" or "none"."""
+                  coverage: str = "NEW", unreachable: bool = False, unverified: bool = False) -> dict:
+    """{"action", "stamp", "rule", "why"} from the decision table. source: "direct", "inferred" or "none".
+    audit_verdict is CLEAN, CAUTION or BLOCK, or None when no audit ran: without an audit nothing is ABSORBed.
+    unreachable: the post could not be read. unverified: the repository could not be confirmed or audited."""
+    level = clamp(level)
     hits = {
         "blocklisted": blocklisted,
         "malware": malware,
         "dup_of_have": dup_of_have,
+        "post unreachable": unreachable,
+        "source not confirmed": unverified,
         "level >= 650": level >= BULLSHIT_AT,
         "level >= 350": level >= OVERSOLD_AT,
         "no source found": source == "none",
-        "audit CAUTION or unclear licence": audit_verdict in ("CAUTION", "BLOCK") or not licence_ok,
+        "audit CAUTION or unclear licence": audit_verdict in ("CAUTION", "BLOCK") or (audit_verdict is not None and not licence_ok),
         "source only inferred": source == "inferred",
+        "no static audit": audit_verdict is None,
         "coverage PARTIAL": coverage == "PARTIAL",
         "otherwise": True,
     }

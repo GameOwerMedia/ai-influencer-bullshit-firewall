@@ -32,10 +32,19 @@ def test_decision_table_rows():
     assert d(650)["action"] == "REJECT" and d(650)["stamp"] == "BULLSHIT"
     assert d(350)["action"] == "QUARANTINE" and d(649)["stamp"] == "OVERSOLD"
     assert d(300, source="none")["action"] == "QUARANTINE"
-    assert d(100, audit_verdict="CAUTION")["action"] == "REWRITE FOR US" and d(100, licence_ok=False)["stamp"] == "REWRITE"
+    assert d(100, audit_verdict="CAUTION")["action"] == "REWRITE FOR US"
+    assert d(100, audit_verdict="CLEAN", licence_ok=False)["stamp"] == "REWRITE"
     assert d(50, source="inferred")["stamp"] == "REVERSE ENGINEER"
-    assert d(0, coverage="PARTIAL") ["stamp"] == "EXTRACT" and d(0, coverage="PARTIAL")["action"] == "ABSORB"
-    assert d(0)["stamp"] == "OK" and d(0)["action"] == "ABSORB"
+    assert d(0, coverage="PARTIAL", audit_verdict="CLEAN")["stamp"] == "EXTRACT"
+    assert d(0, coverage="PARTIAL", audit_verdict="CLEAN")["action"] == "ABSORB"
+    assert d(0, audit_verdict="CLEAN")["stamp"] == "OK" and d(0, audit_verdict="CLEAN")["action"] == "ABSORB"
+    # nothing is ABSORBed that no audit has looked at, whatever the coverage
+    assert d(0)["stamp"] == "NOT AUDITED" and d(0)["action"] == "QUARANTINE"
+    assert d(0, coverage="PARTIAL")["action"] == "QUARANTINE"
+    # could not check: QUARANTINE with its own stamp, never an ABSORB, whatever else is clean
+    assert d(None, unreachable=True)["stamp"] == "UNREACHABLE" and d(None, unreachable=True)["action"] == "QUARANTINE"
+    assert d(0, audit_verdict="CLEAN", unverified=True)["stamp"] == "UNVERIFIED"
+    assert d(0, audit_verdict="CLEAN", unverified=True)["action"] == "QUARANTINE"
     # the order matters: a blocklisted repeat of something we have is still BLOCK, malware beats WE HAVE IT
     assert d(999, blocklisted=True, malware=True, dup_of_have=True)["stamp"] == "BLOCK"
     assert d(900, malware=True, dup_of_have=True)["stamp"] == "MALWARE"
@@ -45,8 +54,9 @@ def test_every_meme_stamp_maps_to_an_action_and_matches_the_table():
     S = _load("aibf_score")
     assert set(S.MEME_ACTION.values()) == set(S.ACTIONS)
     assert set(S.MEME_ACTION) == {"BLOCK", "MALWARE", "WE HAVE IT", "BULLSHIT", "OVERSOLD", "REVERSE ENGINEER", "REWRITE", "EXTRACT", "OK"}
+    assert set(S.STATUS_ACTION) == {"UNREACHABLE", "UNVERIFIED", "NOT AUDITED"} and set(S.STATUS_ACTION.values()) == {"QUARANTINE"}
     for _rule, stamp, action, _why in S.DECISION_TABLE:
-        assert S.MEME_ACTION[stamp] == action
+        assert {**S.MEME_ACTION, **S.STATUS_ACTION}[stamp] == action
 
 
 def test_pipeline_reports_action_separately_from_the_verdict(T, tmp_path):
@@ -62,7 +72,8 @@ def test_we_have_it_rejects_without_touching_the_verdict(aibf, T, tmp_path):
     aibf.capabilities_file().write_text(json.dumps({"capabilities": [{"name": "prompt lib", "keywords": ["magic-prompt"]}]}), encoding="utf-8")
     r = T.pipeline(["new tool github.com/example-dev/magic-prompt"], offline=True, out_dir=tmp_path / "o")
     assert r["action"] == "REJECT" and r["action_detail"]["stamp"] == "WE HAVE IT"
-    assert r["verdict"].startswith("LIKELY REAL")
+    # offline nothing confirms that the linked repository exists, so the verdict is not LIKELY REAL
+    assert r["verdict"] == "UNVERIFIABLE"
 
 
 def test_block_report_has_action(aibf, T, tmp_path):

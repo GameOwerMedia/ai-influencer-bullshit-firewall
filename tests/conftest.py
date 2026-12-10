@@ -57,6 +57,12 @@ def _hermetic_dns(monkeypatch):
     monkeypatch.setattr(socket.socket, "connect", connect)
 
 
+@pytest.fixture(autouse=True)
+def _github_off(monkeypatch):
+    """No test asks GitHub (neither the gh CLI nor the API); tests that need an answer replace repo_facts or the opener."""
+    monkeypatch.setenv("AIBF_NO_GH", "1")
+
+
 @pytest.fixture
 def allow_loopback(monkeypatch):
     """Let the guarded opener reach a server on 127.0.0.1 (tests only; the product has no such switch)."""

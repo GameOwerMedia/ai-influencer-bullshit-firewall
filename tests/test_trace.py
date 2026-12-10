@@ -618,7 +618,7 @@ def test_report_flags_stamps(T):
     md = T.render_markdown(r)
     assert "Flags: LINK-BAIT  NO REPO" in md
     r2 = {"bullshit_level": 100, "verdict": "LIKELY REAL", "parts": [],
-          "match": {"candidates": [{"source": "github", "id": "example/tool", "confidence": 0.9, "evidence": []}]},
+          "match": {"candidates": [{"source": "github", "id": "example/tool", "confidence": 0.9, "state": "exists", "evidence": []}]},
           "audit": {"repo": "example/tool", "verdict": "CLEAN", "risk_score": 0}}
     md2 = T.render_markdown(r2)
     assert "REAL REPO FOUND: example/tool" in md2 and "AUDIT: CLEAN" in md2

@@ -111,6 +111,7 @@ def test_provenance_points_and_cap(T):
 
 def test_provenance_is_part_d_of_the_level(T):
     prov = {"points": 70, "signals": [{"signal": "owner account is new", "points": 40}, {"signal": "stars far above forks", "points": 30}]}
-    b = T.bullshit_level("", [{"kind": "github_repo", "value": "o/r"}], [], None, False, provenance=prov)
+    confirmed = [{"source": "github", "id": "o/r", "direct": True, "state": "exists", "confidence": 0.99}]
+    b = T.bullshit_level("", [{"kind": "github_repo", "value": "o/r"}], confirmed, None, False, provenance=prov)
     assert b["bullshit_level"] == 70
     assert b["parts"][0]["part"] == "provenance of the best match"

@@ -158,12 +158,16 @@ no push for a year, archived, no licence, single contributor, binaries without s
 paginated by the Link header, cached for a day, and skipped with `AIBF_NO_GH=1`); E reputation of the posting account
 (each bad verdict weighs 1, OVERSOLD 0.5, fading linearly to 0 over 180 days; 50 points per unit, up to 149). Floors: malware
 in code lifts the level to at least 900, a blocklisted source or account sets it to 999. Verdicts: BULLSHIT from 650,
-OVERSOLD from 350, LIKELY REAL when a direct link or a confident match exists, otherwise UNVERIFIABLE; UNREACHABLE
-when the site blocked and no text was given.
+OVERSOLD from 350, LIKELY REAL when the repository behind a direct link or a confident match was confirmed to exist
+(a GitHub or Hugging Face answer, a search hit, or a fetched and extracted archive), otherwise UNVERIFIABLE (offline, a 404,
+a rate limit, a refused quarantine: the report says which; no points are added for the missing source); UNREACHABLE when the
+site blocked and no text was given, with no level at all.
 
 **Action.** Separate from the verdict, from a decision table (first match wins): blocklist, malware, already have it
-(`capabilities.json` coverage HAVE), or BULLSHIT band -> REJECT; OVERSOLD band or no source -> QUARANTINE; audit CAUTION,
-unclear licence or a source only inferred -> REWRITE FOR US; coverage PARTIAL or a clean, new, real source -> ABSORB.
+(`capabilities.json` coverage HAVE), or BULLSHIT band -> REJECT; an unreadable post, a source that could not be confirmed or
+audited, or no audit at all -> QUARANTINE (stamps UNREACHABLE, UNVERIFIED, NOT AUDITED); OVERSOLD band or no source ->
+QUARANTINE; audit CAUTION, unclear licence on an audited repository or a source only inferred -> REWRITE FOR US; coverage
+PARTIAL or a clean, new, confirmed source -> ABSORB. Nothing is ABSORBed that no audit has looked at.
 An account with a decayed reputation score of 3 or more gets a cheap pass (page text and clues only) unless `--full`.
 
 ## Figures

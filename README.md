@@ -44,7 +44,7 @@ You get a **BULLSHIT LEVEL from 0 to 999**, built from named parts, each with it
 | no repository or model found behind the post | 300 (50 if the source was only inferred from search) |
 | code signals of the best match (5 x audit risk); provenance of the repository and its owner; reputation of the posting account | up to 500; up to 150; up to 149 |
 
-The parts can add up past 999, so 999 is a real cap. Verdicts: **BULLSHIT** from 650, **OVERSOLD** from 350, **LIKELY REAL**, **UNVERIFIABLE**, **UNREACHABLE**; malware in code lifts the level to at least 900 and a blocklist hit sets it to 999. Next to the verdict (is the post true?) the report gives an action (what to do with it): **REJECT**, **QUARANTINE**, **REWRITE FOR US** or **ABSORB** ([decision table](#score-verdict-and-action)). The report starts with flag stamps: `LINK-BAIT`, `NO REPO`, `REAL REPO FOUND: <owner/name>` and the audit verdict. The example above uses fictional data. It is a score from heuristics, not a ruling on a person: check the cited evidence before you repeat it.
+The parts can add up past 999, so 999 is a real cap. Verdicts: **BULLSHIT** from 650, **OVERSOLD** from 350, **LIKELY REAL**, **UNVERIFIABLE**, **UNREACHABLE**; malware in code lifts the level to at least 900 and a blocklist hit sets it to 999. Next to the verdict (is the post true?) the report gives an action (what to do with it): **REJECT**, **QUARANTINE**, **REWRITE FOR US** or **ABSORB** ([decision table](#score-verdict-and-action)). The report starts with flag stamps: `LINK-BAIT`, `NO REPO`, `REAL REPO FOUND: <owner/name>` (only after the repository was confirmed to exist), `UNVERIFIED: <reason>` and the audit verdict. The example above uses fictional data. It is a score from heuristics, not a ruling on a person: check the cited evidence before you repeat it.
 
 ## Field guide to AI hype
 
@@ -420,13 +420,18 @@ The verdict says whether the post is true. The **action** says what to do with w
 | source or account on the blocklist | BLOCK | REJECT |
 | malware patterns in code | MALWARE | REJECT |
 | `capabilities.json` says you already have it (`dup_of_have`) | WE HAVE IT | REJECT |
+| the post could not be read | UNREACHABLE | QUARANTINE |
+| the repository behind the post could not be confirmed, or its audit could not be completed | UNVERIFIED | QUARANTINE |
 | level 650 or more | BULLSHIT | REJECT |
 | level 350 or more | OVERSOLD | QUARANTINE |
 | no repository or model found | OVERSOLD | QUARANTINE |
-| audit CAUTION or no recognised licence | REWRITE | REWRITE FOR US |
+| audit CAUTION, or no recognised licence on an audited repository | REWRITE | REWRITE FOR US |
 | source only inferred from search | REVERSE ENGINEER | REWRITE FOR US |
+| no static audit ran | NOT AUDITED | QUARANTINE |
 | coverage PARTIAL | EXTRACT | ABSORB |
-| otherwise | OK | ABSORB |
+| otherwise (confirmed source, clean audit, new to you) | OK | ABSORB |
+
+**What "found" means.** A repository link in a post is a string until GitHub (or a Hugging Face API call) returns the repository, or its source archive is fetched and extracted. Offline, a 404, a rate limit, a refused quarantine (for example a repository over the size cap) or any other failure to check gives the verdict **UNVERIFIABLE** with the reason in the report, the flag `UNVERIFIED: <reason>` instead of `REAL REPO FOUND`, no points for the missing source, and never ABSORB. A post that could not be read at all is **UNREACHABLE** and has no level (`bullshit_level` is `null`, printed as "not scored"): a failed fetch is not evidence about the post. The `UNREACHABLE`, `UNVERIFIED` and `NOT AUDITED` stamps have no meme.
 
 The action is written to `report.json` (`action`, `action_detail`), to `report.md`, to the MCP result and, with `aibf check --record`, to the ledger. An account whose decayed reputation score reaches 3 gets a cheap pass (page text and clues only, no clip, frames, OCR, screenshots or audit); `--full` runs every step. `aibf accounts scores|forgive|ban` reads and edits reputation; bans go to `blocklist.local.json`, and any blocklist accepts an `accounts` key. GitHub answers are paginated (Link header) and cached for a day (`AIBF_GH_CACHE_TTL`); `AIBF_NO_GH=1` turns every GitHub call off.
 ```bash

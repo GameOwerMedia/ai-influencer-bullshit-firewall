@@ -1375,7 +1375,14 @@ def gh_api(path: str) -> dict | None:
     return out
 
 
+# Why the last live GitHub call for a path gave no data: "not_found" (HTTP 404), "rate_limited" (403/429), "http_<n>",
+# "unreachable: <error>". repo_facts reads it, so "the repository does not exist" is never confused with "GitHub could
+# not be asked".
+_GH_STATUS: dict[str, str] = {}
+
+
 def _gh_api_live(path: str) -> dict | None:
+    _GH_STATUS.pop(path, None)
     if which("gh"):
         code, out, _ = run(["gh", "api", path], 60)
         if code == 0:
@@ -1387,9 +1394,12 @@ def _gh_api_live(path: str) -> dict | None:
         req = urllib.request.Request(f"https://api.github.com/{path}", headers=_gh_headers())
         with _OPENER.open(req, timeout=30) as r:
             return json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        e.close()
+        _GH_STATUS[path] = "not_found" if e.code == 404 else ("rate_limited" if e.code in (403, 429) else f"http_{e.code}")
+        return None
     except Exception as e:
-        if isinstance(e, urllib.error.HTTPError):
-            e.close()
+        _GH_STATUS[path] = f"unreachable: {type(e).__name__}"
         return None
 
 
@@ -1430,12 +1440,25 @@ def gh_api_pages(path: str, max_pages: int = GH_MAX_PAGES, opener=None) -> list 
 
 
 def repo_facts(slug: str) -> dict:
+    """GitHub facts for owner/name. "state" says what the answer is worth: "exists" (GitHub returned the repository),
+    "missing" (GitHub answered 404) or "unknown" (GitHub was not asked or could not answer; "reason" says why).
+    Only "exists" counts as a repository found."""
     if gh_disabled():
-        return {"repo": slug, "exists": False, "skipped": "AIBF_NO_GH is set: GitHub was not asked"}
+        return {"repo": slug, "exists": False, "state": "unknown", "reason": "AIBF_NO_GH is set: GitHub was not asked",
+                "skipped": "AIBF_NO_GH is set: GitHub was not asked"}
     r = gh_api(f"repos/{slug}")
     if not r or "full_name" not in r:
-        return {"repo": slug, "exists": False}
-    facts = {"repo": r["full_name"], "exists": True, "url": r["html_url"], "description": r.get("description"),
+        st = _GH_STATUS.get(f"repos/{slug}", "")
+        if st == "not_found":
+            return {"repo": slug, "exists": False, "state": "missing", "reason": "GitHub answered 404: no such public repository"}
+        if st == "rate_limited":
+            why = "GitHub refused the request (HTTP 403 or 429, rate limit); set GITHUB_TOKEN to raise the limit"
+        elif st:
+            why = f"GitHub could not be asked ({st})"
+        else:
+            why = "GitHub gave no answer"
+        return {"repo": slug, "exists": False, "state": "unknown", "reason": why}
+    facts = {"repo": r["full_name"], "exists": True, "state": "exists", "url": r["html_url"], "description": r.get("description"),
              "stars": r.get("stargazers_count"), "forks": r.get("forks_count"),
              "open_issues": r.get("open_issues_count"), "license": (r.get("license") or {}).get("spdx_id"),
              "created": (r.get("created_at") or "")[:10], "pushed": (r.get("pushed_at") or "")[:10],

@@ -166,6 +166,7 @@ def test_parse_repo_rejects(aibf, bad):
 
 def test_search_query_cannot_become_a_flag(aibf, monkeypatch, capsys):
     seen = []
+    monkeypatch.delenv("AIBF_NO_GH", raising=False)
     monkeypatch.setattr(aibf, "which", lambda name: "gh" if name == "gh" else None)
     monkeypatch.setattr(aibf, "run", lambda cmd, timeout=600, cwd=None, env=None: seen.append(cmd) or (0, "[]", ""))
     monkeypatch.setattr(aibf, "gh_api", lambda path: {})

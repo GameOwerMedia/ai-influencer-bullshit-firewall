@@ -660,17 +660,23 @@ def search_terms(clues: list[dict], limit: int = 5) -> list[str]:
 
 # ============================================================== matching
 
-def _http_json(url: str, headers: dict | None = None, timeout: float = 20):
+def _http_json_status(url: str, headers: dict | None = None, timeout: float = 20):
+    """(data, status): status is "ok", "not_found" (HTTP 404) or a short reason the answer is missing."""
     if urllib.parse.urlsplit(url).scheme.lower() not in ("http", "https"):
-        return None
+        return None, "not an http(s) URL"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": E.API_UA, **(headers or {})})
         with E._OPENER.open(req, timeout=timeout) as r:
-            return json.loads(r.read(MAX_PAGE_BYTES).decode("utf-8", "replace"))
+            return json.loads(r.read(MAX_PAGE_BYTES).decode("utf-8", "replace")), "ok"
+    except urllib.error.HTTPError as e:
+        e.close()
+        return None, "not_found" if e.code == 404 else f"HTTP {e.code}"
     except Exception as e:
-        if isinstance(e, urllib.error.HTTPError):
-            e.close()
-        return None
+        return None, f"{type(e).__name__}"
+
+
+def _http_json(url: str, headers: dict | None = None, timeout: float = 20):
+    return _http_json_status(url, headers, timeout)[0]
 
 
 def github_search(term: str, limit: int = 5) -> list[dict]:
@@ -761,16 +767,30 @@ def _norm_name(s: str) -> str:
 
 def rank_candidates(clues: list[dict], results_by_term: dict[str, list[dict]]) -> list[dict]:
     """Score candidates by which clue matched where: exact repo slug in the post beats a name similarity."""
+    # "state" says whether the repository is known to exist: "unchecked" for a link that was only read in the post,
+    # "exists" once an API answer (a search hit here, GitHub's repository call in confirm_candidates) returned it.
+    # A string in a post is not a repository.
     cands: dict[str, dict] = {}
     direct = {c["value"].lower(): c for c in clues if c["kind"] == "github_repo"}
     for slug, c in direct.items():
-        cands["github:" + slug] = {"source": "github", "id": slug, "url": f"https://github.com/{slug}", "score": 0,
-                                   "evidence": [f"link in {', '.join(c['sources'])}: github.com/{slug}"]}
+        cands["github:" + slug] = {"source": "github", "id": slug, "url": f"https://github.com/{slug}", "score": 0, "direct": True,
+                                   "state": "unchecked", "evidence": [f"link in {', '.join(c['sources'])}: github.com/{slug}"]}
         cands["github:" + slug]["score"] += 60 + 4 * c["score"]
+    for c in clues:
+        if c["kind"] != "huggingface":
+            continue
+        hid = c["value"]
+        cands["huggingface:" + hid.lower()] = {"source": "huggingface", "id": hid, "url": f"https://huggingface.co/{hid}", "direct": True,
+                                               "state": "unchecked", "score": 50 + 4 * c["score"],
+                                               "evidence": [f"link in {', '.join(c['sources'])}: huggingface.co/{hid}"]}
     for term, rows in results_by_term.items():
         for r in rows:
             key = r["source"].split("-")[0] + ":" + r["id"].lower()
-            c = cands.setdefault(key, {"source": r["source"], "id": r["id"], "url": r.get("url"), "score": 0, "evidence": []})
+            c = cands.setdefault(key, {"source": r["source"], "id": r["id"], "url": r.get("url"), "score": 0, "state": "unchecked",
+                                       "evidence": []})
+            if not r["source"].startswith("web"):
+                c["state"] = "exists"
+                c.pop("reason", None)
             name = r["id"].rstrip("/").split("/")[-1]
             nt, nn = _norm_name(term), _norm_name(name)
             if nt and nt == nn:
@@ -794,6 +814,50 @@ def rank_candidates(clues: list[dict], results_by_term: dict[str, list[dict]]) -
         c["evidence"] = list(dict.fromkeys(c["evidence"]))[:6]
         out.append(c)
     return sorted(out, key=lambda c: -c["score"])
+
+
+def _set_state(c: dict, state: str, reason: str = "") -> None:
+    c["state"] = state
+    if reason:
+        c["reason"] = reason
+    else:
+        c.pop("reason", None)
+
+
+def confirm_candidates(candidates: list[dict], offline: bool = False, limit: int = 3, facts_out: dict | None = None) -> list[dict]:
+    """Ask the host whether each linked repository exists (GitHub's repository call, the Hugging Face API). A link in a
+    post is a string, not a repository: only an answer that returns the repository sets state "exists". A 404 sets
+    "missing"; offline, a rate limit or any other failure sets "unknown" with the reason. Search hits are already
+    "exists". Returns the candidates."""
+    for c in candidates[:limit]:
+        if not c.get("direct") or c.get("state") not in (None, "unchecked", "unknown"):
+            continue
+        if offline:
+            _set_state(c, "unknown", "offline: the repository was not looked up")
+        elif c["source"].startswith("github"):
+            try:
+                slug = E.parse_repo(c["id"])
+            except SystemExit:
+                _set_state(c, "unknown", "not a valid GitHub repository name")
+                continue
+            f = E.repo_facts(slug)
+            if facts_out is not None:
+                facts_out[slug.lower()] = f
+            _set_state(c, "exists" if f.get("exists") else f.get("state", "unknown"), "" if f.get("exists") else f.get("reason", ""))
+        elif c["source"].startswith("huggingface"):
+            if E.blocked(c["url"] or ""):
+                _set_state(c, "unknown", "on the blocklist")
+                continue
+            data, st = _http_json_status("https://huggingface.co/api/" + (c["id"] if c["id"].split("/")[0] in ("spaces", "datasets") else "models/" + c["id"]))
+            if isinstance(data, dict) and data.get("id"):
+                _set_state(c, "exists")
+            elif st == "not_found":
+                _set_state(c, "missing", "Hugging Face answered 404: no such repository")
+            else:
+                _set_state(c, "unknown", f"Hugging Face could not be asked ({st})")
+        else:
+            _set_state(c, "unknown", "no way to check this kind of link")
+    return candidates
 
 
 def match(clues: list[dict], offline: bool = False, limit_terms: int = 4) -> dict:
@@ -1221,19 +1285,48 @@ S = E._sibling("score")
 LEVEL_MAX = S.LEVEL_MAX  # 999, the top of the BULLSHIT LEVEL scale; every number of the scale lives in aibf_score.py
 
 
+def source_status(clues: list[dict], candidates: list[dict], audit_failure: str | None = None) -> tuple[str | None, str]:
+    """(kind, reason) when the source behind the post is not confirmed, else (None, ""). kind is "source" (the repository
+    linked in the post is not known to exist: not looked up, offline, 404, rate limited) or "audit" (it exists but the
+    quarantine or the audit could not be completed). A link in a post is a string until an API answer returns it."""
+    if any(c["kind"] in ("github_repo", "huggingface") for c in clues):
+        best = next((c for c in candidates if c.get("direct")), None)
+        if best is None:
+            return "source", "the repository linked in the post was not looked up"
+        if best.get("state") != "exists":
+            return "source", f"{best['id']}: {best.get('reason') or 'not confirmed to exist'}"
+    if audit_failure:
+        return "audit", audit_failure
+    return None, ""
+
+
 def bullshit_level(post_text: str, clues: list[dict], candidates: list[dict], audit: dict | None, blocked_site: bool,
-                   provenance: dict | None = None, reputation: dict | None = None, blocklisted: str | None = None) -> dict:
-    """0..999, a meme scale built from named parts (aibf_score.py) so every point can be explained."""
+                   provenance: dict | None = None, reputation: dict | None = None, blocklisted: str | None = None,
+                   audit_failure: str | None = None) -> dict:
+    """0..999, a meme scale built from named parts (aibf_score.py) so every point can be explained.
+    A post that could not be read is not scored at all (level None, verdict UNREACHABLE): failing to fetch is not
+    evidence about the post. A repository that could not be confirmed adds no points and no REAL verdict: UNVERIFIABLE."""
+    if blocked_site and not (post_text or "").strip() and not blocklisted:
+        return {"bullshit_level": None, "scale_max": LEVEL_MAX, "verdict": "UNREACHABLE",
+                "parts": [{"part": "post could not be read: not scored", "points": 0,
+                           "evidence": ["no text, no clip and no screenshot came back; paste the post text or attach a screenshot"]}]}
     parts = []
     bait = sorted({m.group(0).strip()[:60] for m in BAIT_RX.finditer(post_text or "")})
     if bait:
         parts.append({"part": "bait phrasing in the post", "points": S.bait_points(len(bait)), "evidence": bait[:4]})
     direct = [c for c in clues if c["kind"] in ("github_repo", "huggingface")]
     top = candidates[0] if candidates else None
-    if not direct and not (top and top["confidence"] >= 0.35):
+    kind, why = source_status(clues, candidates, audit_failure)
+    if direct:
+        pass  # a confirmed link adds nothing; an unconfirmed one is reported below, without points either way
+    elif not (top and top["confidence"] >= 0.35):
         parts.append({"part": "no repository or model found behind the post", "points": S.source_points("none"), "evidence": []})
-    elif not direct:
+    else:
         parts.append({"part": "source only inferred from search, no direct link", "points": S.source_points("inferred"), "evidence": [top["id"]]})
+    if kind == "source":
+        parts.append({"part": "source not confirmed", "points": 0, "evidence": [why]})
+    elif kind == "audit":
+        parts.append({"part": "audit did not complete", "points": 0, "evidence": [why]})
     if audit:
         risk = audit.get("code_risk", audit.get("risk_score", 0))
         if risk:
@@ -1255,12 +1348,12 @@ def bullshit_level(post_text: str, clues: list[dict], candidates: list[dict], au
         parts.append({"part": f"{f} floor: the level is at least {total}", "points": total - summed, "evidence": ev})
     verdict = S.band(total)
     if verdict is None:
-        if direct or (top and top["confidence"] >= 0.6):
+        if kind:
+            verdict = "UNVERIFIABLE"
+        elif direct or (top and top["confidence"] >= 0.6 and top.get("state") == "exists"):
             verdict = "LIKELY REAL (check the evidence)"
         else:
             verdict = "UNVERIFIABLE"
-    if blocked_site and not post_text:
-        verdict = "UNREACHABLE"
     out = {"bullshit_level": total, "scale_max": LEVEL_MAX, "verdict": verdict, "parts": parts}
     if floors:
         out["floors"] = floors
@@ -1623,40 +1716,60 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
     report["coverage"] = E.coverage(E.auto_keywords(report))
     report["dup_of_have"] = report["coverage"]["status"] == "HAVE"
 
-    # 6. audit the best GitHub candidate if asked and possible
+    # 6. confirm the repository exists, then audit the best GitHub candidate if asked and possible.
+    #    A link in the post is a string: it counts as a repository only after GitHub (or a fetched archive) says so.
     audit = None
     facts = None
     quarantine_path = None
+    audit_failure = None
+    facts_by_slug: dict[str, dict] = {}
+    confirm_candidates(m["candidates"], offline, facts_out=facts_by_slug)
     top_gh = next((c for c in m["candidates"] if c["source"].startswith("github") and c["confidence"] >= 0.35), None)
-    if do_audit and top_gh and not offline:
+    if top_gh and not offline:
+        slug = E.parse_repo(top_gh["id"])
+        facts = facts_by_slug.get(slug.lower()) or E.repo_facts(slug)
+        if facts.get("exists"):
+            _set_state(top_gh, "exists")
+        elif top_gh.get("state") != "exists":  # a search hit already proved it exists; otherwise keep GitHub's answer
+            _set_state(top_gh, facts.get("state", "unknown"), facts.get("reason", ""))
+    if do_audit and top_gh and not offline and top_gh.get("state") != "missing":
         try:
             # FETCH + EXTRACT: source archive from codeload.github.com, safe extraction, read-only. No git.
             q, qmeta = E.quarantine_fetch(top_gh["id"])
             quarantine_path = q
-            facts = E.repo_facts(E.parse_repo(top_gh["id"]))  # GitHub metadata, still in the FETCH phase
+            if top_gh.get("state") != "exists":
+                _set_state(top_gh, "exists")  # the archive was fetched and extracted, so the repository exists
+                top_gh["confirmed_by"] = "archive"
             # ANALYZE: network-free phase (socket guard on), static only.
             audit = E.analyze_quarantine(q, sandbox, deep=True, facts=facts)
             audit["repo"] = E.parse_repo(top_gh["id"])
             audit["quarantine"] = qmeta
         except SystemExit as e:
-            report["notes"].append(str(e))
+            audit_failure = str(e)
+            report["notes"].append(audit_failure)
     report["audit"] = None if audit is None else {k: audit[k] for k in ("repo", "verdict", "risk_score", "code_risk", "categories", "trust_signals", "endpoints", "executed", "note") if k in audit}
 
     # 7. provenance of the best match (GitHub facts gathered in the FETCH phase above)
-    prov = provenance(facts, audit) if facts else None
+    prov = provenance(facts, audit) if facts and facts.get("exists") else None
     if prov is not None:
         report["provenance"] = prov
 
     # 8. level
     rep_part = {"points": rep["points"], "summary": rep["summary"]} if rep and rep["points"] else None
-    lvl = bullshit_level(post_text, clues, m["candidates"], audit, blocked_site, provenance=prov, reputation=rep_part)
+    lvl = bullshit_level(post_text, clues, m["candidates"], audit, blocked_site, provenance=prov, reputation=rep_part,
+                         audit_failure=audit_failure)
     report.update(lvl)
     if blocked_site and not post_text.strip():
-        report["status"] = "BLOCKED_BY_SITE"
-        report["ask_user"] = "The site did not give the post without a login or check. Paste the post text (aibf check --caption \"...\") or attach a screenshot."
-        hint = (report.get("fetch") or {}).get("hint") or (report.get("shots") or {}).get("hint")
-        if hint:
-            report["ask_user"] += " " + hint
+        if (report.get("fetch") or {}).get("status") == "REFUSED":
+            report["status"] = "REFUSED"
+            report["ask_user"] = (f"This address is not on the public internet ({report['fetch'].get('reason')}), so it was not fetched. "
+                                  "Paste the post text (aibf check --caption \"...\") or attach a screenshot.")
+        else:
+            report["status"] = "BLOCKED_BY_SITE"
+            report["ask_user"] = "The site did not give the post without a login or check. Paste the post text (aibf check --caption \"...\") or attach a screenshot."
+            hint = (report.get("fetch") or {}).get("hint") or (report.get("shots") or {}).get("hint")
+            if hint:
+                report["ask_user"] += " " + hint
     else:
         report["status"] = "OK"
     _set_action(report, action_for(report, audit, facts))
@@ -1693,7 +1806,7 @@ def cross_exam_stage(report: dict, d: Path, sources: dict, clues: list, candidat
     """After the deterministic pipeline: two judges from different model families check the same evidence.
     The deterministic level, verdict and audit are not changed by it."""
     X = E._sibling("crossexam")
-    if report.get("status") == "BLOCKED_BY_SITE" and not any((v or "").strip() for v in sources.values()):
+    if report.get("status") in ("BLOCKED_BY_SITE", "REFUSED") and not any((v or "").strip() for v in sources.values()):
         report["cross_exam"] = X.skipped_result("the post could not be read, so there is no evidence to judge")
         return
     evidence = X.build_evidence(report, sources, clues, candidates, audit, _readme_excerpt(quarantine_path))
@@ -1727,13 +1840,16 @@ def action_for(report: dict, audit: dict | None, facts: dict | None) -> dict:
     names = [p.get("part", "") for p in report.get("parts") or []]
     source = "none" if any(n.startswith("no repository") for n in names) else (
         "inferred" if any(n.startswith("source only inferred") for n in names) else "direct")
-    lic = (facts or {}).get("license") if (facts or {}).get("exists") else "unknown"
-    return S.decide_action(int(report.get("bullshit_level") or 0),
+    # Unknown facts are not a free licence: with no GitHub answer the licence counts as unclear.
+    licence_ok = bool((facts or {}).get("exists")) and (facts or {}).get("license") not in (None, "NOASSERTION")
+    return S.decide_action(report.get("bullshit_level"),
                            blocklisted="blocklist" in (report.get("floors") or []),
                            malware="malware" in (report.get("floors") or []) or (bool(audit) and S.is_malware(audit.get("categories"))),
                            dup_of_have=bool(report.get("dup_of_have")), source=source,
-                           audit_verdict=(audit or {}).get("verdict"), licence_ok=lic not in (None, "NOASSERTION"),
-                           coverage=(report.get("coverage") or {}).get("status") or "NEW")
+                           audit_verdict=(audit or {}).get("verdict"), licence_ok=licence_ok,
+                           coverage=(report.get("coverage") or {}).get("status") or "NEW",
+                           unreachable=report.get("verdict") == "UNREACHABLE",
+                           unverified=any(n.startswith(("source not confirmed", "audit did not complete")) for n in names))
 
 
 def ledger_entry(report: dict, url: str | None = None) -> dict:
@@ -1758,7 +1874,10 @@ def report_flags(r: dict) -> list[str]:
     if any(n.startswith("no repository") for n in names):
         out.append("NO REPO")
     cands = (r.get("match") or {}).get("candidates") or []
-    if cands and not any(n.startswith("no repository") for n in names):
+    unconfirmed = [p for p in r.get("parts") or [] if p.get("part", "").startswith(("source not confirmed", "audit did not complete"))]
+    if unconfirmed:
+        out.append("UNVERIFIED: " + "; ".join(str(x) for x in unconfirmed[0].get("evidence") or [])[:160])
+    elif cands and not any(n.startswith("no repository") for n in names) and cands[0].get("state") == "exists":
         out.append("REAL REPO FOUND: " + str(cands[0].get("id")))
     a = r.get("audit")
     if a and a.get("verdict"):
@@ -1770,8 +1889,12 @@ def report_flags(r: dict) -> list[str]:
 
 
 def closing_stamp(r: dict) -> str:
-    """Closing line of the report when the post is link-bait."""
-    if any(p.get("part", "").startswith("bait phrasing") for p in r.get("parts") or []):
+    """Closing line of the report when the post is link-bait. It points at "the actual repo", so it is left off when no
+    repository was confirmed."""
+    parts = [p.get("part", "") for p in r.get("parts") or []]
+    if any(x.startswith(("source not confirmed", "audit did not complete")) for x in parts) or r.get("verdict") == "UNREACHABLE":
+        return ""
+    if any(x.startswith("bait phrasing") for x in parts):
         return "F*** YOU. HERE'S THE ACTUAL REPO."
     return ""
 
@@ -1783,13 +1906,16 @@ def render_markdown(r: dict) -> str:
         return (f"# AIBF report\n\n**BULLSHIT LEVEL: {r.get('bullshit_level', LEVEL_MAX)} / {LEVEL_MAX}**. "
                 f"{note if note.startswith('BLOCK') else 'BLOCK: ' + note}\n\n"
                 f"Action: **{r.get('action') or 'REJECT'}** (BLOCK)\n")
-    L.append(f"**BULLSHIT LEVEL: {r.get('bullshit_level', 0)} / {LEVEL_MAX}**. Verdict: **{r.get('verdict')}**")
+    if r.get("bullshit_level") is None and r.get("verdict") == "UNREACHABLE":
+        L.append(f"**BULLSHIT LEVEL: not scored**. Verdict: **{r.get('verdict')}**. The post could not be read; a failed fetch is not evidence about it.")
+    else:
+        L.append(f"**BULLSHIT LEVEL: {r.get('bullshit_level', 0)} / {LEVEL_MAX}**. Verdict: **{r.get('verdict')}**")
     L.append("")
     if r.get("action"):
         ad = r.get("action_detail") or {}
         L += [f"Action: **{r['action']}** ({ad.get('stamp', '')}: {ad.get('why', '')}). The action is what to do with it; the verdict above is whether the post is true.", ""]
-    if r.get("status") == "BLOCKED_BY_SITE":
-        L += ["BLOCKED_BY_SITE. " + r.get("ask_user", ""), ""]
+    if r.get("status") in ("BLOCKED_BY_SITE", "REFUSED"):
+        L += [f"{r['status']}. " + r.get("ask_user", ""), ""]
     flags = report_flags(r)
     if flags:
         L += ["Flags: " + "  ".join(flags), ""]

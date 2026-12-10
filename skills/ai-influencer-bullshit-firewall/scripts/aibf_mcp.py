@@ -31,7 +31,7 @@ def _load(name: str):
 
 def check_post(url: str | None = None, text: str | None = None, browser: str = "auto", stealth: bool = False,
                offline: bool = False, audit: bool = True, cross_exam: bool = False) -> dict:
-    """Run the one-link pipeline. Returns {"report", "markdown", "bullshit_level" (0-999), "verdict", "action"}."""
+    """Run the one-link pipeline. Returns {"report", "markdown", "bullshit_level" (0-999, or None when the post could not be read), "verdict", "action"}."""
     inputs = [x for x in (url, text) if x and x.strip()]
     if not inputs:
         return {"error": "give url or text"}
@@ -63,8 +63,8 @@ def build_server():
     @server.tool(name="check_post",
                  description=("Check a hyped AI-tool post (URL or pasted text). Returns the AIBF report as JSON and as "
                               "markdown: BULLSHIT LEVEL 0-999, verdict, action (REJECT / QUARANTINE / REWRITE FOR US / ABSORB), "
-                              "flags (LINK-BAIT, NO REPO, REAL REPO FOUND, AUDIT), the real "
-                              "repository and a static quarantine audit. Read-only. cross_exam=true adds a cross-examination by two judges from "
+                              "flags (LINK-BAIT, NO REPO, REAL REPO FOUND only after the repository was confirmed to exist, UNVERIFIED, AUDIT), the real "
+                              "repository and a static quarantine audit. A post that could not be read has no level (null) and the verdict UNREACHABLE. Read-only. cross_exam=true adds a cross-examination by two judges from "
                               "different model families (needs AIBF_JUDGE_A and AIBF_JUDGE_B plus provider keys in the server environment; "
                               "skipped with a notice otherwise)."))
     def _check_post(url: str | None = None, text: str | None = None, browser: str = "auto", stealth: bool = False,
