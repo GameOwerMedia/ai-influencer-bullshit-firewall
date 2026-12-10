@@ -1,0 +1,16 @@
+{
+ "batchcomplete": true,
+ "query": {
+  "pages": [
+   {
+    "pageid": 2,
+    "title": "Harbour (disambiguation)",
+    "extract": "Harbour may refer to:",
+    "fullurl": "https://en.wikipedia.org/wiki/Harbour_(disambiguation)",
+    "pageprops": {
+     "disambiguation": ""
+    }
+   }
+  ]
+ }
+}

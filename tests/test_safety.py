@@ -206,6 +206,7 @@ def test_redirect_to_a_private_address_is_refused_and_never_requested(S, aibf, l
 
     monkeypatch.setattr(socket, "getaddrinfo", gai)
     monkeypatch.setattr(socket, "socket", ToTestServer)
+    monkeypatch.setattr(S, "ALLOWED_PORTS", (80, 443, port))   # the test server's own port; the redirect is what is under test
     with pytest.raises(urllib.error.URLError) as e:
         aibf._OPENER.open(f"http://front.example.com:{port}/start", timeout=5)
     assert "non-public" in str(e.value)
@@ -344,3 +345,23 @@ def test_deep_audit_does_not_follow_a_junction(aibf, tmp_path):
         pytest.skip("cannot create a directory link here")
     a = T.deep_audit(root)
     assert "crypto_miner" not in a["categories"] and "typosquatting" not in a["categories"], a["categories"]
+
+
+# ------------------------------------------------------------------ one policy for every fetcher (phase 2)
+
+@pytest.mark.parametrize("url", ["http://example.com:8080/x", "https://example.com:8443/x", "http://example.com:22/"])
+def test_only_ports_80_and_443_are_fetched(S, url):
+    assert "port" in S.url_problem(url) and "port" in S.url_syntax_problem(url)
+
+
+def test_the_contract_fetcher_and_the_opener_share_one_address_policy(S):
+    """aibf_netfetch (used by the research and reader modules) delegates to aibf_safety: same table, same ports."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("aibf_netfetch", SCRIPTS / "aibf_netfetch.py")
+    nf = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(nf)
+    for ip in REFUSED:
+        assert bool(nf.address_problem(ip)) == bool(S.address_problem(ip)) is True, ip
+    for ip in PUBLIC:
+        assert nf.address_problem(ip) is None and S.address_problem(ip) is None, ip
+    assert nf.url_problem("http://example.com:8080/") == S.url_syntax_problem("http://example.com:8080/")

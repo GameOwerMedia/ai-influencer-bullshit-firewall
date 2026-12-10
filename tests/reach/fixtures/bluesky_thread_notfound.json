@@ -1,0 +1,7 @@
+{
+ "thread": {
+  "$type": "app.bsky.feed.defs#notFoundPost",
+  "uri": "at://did:plc:abcdefghijklmnopqrstuvwx/app.bsky.feed.post/3kabcdefghij2",
+  "notFound": true
+ }
+}

@@ -25,6 +25,7 @@ _BLOCKED_V4 = tuple(ipaddress.ip_network(n) for n in (
     "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24",
     "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24",
     "224.0.0.0/4", "240.0.0.0/4"))
+_CGNAT = ipaddress.ip_network("100.64.0.0/10")
 _GLOBAL_UNICAST_V6 = ipaddress.ip_network("2000::/3")
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 _NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
@@ -70,7 +71,9 @@ def address_problem(text: str) -> str | None:
             return f"{ip} is outside the global unicast range"
     else:
         if any(ip in net for net in _BLOCKED_V4):
-            return f"{ip} is a private, loopback, link-local, shared (100.64.0.0/10), reserved or documentation address"
+            if ip in _CGNAT:
+                return f"{ip} is a carrier-grade NAT (shared, 100.64.0.0/10) address"
+            return f"{ip} is a private, loopback, link-local, reserved or documentation address"
     if (not ip.is_global or ip.is_multicast or ip.is_reserved or ip.is_unspecified or ip.is_loopback
             or ip.is_link_local or ip.is_private):
         return f"{ip} is not a globally routable address"
@@ -96,6 +99,8 @@ def guarded_create_connection(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, s
     """socket.create_connection that connects only to addresses that passed address_problem.
     It resolves once and connects to those same addresses, so a DNS answer cannot change in between."""
     host, port = address
+    if port not in ALLOWED_PORTS and not ALLOW_NON_PUBLIC:
+        raise RefusedAddress(f"port {port} is not allowed (80 and 443 only)")
     infos = resolve_public(host, port)
     last: OSError | None = None
     for family, socktype, proto, _canon, sockaddr in infos:
@@ -113,22 +118,46 @@ def guarded_create_connection(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, s
     raise last or OSError(f"{host}: could not connect")
 
 
+ALLOWED_PORTS = (80, 443)
+
+
+def url_syntax_problem(url) -> str | None:
+    """String-level checks of a URL, no DNS: http(s) only, no credentials, a host, no control characters, only ports
+    80 and 443. The one place that decides what a fetchable URL looks like (the contract fetcher of the research
+    and reader modules uses it too)."""
+    if not isinstance(url, str) or not url or len(url) > 2048:
+        return "empty or over-long URL"
+    if any(ord(c) < 33 or ord(c) == 127 for c in url):
+        return "control characters or spaces in the URL"
+    try:
+        u = urllib.parse.urlsplit(url)
+        port = u.port
+    except ValueError:
+        return "malformed URL"
+    if u.scheme not in ("http", "https"):
+        return f"scheme {u.scheme or '(none)'!r} is not allowed"
+    if not u.hostname:
+        return "no host in the URL"
+    if u.username is not None or u.password is not None:
+        return "credentials in the URL are not allowed"
+    if port is not None and port not in ALLOWED_PORTS and not ALLOW_NON_PUBLIC:
+        return f"port {port} is not allowed"
+    return None
+
+
 def url_problem(url: str) -> str | None:
-    """None when a URL may be fetched, else why not: http(s) only, no credentials, public addresses only.
-    For fetchers that resolve the host themselves (yt-dlp, a browser, an external command); the check has a
+    """None when a URL may be fetched, else why not: http(s) only, no credentials, ports 80 and 443, public addresses
+    only. For fetchers that resolve the host themselves (yt-dlp, a browser, an external command); the check has a
     small window against rebinding there, which the guarded opener below does not have."""
+    why = url_syntax_problem(str(url).strip())
+    if why:
+        return why
     try:
         u = urllib.parse.urlsplit(str(url).strip())
         port = u.port
     except ValueError:
         return "not a valid URL"
-    if u.scheme.lower() not in ("http", "https"):
-        return f"scheme {u.scheme!r} refused (http and https only)"
-    if u.username or u.password:
-        return "credentials in the URL refused"
     host = u.hostname or ""
-    if not host:
-        return "no host in the URL"
     try:
         resolve_public(host, port or (443 if u.scheme.lower() == "https" else 80))
     except RefusedAddress as e:

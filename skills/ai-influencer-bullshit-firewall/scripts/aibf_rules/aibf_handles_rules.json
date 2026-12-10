@@ -1,0 +1,319 @@
+{
+  "manifest_version": "2026-12-10.1",
+  "about": "Own site rules for aibf_handles, written from our own observation of each site's public behaviour on the date in 'verified'. Pinned to the release: never downloaded or updated at run time. A rule is shipped only after the self-test passed by hand (a name that certainly exists must give EXISTS, a random 20-character name must give NOT_FOUND). Rules in the 'cannot_check_without_login' class are listed so that a request for them returns UNKNOWN with a reason instead of a guess.",
+  "rules": [
+    {
+      "id": "github",
+      "site": "GitHub",
+      "kind": "user or organisation",
+      "availability": "checkable",
+      "profile_url": "https://github.com/{name}",
+      "probe_url": "https://api.github.com/users/{name}",
+      "method": "GET",
+      "name_regex": "^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$",
+      "absence": [
+        {"type": "json_field", "path": "message", "equals": "Not Found", "when_status": [404]}
+      ],
+      "presence": {"status": [200], "marker": {"type": "json_field", "path": "login", "equals_name": true}},
+      "known_name": "github",
+      "verified": "2026-12-10",
+      "notes": "Official REST endpoint, no login. The anonymous limit is 60 requests per hour per address; a 403 or 429 is BLOCKED, never NOT_FOUND. A suspended account also answers 404."
+    },
+    {
+      "id": "gitlab",
+      "site": "GitLab (gitlab.com)",
+      "kind": "user",
+      "availability": "checkable",
+      "profile_url": "https://gitlab.com/{name}",
+      "probe_url": "https://gitlab.com/api/v4/users?username={name}",
+      "method": "GET",
+      "name_regex": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}$",
+      "absence": [
+        {"type": "json_empty", "when_status": [200]}
+      ],
+      "presence": {"status": [200], "marker": {"type": "json_field", "path": "0.username", "equals_name": true}},
+      "known_name": "gitlab",
+      "verified": "2026-12-10",
+      "notes": "Official REST user search by exact username. Groups are not covered; a blocked or private account can still be listed."
+    },
+    {
+      "id": "huggingface",
+      "site": "Hugging Face",
+      "kind": "user or organisation",
+      "availability": "checkable",
+      "profile_url": "https://huggingface.co/{name}",
+      "probe_url": "https://huggingface.co/{name}",
+      "method": "GET",
+      "name_regex": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+      "reserved_names": ["models", "datasets", "spaces", "docs", "papers", "blog", "pricing", "join", "login", "settings", "organizations", "collections", "tasks", "chat", "enterprise", "learn", "posts", "api", "new", "welcome", "terms-of-service", "privacy", "brand", "support", "inference-endpoints", "inference-api", "tokenizers", "jobs", "storage"],
+      "absence": [
+        {"type": "status", "values": [404]}
+      ],
+      "presence": {"status": [200], "marker": {"type": "text", "contains": "<title>{name} ("}},
+      "known_name": "huggingface",
+      "verified": "2026-12-10",
+      "notes": "HTML profile page. The positive marker is the page title 'name (Display Name)', which site paths such as /models do not have. Names that are site paths are INVALID_NAME."
+    },
+    {
+      "id": "bluesky",
+      "site": "Bluesky (full handle)",
+      "kind": "handle",
+      "availability": "checkable",
+      "profile_url": "https://bsky.app/profile/{name}",
+      "probe_url": "https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?actor={name}",
+      "method": "GET",
+      "name_regex": "^(?=.{4,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$",
+      "selftest_suffix": ".bsky.social",
+      "absence": [
+        {"type": "json_field", "path": "message", "equals": "Profile not found", "when_status": [400]}
+      ],
+      "presence": {"status": [200], "marker": {"type": "json_field", "path": "handle", "equals_name": true}},
+      "known_name": "bsky.app",
+      "verified": "2026-12-10",
+      "notes": "Public AppView endpoint. A Bluesky name is a full handle, a domain name such as name.bsky.social or a custom domain; a bare label is INVALID_NAME."
+    },
+    {
+      "id": "mastodon-social",
+      "site": "Mastodon (mastodon.social)",
+      "kind": "account on one instance",
+      "availability": "checkable",
+      "profile_url": "https://mastodon.social/@{name}",
+      "probe_url": "https://mastodon.social/api/v1/accounts/lookup?acct={name}",
+      "method": "GET",
+      "name_regex": "^[A-Za-z0-9_]{1,30}$",
+      "absence": [
+        {"type": "json_field", "path": "error", "equals": "Record not found", "when_status": [404]}
+      ],
+      "presence": {"status": [200], "marker": {"type": "json_field", "path": "username", "equals_name": true}},
+      "known_name": "mastodon",
+      "verified": "2026-12-10",
+      "notes": "Instance-aware by design: this rule answers only for mastodon.social. The same name on another instance is a different account and needs its own rule."
+    },
+    {
+      "id": "hackernews",
+      "site": "Hacker News",
+      "kind": "user",
+      "availability": "checkable",
+      "profile_url": "https://news.ycombinator.com/user?id={name}",
+      "probe_url": "https://hacker-news.firebaseio.com/v0/user/{name}.json",
+      "method": "GET",
+      "name_regex": "^[A-Za-z0-9_-]{2,15}$",
+      "absence": [
+        {"type": "body_equals", "value": "null", "when_status": [200]}
+      ],
+      "presence": {"status": [200], "marker": {"type": "json_field", "path": "id", "equals_name": true, "case_sensitive": true}},
+      "known_name": "whoishiring",
+      "verified": "2026-12-10",
+      "notes": "Official public API. User names are case-sensitive there, so a name with the wrong case is NOT_FOUND. A literal null body means no such user."
+    },
+    {
+      "id": "wikipedia-en",
+      "site": "English Wikipedia",
+      "kind": "local user account",
+      "availability": "checkable",
+      "profile_url": "https://en.wikipedia.org/wiki/User:{name}",
+      "probe_url": "https://en.wikipedia.org/w/api.php?action=query&list=users&ususers={name}&format=json",
+      "method": "GET",
+      "name_regex": "^(?!\\d{1,3}(?:\\.\\d{1,3}){3}$)[\\w.\\-]{1,85}$",
+      "absence": [
+        {"type": "json_field", "path": "query.users.0.missing", "exists": true, "when_status": [200]}
+      ],
+      "presence": {"status": [200], "marker": {"type": "json_field", "path": "query.users.0.userid", "non_empty": true}},
+      "known_name": "MediaWiki_default",
+      "verified": "2026-12-10",
+      "notes": "MediaWiki action API. Checks the local account of this wiki only (not the global account). Underscores and spaces are the same in a user name; the first letter is case-insensitive; a name that looks like an IP address cannot be an account."
+    },
+    {
+      "id": "dockerhub",
+      "site": "Docker Hub",
+      "kind": "user or organisation",
+      "availability": "checkable",
+      "profile_url": "https://hub.docker.com/u/{name}",
+      "probe_url": "https://hub.docker.com/v2/users/{name}/",
+      "method": "GET",
+      "name_regex": "^[a-z0-9]{4,30}$",
+      "absence": [
+        {"type": "json_field", "path": "message", "equals": "User not found", "when_status": [404]}
+      ],
+      "presence": {"status": [200], "marker": {"any_of": [
+        {"type": "json_field", "path": "username", "equals_name": true},
+        {"type": "json_field", "path": "orgname", "equals_name": true}
+      ]}},
+      "known_name": "docker",
+      "verified": "2026-12-10",
+      "notes": "Docker IDs are lower case, 4 to 30 letters and digits. The endpoint redirects an organisation to its /v2/orgs/ record on the same host; both shapes count."
+    },
+    {
+      "id": "codeberg",
+      "site": "Codeberg",
+      "kind": "user or organisation",
+      "availability": "checkable",
+      "profile_url": "https://codeberg.org/{name}",
+      "probe_url": "https://codeberg.org/api/v1/users/{name}",
+      "method": "GET",
+      "name_regex": "^[A-Za-z0-9_.-]{1,40}$",
+      "absence": [
+        {"type": "text", "contains": ["does not exist"], "when_status": [404]}
+      ],
+      "presence": {"status": [200], "marker": {"type": "json_field", "path": "login", "equals_name": true}},
+      "known_name": "codeberg",
+      "verified": "2026-12-10",
+      "notes": "Forgejo public API. The website itself may show a browser check; the API did not on the verified date."
+    },
+    {
+      "id": "telegram",
+      "site": "Telegram (public t.me page)",
+      "kind": "public user, channel or group name",
+      "availability": "checkable",
+      "profile_url": "https://t.me/{name}",
+      "probe_url": "https://t.me/{name}",
+      "method": "GET",
+      "name_regex": "^[A-Za-z][A-Za-z0-9_]{4,31}$",
+      "absence": [
+        {"type": "text", "contains": ["you can contact <a class=\"tgme_username_link\""], "when_status": [200]}
+      ],
+      "presence": {"status": [200], "marker": {"type": "text", "contains": "class=\"tgme_page_title\""}},
+      "known_name": "telegram",
+      "verified": "2026-12-10",
+      "notes": "The page answers 200 for every name; an existing public name shows a title block, a free name shows the 'you can contact' invitation instead. If both or neither are seen the result is UNKNOWN."
+    },
+    {
+      "id": "gravatar",
+      "site": "Gravatar",
+      "kind": "profile name",
+      "availability": "checkable",
+      "profile_url": "https://gravatar.com/{name}",
+      "probe_url": "https://en.gravatar.com/{name}.json",
+      "method": "GET",
+      "name_regex": "^[A-Za-z0-9][A-Za-z0-9_-]{1,49}$",
+      "absence": [
+        {"type": "body_equals", "value": "\"User not found\"", "when_status": [404]}
+      ],
+      "presence": {"status": [200], "marker": {"type": "json_field", "path": "entry.0.preferredUsername", "equals_name": true}},
+      "known_name": "gravatar",
+      "verified": "2026-12-10",
+      "notes": "Public profile JSON by profile name. It does not reveal or search by e-mail address."
+    },
+    {
+      "id": "bitbucket",
+      "site": "Bitbucket (workspace name)",
+      "kind": "workspace of a user or team",
+      "availability": "checkable",
+      "profile_url": "https://bitbucket.org/{name}/",
+      "probe_url": "https://api.bitbucket.org/2.0/workspaces/{name}",
+      "method": "GET",
+      "name_regex": "^[A-Za-z0-9][A-Za-z0-9_-]{0,61}$",
+      "absence": [
+        {"type": "text", "contains": ["No workspace with identifier"], "when_status": [404]}
+      ],
+      "presence": {"status": [200], "marker": {"type": "json_field", "path": "slug", "equals_name": true}},
+      "known_name": "atlassian",
+      "verified": "2026-12-10",
+      "notes": "Public workspace record. A workspace slug is the namespace of a user or a team, not a person's name."
+    },
+    {
+      "id": "lichess",
+      "site": "Lichess",
+      "kind": "user",
+      "availability": "checkable",
+      "profile_url": "https://lichess.org/@/{name}",
+      "probe_url": "https://lichess.org/api/user/{name}",
+      "method": "GET",
+      "name_regex": "^[A-Za-z0-9][A-Za-z0-9_-]{0,28}[A-Za-z0-9]$",
+      "absence": [
+        {"type": "json_field", "path": "error", "equals": "Not found", "when_status": [404]}
+      ],
+      "presence": {"status": [200], "marker": {"type": "json_field", "path": "id", "equals_name": true}},
+      "known_name": "lichess",
+      "verified": "2026-12-10",
+      "notes": "Official public API. A closed account may still answer 200."
+    },
+    {
+      "id": "substack",
+      "site": "Substack (publication address)",
+      "kind": "publication sub-domain",
+      "availability": "checkable",
+      "profile_url": "https://{name}.substack.com/",
+      "probe_url": "https://{name}.substack.com/",
+      "method": "GET",
+      "name_regex": "^[a-z0-9][a-z0-9-]{0,62}$",
+      "allowed_hosts": ["substack.com"],
+      "absence": [
+        {"type": "status", "values": [404]}
+      ],
+      "presence": {"status": [200], "marker": {"any_of": [
+        {"type": "text", "contains": "rel=\"canonical\" href=\"https://{name}.substack.com"},
+        {"type": "text", "contains": "rel=\"canonical\" href=\"https://substack.com/@{name}\""}
+      ]}},
+      "known_name": "substack",
+      "verified": "2026-12-10",
+      "notes": "Checks a publication address, not a person. A publication on its own domain redirects off the site and is reported UNKNOWN (OFF_SITE_REDIRECT), never NOT_FOUND."
+    },
+    {
+      "id": "rubygems",
+      "site": "RubyGems",
+      "kind": "profile handle",
+      "availability": "checkable",
+      "profile_url": "https://rubygems.org/profiles/{name}",
+      "probe_url": "https://rubygems.org/api/v1/profiles/{name}.json",
+      "method": "GET",
+      "name_regex": "^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$",
+      "absence": [
+        {"type": "json_field", "path": "error", "equals": "Not Found", "when_status": [404]}
+      ],
+      "presence": {"status": [200], "marker": {"type": "json_field", "path": "handle", "equals_name": true}},
+      "known_name": "rubygems",
+      "verified": "2026-12-10",
+      "notes": "Public profile API."
+    },
+    {
+      "id": "dailymotion",
+      "site": "Dailymotion",
+      "kind": "user",
+      "availability": "checkable",
+      "profile_url": "https://www.dailymotion.com/{name}",
+      "probe_url": "https://api.dailymotion.com/user/{name}",
+      "method": "GET",
+      "name_regex": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,60}$",
+      "absence": [
+        {"type": "json_field", "path": "error.type", "equals": "not_found", "when_status": [404]}
+      ],
+      "presence": {"status": [200], "marker": {"type": "json_field", "path": "id", "non_empty": true}},
+      "known_name": "dailymotion",
+      "verified": "2026-12-10",
+      "notes": "Public Data API. The lookup also accepts a user id in place of a name, so a name that is exactly another user's id answers EXISTS."
+    },
+    {
+      "id": "mixcloud",
+      "site": "Mixcloud",
+      "kind": "user",
+      "availability": "checkable",
+      "profile_url": "https://www.mixcloud.com/{name}/",
+      "probe_url": "https://api.mixcloud.com/{name}/",
+      "method": "GET",
+      "name_regex": "^[A-Za-z0-9_-]{1,30}$",
+      "absence": [
+        {"type": "json_field", "path": "error.message", "equals": "User does not exist.", "when_status": [404]}
+      ],
+      "presence": {"status": [200], "marker": {"type": "json_field", "path": "username", "equals_name": true}},
+      "known_name": "mixcloud",
+      "verified": "2026-12-10",
+      "notes": "Public API."
+    },
+
+    {"id": "instagram", "site": "Instagram", "availability": "cannot_check_without_login", "reason_code": "SCRIPT_SHELL", "reason": "a logged-out request for a random name answered HTTP 200 with the same script-rendered shell page that an account gets, so the page cannot tell a free name from a taken one", "profile_url": "https://www.instagram.com/{name}/", "observed": "2026-12-10"},
+    {"id": "x", "site": "X (Twitter)", "availability": "cannot_check_without_login", "reason_code": "SCRIPT_SHELL", "reason": "the site serves a script-rendered application shell to a logged-out client; an existing account could not be told from a free name without running scripts or logging in", "profile_url": "https://x.com/{name}", "observed": "2026-12-10"},
+    {"id": "facebook", "site": "Facebook", "availability": "cannot_check_without_login", "reason_code": "LOGIN_WALL", "reason": "a logged-out request was redirected to the login page", "profile_url": "https://www.facebook.com/{name}", "observed": "2026-12-10"},
+    {"id": "linkedin", "site": "LinkedIn", "availability": "cannot_check_without_login", "reason_code": "BOT_BLOCK", "reason": "a logged-out request got the non-standard HTTP 999 block answer", "profile_url": "https://www.linkedin.com/in/{name}", "observed": "2026-12-10"},
+    {"id": "tiktok", "site": "TikTok", "availability": "cannot_check_without_login", "reason_code": "SCRIPT_SHELL", "reason": "a logged-out request for a random name answered HTTP 200 with a script-rendered shell", "profile_url": "https://www.tiktok.com/@{name}", "observed": "2026-12-10"},
+    {"id": "threads", "site": "Threads", "availability": "cannot_check_without_login", "reason_code": "LOGIN_WALL", "reason": "a logged-out request was redirected to the login page", "profile_url": "https://www.threads.com/@{name}", "observed": "2026-12-10"},
+    {"id": "reddit", "site": "Reddit", "availability": "cannot_check_without_login", "reason_code": "BOT_BLOCK", "reason": "logged-out requests to the public JSON profile endpoint got an HTTP 403 block page for every name, existing or not", "profile_url": "https://www.reddit.com/user/{name}", "observed": "2026-12-10"},
+    {"id": "twitch", "site": "Twitch", "availability": "cannot_check_without_login", "reason_code": "SCRIPT_SHELL", "reason": "the channel page answers HTTP 200 with a script-rendered shell; the official API needs an application key", "profile_url": "https://www.twitch.tv/{name}", "observed": "2026-12-10"},
+    {"id": "youtube", "site": "YouTube", "availability": "cannot_check_without_login", "reason_code": "CONSENT_WALL", "reason": "a logged-out request for the platform's own channel page returned an interstitial instead of the channel page, so no positive marker could be read", "profile_url": "https://www.youtube.com/@{name}", "observed": "2026-12-10"},
+    {"id": "medium", "site": "Medium", "availability": "cannot_check_without_login", "reason_code": "BOT_BLOCK", "reason": "a logged-out request got an HTTP 403 browser check", "profile_url": "https://medium.com/@{name}", "observed": "2026-12-10"},
+    {"id": "producthunt", "site": "Product Hunt", "availability": "cannot_check_without_login", "reason_code": "BOT_BLOCK", "reason": "a logged-out request got an HTTP 403 browser challenge", "profile_url": "https://www.producthunt.com/@{name}", "observed": "2026-12-10"},
+    {"id": "pinterest", "site": "Pinterest", "availability": "cannot_check_without_login", "reason_code": "SCRIPT_SHELL", "reason": "a taken name and a random name both answered HTTP 200 with a script-rendered page", "profile_url": "https://www.pinterest.com/{name}/", "observed": "2026-12-10"},
+    {"id": "tumblr", "site": "Tumblr", "availability": "cannot_check_without_login", "reason_code": "BOT_BLOCK", "reason": "a logged-out request got an HTTP 403 browser check", "profile_url": "https://{name}.tumblr.com/", "observed": "2026-12-10"},
+    {"id": "vimeo", "site": "Vimeo", "availability": "cannot_check_without_login", "reason_code": "BOT_BLOCK", "reason": "a logged-out request got an HTTP 403 CAPTCHA challenge", "profile_url": "https://vimeo.com/{name}", "observed": "2026-12-10"}
+  ]
+}

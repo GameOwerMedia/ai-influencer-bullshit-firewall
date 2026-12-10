@@ -1,0 +1,13 @@
+WEBVTT
+Kind: captions
+Language: en
+
+00:00:00.000 --> 00:00:02.000 align:start position:0%
+Hello <00:00:01.000><c>there</c>
+
+00:00:02.000 --> 00:00:04.000
+Hello there
+this is a &amp; test
+
+00:00:04.000 --> 00:00:05.000
+this is a &amp; test

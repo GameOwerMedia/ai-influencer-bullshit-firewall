@@ -1,0 +1,25 @@
+{
+ "feed": [
+  {
+   "post": {
+    "uri": "at://did:plc:abcdefghijklmnopqrstuvwx/app.bsky.feed.post/3kabcdefghij2",
+    "cid": "bafyfixture",
+    "author": {
+     "handle": "fixtureowl.bsky.social"
+    },
+    "record": {
+     "text": "A fictional post.",
+     "createdAt": "2026-12-01T00:00:00.000Z",
+     "langs": [
+      "en"
+     ]
+    },
+    "likeCount": 1,
+    "repostCount": 2,
+    "replyCount": 3,
+    "quoteCount": 0,
+    "indexedAt": "2026-12-01T00:00:01.000Z"
+   }
+  }
+ ]
+}

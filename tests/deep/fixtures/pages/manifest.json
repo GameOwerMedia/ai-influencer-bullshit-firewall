@@ -1,0 +1,68 @@
+[
+ {
+  "slug": "p01",
+  "url": "https://marlowe-courier.example/2024/03/bridge-opens"
+ },
+ {
+  "slug": "p02",
+  "url": "https://bay-gazette.example/news/harbor-bridge-opening?utm_source=feed"
+ },
+ {
+  "slug": "p03",
+  "url": "https://wirefeed.example/world/harbor-bridge"
+ },
+ {
+  "slug": "p04",
+  "url": "https://regional-times.example/2024/03/12/harbor-bridge"
+ },
+ {
+  "slug": "p05",
+  "url": "https://marlowe-city.example/press/harbor-bridge",
+  "kind": "primary"
+ },
+ {
+  "slug": "p06",
+  "url": "https://tern-construction.example/projects/harbor-bridge"
+ },
+ {
+  "slug": "p07",
+  "url": "https://old-ledger.example/2019/06/ferry-service"
+ },
+ {
+  "slug": "p08",
+  "url": "https://prankster-news.example/leaks/bridge-secret"
+ },
+ {
+  "slug": "p09",
+  "url": "https://statistics-office.example/census/marlowe-2023",
+  "kind": "primary"
+ },
+ {
+  "slug": "p10",
+  "url": "https://marlowe-courier.example/2024/01/census-growth"
+ },
+ {
+  "slug": "p11",
+  "url": "https://daily-harbor.example/business/acme-fictional"
+ },
+ {
+  "slug": "p12",
+  "url": "https://invest-notes.example/acme-fictional-results"
+ },
+ {
+  "slug": "p13",
+  "url": "https://miasto-przyklad.example/aktualnosci/most-portowy"
+ },
+ {
+  "slug": "p16",
+  "url": "https://zatoka-kurier.example/most-portowy-otwarty"
+ },
+ {
+  "slug": "p14",
+  "url": "https://science-desk.example/lake-verne-summer"
+ },
+ {
+  "slug": "p15",
+  "url": "https://verne-observer.example/lake-verne-survey"
+ }
+]

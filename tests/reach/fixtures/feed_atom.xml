@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="utf-8"?><feed xmlns="http://www.w3.org/2005/Atom"><title>Atom Fictional</title><link href="https://blog.example.org/" rel="alternate"/><updated>2026-11-09T00:00:00Z</updated>
+<entry><title>Entry A</title><link href="https://blog.example.org/a" rel="alternate"/><id>tag:a</id><updated>2026-11-09T00:00:00Z</updated><author><name>Sam Example</name></author><summary type="html">&lt;i&gt;alpha&lt;/i&gt;</summary></entry></feed>

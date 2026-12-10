@@ -1,0 +1,11 @@
+{
+ "did": "did:plc:abcdefghijklmnopqrstuvwx",
+ "handle": "fixtureowl.bsky.social",
+ "displayName": "Fixture Owl",
+ "description": "Fictional bio",
+ "followersCount": 4,
+ "followsCount": 5,
+ "postsCount": 6,
+ "createdAt": "2024-01-01T00:00:00.000Z",
+ "labels": []
+}

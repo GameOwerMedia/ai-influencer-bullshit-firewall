@@ -1,0 +1,19 @@
+{
+ "batchcomplete": true,
+ "query": {
+  "pages": [
+   {
+    "pageid": 1,
+    "ns": 0,
+    "title": "Fictional harbour",
+    "extract": "The Fictional harbour is an invented place used in tests.",
+    "fullurl": "https://en.wikipedia.org/wiki/Fictional_harbour",
+    "touched": "2026-12-01T00:00:00Z",
+    "lastrevid": 99,
+    "pageprops": {
+     "wikibase_item": "Q1"
+    }
+   }
+  ]
+ }
+}

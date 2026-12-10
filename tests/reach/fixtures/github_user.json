@@ -1,0 +1,14 @@
+{
+ "login": "acme-fictional",
+ "type": "Organization",
+ "name": "Acme Fictional",
+ "company": null,
+ "location": "Nowhere",
+ "blog": "",
+ "bio": "A fictional organisation.",
+ "created_at": "2015-01-01T00:00:00Z",
+ "updated_at": "2026-01-01T00:00:00Z",
+ "html_url": "https://github.com/acme-fictional",
+ "public_repos": 4,
+ "followers": 9
+}

@@ -1,0 +1,9 @@
+{
+ "name": "README.md",
+ "path": "README.md",
+ "sha": "abc123",
+ "size": 20,
+ "html_url": "https://github.com/acme-fictional/harbour-tools/blob/main/README.md",
+ "encoding": "base64",
+ "content": "IyBIYXJib3VyIHRvb2xzCkEgZmljdGlvbmFsIHJlYWRtZS4K\n"
+}

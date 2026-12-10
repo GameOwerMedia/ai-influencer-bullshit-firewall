@@ -1,0 +1,13 @@
+{
+ "hits": [
+  {
+   "objectID": "123456",
+   "title": "A fictional story",
+   "url": "https://example.com/story",
+   "author": "fixtureowl",
+   "points": 10,
+   "num_comments": 2,
+   "created_at": "2026-12-01T00:00:00Z"
+  }
+ ]
+}

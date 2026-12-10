@@ -1,0 +1,193 @@
+{
+ "github": {
+  "name": "fixtureowl",
+  "exists": {
+   "status": 200,
+   "body": "{\"login\":\"{name}\",\"id\":1,\"type\":\"User\"}"
+  },
+  "absent": {
+   "status": 404,
+   "body": "{\"message\":\"Not Found\",\"documentation_url\":\"https://docs.github.com/rest\",\"status\":\"404\"}"
+  }
+ },
+ "gitlab": {
+  "name": "fixtureowl",
+  "exists": {
+   "status": 200,
+   "body": "[{\"id\":1,\"username\":\"{name}\",\"name\":\"Fixture Owl\",\"state\":\"active\"}]"
+  },
+  "absent": {
+   "status": 200,
+   "body": "[]"
+  }
+ },
+ "huggingface": {
+  "name": "fixtureowl",
+  "exists": {
+   "status": 200,
+   "body": "<!doctype html><html><head><title>{name} (Fixture Owl)</title><link rel=\"canonical\" href=\"https://huggingface.co/{name}\"></head><body>profile</body></html>"
+  },
+  "absent": {
+   "status": 404,
+   "body": "<!doctype html><html><head><title>404 – Hugging Face</title></head><body>Sorry, we can't find the page you are looking for.</body></html>"
+  }
+ },
+ "bluesky": {
+  "name": "fixtureowl.bsky.social",
+  "exists": {
+   "status": 200,
+   "body": "{\"did\":\"did:plc:aaaaaaaaaaaaaaaaaaaaaaaa\",\"handle\":\"{name}\",\"displayName\":\"Fixture Owl\"}"
+  },
+  "absent": {
+   "status": 400,
+   "body": "{\"error\":\"InvalidRequest\",\"message\":\"Profile not found\"}"
+  }
+ },
+ "mastodon-social": {
+  "name": "fixtureowl",
+  "exists": {
+   "status": 200,
+   "body": "{\"id\":\"1\",\"username\":\"{name}\",\"acct\":\"{name}\"}"
+  },
+  "absent": {
+   "status": 404,
+   "body": "{\"error\":\"Record not found\"}"
+  }
+ },
+ "hackernews": {
+  "name": "fixtureowl",
+  "exists": {
+   "status": 200,
+   "body": "{\"id\":\"{name}\",\"karma\":3,\"created\":1}"
+  },
+  "absent": {
+   "status": 200,
+   "body": "null"
+  }
+ },
+ "wikipedia-en": {
+  "name": "fixtureowl",
+  "exists": {
+   "status": 200,
+   "body": "{\"batchcomplete\":\"\",\"query\":{\"users\":[{\"userid\":42,\"name\":\"{Name}\"}]}}"
+  },
+  "absent": {
+   "status": 200,
+   "body": "{\"batchcomplete\":\"\",\"query\":{\"users\":[{\"name\":\"{Name}\",\"missing\":\"\"}]}}"
+  }
+ },
+ "dockerhub": {
+  "name": "fixtureowl",
+  "exists": {
+   "status": 200,
+   "body": "{\"id\":\"a1\",\"username\":\"{name}\"}"
+  },
+  "exists_alt": {
+   "status": 200,
+   "body": "{\"id\":\"b2\",\"orgname\":\"{name}\"}"
+  },
+  "absent": {
+   "status": 404,
+   "body": "{\"errinfo\":{\"username\":\"{name}\"},\"message\":\"User not found\"}"
+  }
+ },
+ "codeberg": {
+  "name": "fixtureowl",
+  "exists": {
+   "status": 200,
+   "body": "{\"id\":1,\"login\":\"{name}\",\"login_name\":\"\"}"
+  },
+  "absent": {
+   "status": 404,
+   "body": "{\"message\":\"user redirect does not exist [name: {name}]\",\"url\":\"https://codeberg.org/api/swagger\"}"
+  }
+ },
+ "telegram": {
+  "name": "fixtureowl",
+  "exists": {
+   "status": 200,
+   "body": "<html><head><title>Telegram: View @{name}</title></head><body><div class=\"tgme_page\"><div class=\"tgme_page_title\" dir=\"auto\"><span dir=\"auto\">Fixture Owl</span></div></div></body></html>"
+  },
+  "absent": {
+   "status": 200,
+   "body": "<html><head><title>Telegram: Contact @{name}</title></head><body><div class=\"tgme_page\"><div class=\"tgme_page_description\">If you have <strong>Telegram</strong>, you can contact <a class=\"tgme_username_link\" href=\"tg://resolve?domain={name}\">@{name}</a> right away.</div></div></body></html>"
+  }
+ },
+ "gravatar": {
+  "name": "fixtureowl",
+  "exists": {
+   "status": 200,
+   "body": "{\"entry\":[{\"hash\":\"abc\",\"preferredUsername\":\"{name}\"}]}"
+  },
+  "absent": {
+   "status": 404,
+   "body": "\"User not found\""
+  }
+ },
+ "bitbucket": {
+  "name": "fixtureowl",
+  "exists": {
+   "status": 200,
+   "body": "{\"type\":\"workspace\",\"slug\":\"{name}\",\"name\":\"Fixture Owl\"}"
+  },
+  "absent": {
+   "status": 404,
+   "body": "{\"type\": \"error\", \"error\": {\"message\": \"No workspace with identifier '{name}'.\"}}"
+  }
+ },
+ "lichess": {
+  "name": "fixtureowl",
+  "exists": {
+   "status": 200,
+   "body": "{\"id\":\"{name}\",\"username\":\"{Name}\"}"
+  },
+  "absent": {
+   "status": 404,
+   "body": "{\"error\":\"Not found\"}"
+  }
+ },
+ "substack": {
+  "name": "fixtureowl",
+  "exists": {
+   "status": 200,
+   "body": "<html><head><link rel=\"canonical\" href=\"https://{name}.substack.com\"/><title>Fixture Owl</title></head><body>a publication</body></html>"
+  },
+  "absent": {
+   "status": 404,
+   "body": "<html><head><title>Not found</title></head><body>This publication does not exist.</body></html>"
+  }
+ },
+ "rubygems": {
+  "name": "fixtureowl",
+  "exists": {
+   "status": 200,
+   "body": "{\"id\":1,\"handle\":\"{name}\"}"
+  },
+  "absent": {
+   "status": 404,
+   "body": "{\"error\":\"Not Found\"}"
+  }
+ },
+ "dailymotion": {
+  "name": "fixtureowl",
+  "exists": {
+   "status": 200,
+   "body": "{\"id\":\"x1abc\",\"screenname\":\"Fixture Owl\"}"
+  },
+  "absent": {
+   "status": 404,
+   "body": "{\"error\":{\"type\":\"not_found\",\"code\":404,\"message\":\"Can't find object user\"}}"
+  }
+ },
+ "mixcloud": {
+  "name": "fixtureowl",
+  "exists": {
+   "status": 200,
+   "body": "{\"username\":\"{name}\",\"name\":\"Fixture Owl\"}"
+  },
+  "absent": {
+   "status": 404,
+   "body": "{\"error\":{\"type\":\"ResourceNotFoundException\",\"message\":\"User does not exist.\"}}"
+  }
+ }
+}

@@ -1,0 +1,9 @@
+{
+ "url": "example.com",
+ "archived_snapshots": {},
+ "timestamp": "20200101",
+ "error": {
+  "code": "timeout",
+  "message": "client timeout at 5.0 seconds"
+ }
+}

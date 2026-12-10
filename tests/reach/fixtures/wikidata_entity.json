@@ -1,0 +1,37 @@
+{
+ "entities": {
+  "Q1": {
+   "type": "item",
+   "id": "Q1",
+   "labels": {
+    "en": {
+     "language": "en",
+     "value": "Fictional harbour"
+    }
+   },
+   "descriptions": {
+    "en": {
+     "language": "en",
+     "value": "an invented place"
+    }
+   },
+   "aliases": {
+    "en": [
+     {
+      "language": "en",
+      "value": "Harbour of tests"
+     }
+    ]
+   },
+   "claims": {
+    "P31": [
+     {}
+    ],
+    "P17": [
+     {}
+    ]
+   }
+  }
+ },
+ "success": 1
+}

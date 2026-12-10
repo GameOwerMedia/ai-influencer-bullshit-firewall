@@ -1,0 +1,205 @@
+"""Offline tests for the reference fetcher aibf_netfetch: address guard, redirects, size caps, headers. No socket is opened:
+a fake resolver and a fake connection stand in for DNS and TCP."""
+from __future__ import annotations
+
+import gzip
+import socket
+
+import pytest
+
+import reach_helpers  # noqa: F401  (puts the scripts folder on sys.path)
+import aibf_netfetch as nf
+
+
+@pytest.mark.parametrize("addr", [
+    "127.0.0.1", "127.255.255.254", "10.0.0.5", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.169.254", "100.64.0.1", "100.127.255.255", "0.0.0.0",
+    "224.0.0.1", "255.255.255.255", "240.0.0.1", "192.0.0.1", "198.18.0.1", "::1", "::", "fe80::1", "fc00::1", "fd12:3456::1", "ff02::1",
+    "::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:169.254.169.254", "64:ff9b::7f00:1", "64:ff9b::a00:1", "2002:7f00:1::", "2002:a9fe:a9fe::", "not-an-ip", "",
+])
+def test_non_public_addresses_are_refused(addr):
+    assert nf.address_problem(addr), addr
+
+
+def test_shared_address_space_has_its_own_reason():
+    assert "carrier-grade" in nf.address_problem("100.64.0.1") and "carrier-grade" in nf.address_problem("100.127.255.254")
+    assert nf.address_problem("100.128.0.1") is None and nf.address_problem("100.63.255.255") is None
+
+
+@pytest.mark.parametrize("addr", ["8.8.8.8", "1.1.1.1", "93.184.216.34", "2606:4700:4700::1111", "2001:4860:4860::8888", "::ffff:8.8.8.8", "64:ff9b::808:808"])
+def test_public_addresses_are_allowed(addr):
+    assert nf.address_problem(addr) is None, addr
+
+
+@pytest.mark.parametrize("url,bad", [
+    ("https://example.com/x", False), ("http://example.com:80/", False), ("https://example.com:443/", False),
+    ("ftp://example.com/", True), ("file:///etc/passwd", True), ("gopher://x/", True), ("https://u:p@example.com/", True), ("https://u@example.com/", True),
+    ("https://example.com:6379/", True), ("https://example.com:22/", True), ("https:///x", True), ("", True), (None, True), ("https://exa mple.com/", True),
+    ("https://example.com/\n", True), ("https://example.com/" + "a" * 3000, True), ("https://[::1]:99999/", True),
+])
+def test_url_problem(url, bad):
+    assert bool(nf.url_problem(url)) is bad, url
+
+
+class FakeResponse:
+    def __init__(self, status, headers, body):
+        self.status, self._h, self._b = status, headers, body
+
+    def getheaders(self):
+        return list(self._h)
+
+    def read(self, n=-1):
+        return self._b if n < 0 else self._b[:n]
+
+
+class FakeConn:
+    def __init__(self, script, log, ip, host):
+        self.script, self.log, self.ip, self.host = script, log, ip, host
+        self.closed = False
+
+    def request(self, method, path, headers=None):
+        self.log.append({"method": method, "path": path, "headers": dict(headers or {}), "ip": self.ip, "host": self.host})
+
+    def getresponse(self):
+        item = self.script.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    def close(self):
+        self.closed = True
+
+
+def fetcher(script, hosts=None, **kw):
+    log = []
+    table = hosts or {}
+
+    def resolver(host, port):
+        return table.get(host, ["93.184.216.34"])
+
+    def opener(scheme, host, ip, port, timeout):
+        return FakeConn(script, log, ip, host)
+    return nf.make_fetcher(resolver=resolver, opener=opener, **kw), log
+
+
+def test_plain_get_returns_the_final_response():
+    f, log = fetcher([FakeResponse(200, [("Content-Type", "text/html"), ("X-A", "1"), ("x-a", "2")], b"hello")])
+    r = f("https://example.com/a?b=1", "GET", {"User-Agent": "t/1"})
+    assert r.status == 200 and r.body == b"hello" and r.url == "https://example.com/a?b=1" and r.headers["content-type"] == "text/html" and r.headers["x-a"] == "1, 2"
+    assert log[0]["path"] == "/a?b=1" and log[0]["ip"] == "93.184.216.34" and log[0]["headers"]["User-Agent"] == "t/1" and r.truncated is False
+
+
+def test_only_get_and_head():
+    f, log = fetcher([])
+    for m in ("POST", "PUT", "DELETE", "CONNECT"):
+        with pytest.raises(nf.Refused):
+            f("https://example.com/", m, {})
+    assert log == []
+
+
+def test_credentials_and_host_headers_from_the_caller_are_dropped():
+    f, log = fetcher([FakeResponse(200, [], b"x")])
+    f("https://example.com/", "GET", {"Cookie": "a=b", "Authorization": "Bearer x", "Proxy-Authorization": "y", "Host": "evil", "Content-Length": "9", "User-Agent": "t"})
+    assert set(log[0]["headers"]) == {"User-Agent", "Accept-Encoding", "Connection"}
+
+
+def test_private_resolution_is_refused_before_any_connection():
+    for ip in ("127.0.0.1", "10.1.2.3", "169.254.169.254", "100.64.1.1", "::1", "::ffff:192.168.0.1"):
+        f, log = fetcher([FakeResponse(200, [], b"x")], hosts={"example.com": [ip]})
+        with pytest.raises(nf.Refused):
+            f("https://example.com/", "GET", {})
+        assert log == []
+
+
+def test_one_private_address_among_public_ones_refuses_the_host():
+    f, log = fetcher([FakeResponse(200, [], b"x")], hosts={"example.com": ["93.184.216.34", "10.0.0.1"]})
+    with pytest.raises(nf.Refused):
+        f("https://example.com/", "GET", {})
+
+
+def test_redirect_to_a_private_address_is_refused_at_the_hop():
+    f, log = fetcher([FakeResponse(302, [("Location", "http://internal.example.net/admin")], b"")], hosts={"internal.example.net": ["192.168.0.10"]})
+    with pytest.raises(nf.Refused):
+        f("https://example.com/", "GET", {})
+    assert len(log) == 1
+
+
+@pytest.mark.parametrize("location", ["http://127.0.0.1/", "http://[::1]/", "http://2130706433/", "http://0x7f.1/", "http://017700000001/", "http://localhost:80/",
+                                      "file:///etc/passwd", "ftp://example.com/x", "http://u:p@example.com/", "http://example.com:6379/"])
+def test_redirect_targets_are_checked(location):
+    hosts = {"127.0.0.1": ["127.0.0.1"], "2130706433": ["127.0.0.1"], "0x7f.1": ["127.0.0.1"], "017700000001": ["127.0.0.1"], "localhost": ["127.0.0.1"]}
+    f, log = fetcher([FakeResponse(301, [("Location", location)], b""), FakeResponse(200, [], b"leak")], hosts=hosts)
+    with pytest.raises(nf.Refused):
+        f("https://example.com/", "GET", {})
+    assert len(log) == 1
+
+
+def test_redirect_chain_is_followed_and_reported():
+    f, log = fetcher([FakeResponse(301, [("Location", "/b")], b""), FakeResponse(302, [("Location", "https://other.example.org/c")], b""), FakeResponse(200, [], b"end")])
+    r = f("https://example.com/a", "GET", {})
+    assert r.url == "https://other.example.org/c" and r.body == b"end" and r.redirects == ["https://example.com/a", "https://example.com/b"]
+    assert [e["host"] for e in log] == ["example.com", "example.com", "other.example.org"]
+
+
+def test_redirect_loop_and_cap():
+    f, _ = fetcher([FakeResponse(302, [("Location", "/again")], b"")] * 20)
+    with pytest.raises(nf.FetchError) as e:
+        f("https://example.com/", "GET", {})
+    assert e.value.code == "TOO_MANY_REDIRECTS"
+
+
+def test_body_cap_truncates_and_flags():
+    f, _ = fetcher([FakeResponse(200, [], b"x" * 5000)], max_bytes=1000)
+    r = f("https://example.com/", "GET", {})
+    assert len(r.body) == 1000 and r.truncated is True
+
+
+def test_compressed_bomb_is_capped():
+    bomb = gzip.compress(b"\x00" * 50_000_000)
+    f, _ = fetcher([FakeResponse(200, [("Content-Encoding", "gzip")], bomb)], max_bytes=100_000)
+    r = f("https://example.com/", "GET", {})
+    assert len(r.body) == 100_000 and r.truncated is True
+
+
+def test_bad_compressed_data_and_unknown_encoding():
+    f, _ = fetcher([FakeResponse(200, [("Content-Encoding", "gzip")], b"not gzip")])
+    with pytest.raises(nf.FetchError) as e:
+        f("https://example.com/", "GET", {})
+    assert e.value.code == "BAD_RESPONSE"
+    f, _ = fetcher([FakeResponse(200, [("Content-Encoding", "br")], b"x")])
+    with pytest.raises(nf.FetchError):
+        f("https://example.com/", "GET", {})
+
+
+def test_head_has_no_body():
+    f, log = fetcher([FakeResponse(200, [("X-Y", "z")], b"ignored")])
+    r = f("https://example.com/", "HEAD", {})
+    assert r.body == b"" and log[0]["method"] == "HEAD"
+
+
+def test_transport_errors_become_fetch_errors_with_codes():
+    for exc, code in ((socket.timeout("t"), "TIMEOUT"), (ConnectionResetError("r"), "CONNECT")):
+        f, _ = fetcher([exc])
+        with pytest.raises(nf.FetchError) as e:
+            f("https://example.com/", "GET", {})
+        assert e.value.code == code and not isinstance(e.value, nf.Refused)
+
+
+def test_dns_failure_is_a_fetch_error():
+    def bad_resolver(host, port):
+        raise nf.FetchError("no such host", "DNS")
+    f = nf.make_fetcher(resolver=bad_resolver)
+    with pytest.raises(nf.FetchError) as e:
+        f("https://nonexistent.example/", "GET", {})
+    assert e.value.code == "DNS"
+
+
+def test_refused_is_a_fetch_error_with_its_own_code():
+    assert issubclass(nf.Refused, nf.FetchError) and nf.Refused("x").code == "REFUSED_BY_GUARD"
+
+
+def test_proxy_environment_is_ignored(monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    f, log = fetcher([FakeResponse(200, [], b"x")])
+    f("https://example.com/", "GET", {})
+    assert log[0]["ip"] == "93.184.216.34"

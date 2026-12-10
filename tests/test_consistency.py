@@ -55,5 +55,5 @@ def test_readme_states_the_real_number_of_tests_and_modules():
                        capture_output=True, text=True, timeout=300)
     n = re.search(r"(\d+) tests? collected", r.stdout)
     assert n, r.stdout[-500:] + r.stderr[-500:]
-    modules = len(list((ROOT / "tests").glob("test_*.py")))
+    modules = len(list((ROOT / "tests").rglob("test_*.py")))
     assert (int(m.group(1)), int(m.group(2))) == (int(n.group(1)), modules), (m.groups(), n.group(1), modules)

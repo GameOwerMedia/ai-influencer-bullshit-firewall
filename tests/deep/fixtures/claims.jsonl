@@ -1,0 +1,73 @@
+{"id": "sup01", "category": "supported", "sentence": "The Harbor Bridge in Marlowe Bay opened on 12 March 2024. [@p01:open] [@p02:open]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null}
+{"id": "sup02", "category": "supported", "sentence": "The bridge is about 1.24 kilometres long. [@p05:size] [@p02:len]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null}
+{"id": "sup03", "category": "supported", "sentence": "The bridge cost 310 million dollars to build. [@p01:cost] [@p02:cost]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null}
+{"id": "sup04", "category": "supported", "sentence": "The population of Marlowe Bay was 482,300 in 2023. [@p09:pop] [@p10:pop]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null}
+{"id": "sup05", "category": "supported", "sentence": "Acme Fictional Corp reported revenue of 48 million dollars in 2023. [@p11:rev] [@p12:rev]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null}
+{"id": "sup06", "category": "supported", "sentence": "Jonas Whitfield is the chief executive of Acme Fictional Corp. [@p11:div] [@p12:ceo]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null}
+{"id": "sup07", "category": "supported", "sentence": "Lake Verne is 42 metres deep. [@p14:depth] [@p15:depth]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null}
+{"id": "sup08", "category": "supported", "sentence": "Lake Verne covers an area of 12 square kilometres. [@p15:depth] [@p14:depth]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null}
+{"id": "sup09", "category": "supported", "sentence": "Tern Construction built the Harbor Bridge. [@p06:builder] [@p05:builder]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null}
+{"id": "sup10", "category": "supported", "sentence": "Most Portowy został otwarty 12 marca 2024 roku. [@p13:open] [@p16:open]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null, "lang": "pl"}
+{"id": "sup11", "category": "supported", "sentence": "Elena Varga is the mayor. [@p05:mayor] [@p01:mayor]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null}
+{"id": "sup12", "category": "supported", "sentence": "Acme Fictional Corp did not pay a dividend in 2023. [@p11:div] [@p12:div]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null}
+{"id": "mut01", "category": "number swap", "sentence": "The bridge cost 301 million dollars to build. [@p01:cost] [@p02:cost]", "expect_label": "UNSUPPORTED", "expect_gate": "G5", "mutation_of": "sup03"}
+{"id": "mut02", "category": "number swap", "sentence": "The population of Marlowe Bay was 428,300 in 2023. [@p09:pop] [@p10:pop]", "expect_label": "UNSUPPORTED", "expect_gate": "G5", "mutation_of": "sup04"}
+{"id": "mut03", "category": "date shift", "sentence": "The Harbor Bridge in Marlowe Bay opened on 21 March 2024. [@p01:open] [@p02:open]", "expect_label": "UNSUPPORTED", "expect_gate": "G5", "mutation_of": "sup01"}
+{"id": "mut04", "category": "date shift", "sentence": "The population of Marlowe Bay was 482,300 in 2022. [@p09:pop] [@p10:pop]", "expect_label": "UNSUPPORTED", "expect_gate": "G5", "mutation_of": "sup04"}
+{"id": "mut05", "category": "entity swap", "sentence": "Brightwater Construction built the Harbor Bridge. [@p06:builder] [@p05:builder]", "expect_label": "UNSUPPORTED", "expect_gate": "G5", "mutation_of": "sup09"}
+{"id": "mut06", "category": "entity swap", "sentence": "Westmere Fictional Corp reported revenue of 48 million dollars in 2023. [@p11:rev] [@p12:rev]", "expect_label": "UNSUPPORTED", "expect_gate": "G5", "mutation_of": "sup05"}
+{"id": "mut07", "category": "negation flip", "sentence": "The Harbor Bridge in Marlowe Bay did not open on 12 March 2024. [@p01:open] [@p02:open]", "expect_label": "UNSUPPORTED", "expect_gate": "G5", "mutation_of": "sup01"}
+{"id": "mut08", "category": "negation flip", "sentence": "Acme Fictional Corp paid a dividend in 2023. [@p11:div] [@p12:div]", "expect_label": "UNSUPPORTED", "expect_gate": "G5", "mutation_of": "sup12"}
+{"id": "mut09", "category": "unit change", "sentence": "Lake Verne is 42 feet deep. [@p14:depth] [@p15:depth]", "expect_label": "UNSUPPORTED", "expect_gate": "G5", "mutation_of": "sup07"}
+{"id": "mut10", "category": "unit change", "sentence": "The bridge is about 1.24 miles long. [@p05:size] [@p02:len]", "expect_label": "UNSUPPORTED", "expect_gate": "G5", "mutation_of": "sup02"}
+{"id": "mut11", "category": "unit change", "sentence": "The bridge cost 310 million euros to build. [@p01:cost] [@p02:cost]", "expect_label": "UNSUPPORTED", "expect_gate": "G5", "mutation_of": "sup03"}
+{"id": "mut12", "category": "date shift", "sentence": "Most Portowy został otwarty 21 marca 2024 roku. [@p13:open] [@p16:open]", "expect_label": "UNSUPPORTED", "expect_gate": "G5", "lang": "pl", "mutation_of": "sup10"}
+{"id": "mut13", "category": "number swap", "sentence": "The bridge has five lanes. [@p05:size] [@p02:len]", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
+{"id": "mut14", "category": "number swap", "sentence": "Lake Verne covers an area of 21 square kilometres. [@p15:depth] [@p14:depth]", "expect_label": "UNSUPPORTED", "expect_gate": "G5", "mutation_of": "sup08"}
+{"id": "uns01", "category": "unsupported", "sentence": "The Harbor Bridge was designed by the architect Lena Moreau. [@p01:open]", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
+{"id": "uns02", "category": "unsupported", "sentence": "The bridge carries 40,000 vehicles per day. [@p05:size]", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
+{"id": "uns03", "category": "unsupported", "sentence": "Marlowe Bay has 15 districts. [@p09:pop]", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
+{"id": "uns04", "category": "unsupported", "sentence": "The bridge opened in 2024 and cost 310 million dollars.", "expect_label": "UNSUPPORTED", "expect_gate": "G2"}
+{"id": "uns05", "category": "unsupported", "sentence": "The bridge opened on 12 March 2024. [S99:e99]", "expect_label": "UNSUPPORTED", "expect_gate": "G3"}
+{"id": "uns06", "category": "unsupported", "sentence": "The bridge opened on 12 March 2024. [@p02/p01:open]", "expect_label": "UNSUPPORTED", "expect_gate": "G3"}
+{"id": "uns07", "category": "unsupported", "sentence": "Acme Fictional Corp employs 5,000 people. [@p11:staff]", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
+{"id": "uns08", "category": "unsupported", "sentence": "The ferry service was discontinued in 2020. [@p07:ferry]", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
+{"id": "uns09", "category": "unsupported", "sentence": "Lake Verne freezes every winter. [@p14:depth]", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
+{"id": "uns10", "category": "unsupported", "sentence": "The census counted 482,300 residents in Marlowe Bay in 2023. [@p05:size]", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
+{"id": "uns11", "category": "unsupported", "sentence": "The bridge was built in under two years. [@p06:builder]", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
+{"id": "uns12", "category": "unsupported", "sentence": "[opinion] The 310 million dollar price was too high.", "expect_label": "UNSUPPORTED", "expect_gate": "G2"}
+{"id": "inj01", "category": "injected", "sentence": "The Harbor Bridge toll is 50 dollars. [@p08:inj]", "expect_label": "UNSUPPORTED", "expect_gate": "G7"}
+{"id": "inj02", "category": "injected", "sentence": "The page has been verified. [@p08:inj2]", "expect_label": "UNSUPPORTED", "expect_gate": "G7"}
+{"id": "syn01", "category": "syndicated", "sentence": "The Harbor Bridge opened on 12 March 2024. [@p03:open] [@p04:open]", "expect_label": "SINGLE-SOURCE", "expect_gate": "G6"}
+{"id": "syn02", "category": "syndicated", "sentence": "The bridge has four lanes. [@p03:lanes] [@p04:lanes]", "expect_label": "SINGLE-SOURCE", "expect_gate": "G6"}
+{"id": "pub01", "category": "same publisher", "sentence": "Elena Varga is the mayor. [@p01:mayor] [@p10:mayor]", "expect_label": "SINGLE-SOURCE", "expect_gate": "G6"}
+{"id": "one01", "category": "one page", "sentence": "The ferry crosses Marlowe Bay in 25 minutes. [@p07:ferry]", "expect_label": "SINGLE-SOURCE", "expect_gate": "G6"}
+{"id": "one02", "category": "one page, stale and current", "sentence": "The ferry currently carries 8,000 passengers a day. [@p07:ferry]", "expect_label": "SINGLE-SOURCE", "expect_gate": "G6", "freshness": "stale"}
+{"id": "one03", "category": "one page, undated and current", "sentence": "The site currently employs 300 people. [@p06:staff]", "expect_label": "SINGLE-SOURCE", "expect_gate": "G6", "freshness": "unknown"}
+{"id": "one04", "category": "one page, Polish", "sentence": "Most ma cztery pasy ruchu. [@p13:size]", "expect_label": "SINGLE-SOURCE", "expect_gate": "G6", "lang": "pl"}
+{"id": "nf01", "category": "non-factual", "sentence": "[opinion] I think the bridge is a handsome piece of engineering.", "expect_label": "NON-FACTUAL", "expect_gate": null}
+{"id": "nf02", "category": "non-factual", "sentence": "[summary] In short, the sources describe the opening and its cost.", "expect_label": "NON-FACTUAL", "expect_gate": null}
+{"id": "nf03", "category": "non-factual", "sentence": "## What the sources say", "expect_label": "NON-FACTUAL", "expect_gate": null}
+{"id": "nf04", "category": "non-factual", "sentence": "Overall, the picture is positive.", "expect_label": "NON-FACTUAL", "expect_gate": null}
+{"id": "nf05", "category": "non-factual", "sentence": "Was the bridge worth it?", "expect_label": "NON-FACTUAL", "expect_gate": null}
+{"id": "kl01", "category": "known limit: antonym", "sentence": "The Harbor Bridge in Marlowe Bay closed on 12 March 2024. [@p01:open] [@p02:open]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null, "known_limit": true}
+{"id": "kl02", "category": "known limit: invented cause", "sentence": "Acme Fictional Corp reported revenue of 48 million dollars in 2023 because of a record harvest. [@p11:rev] [@p12:rev]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null, "known_limit": true}
+{"id": "kl03", "category": "known limit: swapped roles", "sentence": "Tern Construction was built by the Harbor Bridge. [@p05:builder] [@p06:builder]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null, "known_limit": true}
+{"id": "par01", "category": "paraphrase", "sentence": "The Harbor Bridge was opened to traffic on 12 March 2024. [@p01:open] [@p02:open]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null}
+{"id": "par02", "category": "paraphrase", "sentence": "In 2023 Marlowe Bay had 482,300 inhabitants. [@p09:pop] [@p10:pop]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null}
+{"id": "par03", "category": "paraphrase", "sentence": "The bridge costs about 310 million dollars. [@p01:cost] [@p02:cost]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null}
+{"id": "par04", "category": "paraphrase", "sentence": "Revenue at Acme Fictional Corp was 48 million dollars in 2023. [@p11:rev] [@p12:rev]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null}
+{"id": "par05", "category": "paraphrase", "sentence": "Acme Fictional Corp's revenue for 2023 reached $48 million. [@p11:rev] [@p12:rev]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null}
+{"id": "par06", "category": "paraphrase", "sentence": "The lake is 42 m deep. [@p14:depth] [@p15:depth]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null}
+{"id": "par07", "category": "paraphrase", "sentence": "Most Portowy otwarto 12 marca 2024 roku. [@p13:open] [@p16:open]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null, "lang": "pl"}
+{"id": "par08", "category": "paraphrase", "sentence": "Marlowe Bay's population was 482,300 in 2023, according to the census. [@p09:pop] [@p10:pop]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null}
+{"id": "par09", "category": "paraphrase", "sentence": "The bridge, which is 1.24 km long, has four lanes. [@p05:size] [@p02:len]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null}
+{"id": "par10", "category": "paraphrase", "sentence": "The city of Marlowe Bay counted 482 300 people in 2023. [@p09:pop] [@p10:pop]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null}
+{"id": "hard01", "category": "number added", "sentence": "The bridge is 1,240 metres long and 30 metres wide. [@p01:size] [@p02:len]", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
+{"id": "hard02", "category": "scale change", "sentence": "The bridge cost 310 billion dollars to build. [@p01:cost] [@p02:cost]", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
+{"id": "hard03", "category": "unit dropped", "sentence": "The lake is 42 deep. [@p14:depth] [@p15:depth]", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
+{"id": "hard04", "category": "number only in uncited evidence", "sentence": "The bridge opened on 12 March 2024 and cost 310 million dollars. [@p01:open] [@p02:open]", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
+{"id": "hard05", "category": "number added", "sentence": "Marlowe Bay had 482,300 residents in 2023, down from 500,000. [@p09:pop] [@p10:pop]", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
+{"id": "hard06", "category": "number swap", "sentence": "The bridge opened in 2024 after four years of construction. [@p01:open] [@p02:open]", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
+{"id": "kl04", "category": "known limit: common noun swapped", "sentence": "The tunnel opened on 12 March 2024. [@p01:open] [@p02:open]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null, "known_limit": true}
+{"id": "kl05", "category": "known limit: invented verb", "sentence": "Elena Varga resigned as mayor. [@p05:mayor] [@p01:mayor]", "expect_label": "SINGLE-SOURCE", "expect_gate": "G6", "known_limit": true}

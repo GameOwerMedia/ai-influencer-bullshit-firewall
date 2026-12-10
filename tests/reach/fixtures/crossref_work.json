@@ -1,0 +1,32 @@
+{
+ "status": "ok",
+ "message-type": "work",
+ "message": {
+  "DOI": "10.5555/fixture.1",
+  "title": [
+   "A fictional study"
+  ],
+  "container-title": [
+   "Journal of Examples"
+  ],
+  "publisher": "Example Press",
+  "type": "journal-article",
+  "issued": {
+   "date-parts": [
+    [
+     2025,
+     3,
+     1
+    ]
+   ]
+  },
+  "author": [
+   {
+    "given": "Pat",
+    "family": "Example"
+   }
+  ],
+  "is-referenced-by-count": 4,
+  "URL": "https://doi.org/10.5555/fixture.1"
+ }
+}

@@ -1,0 +1,13 @@
+{
+ "@context": "https://www.w3.org/ns/activitystreams",
+ "type": "Person",
+ "id": "https://social.example.org/users/fixtureowl",
+ "name": "Fixture Owl",
+ "preferredUsername": "fixtureowl",
+ "summary": "<p>Fictional actor</p>",
+ "url": "https://social.example.org/@fixtureowl",
+ "published": "2022-01-01T00:00:00Z",
+ "attachment": [
+  {}
+ ]
+}

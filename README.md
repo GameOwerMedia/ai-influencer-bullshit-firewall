@@ -607,7 +607,7 @@ A full verdict report from the skill depends on live posts, the model and the us
 
 This section states what the repository tests, how to reproduce it, and what is not evaluated.
 
-**Test suite.** The suite has 477 collected tests in 28 modules; `tests/test_mcp.py` is skipped when the optional `mcp` package is absent. On the reference run (Windows, Python 3.14, `mcp` installed) 351 tests pass and 1 is skipped because it needs permission to create symlinks. No test uses the network, a model, or the optional media tools. Coverage by area:
+**Test suite.** The suite has 1284 collected tests in 32 modules; `tests/test_mcp.py` is skipped when the optional `mcp` package is absent. On the reference run (Windows, Python 3.14, `mcp` installed) 351 tests pass and 1 is skipped because it needs permission to create symlinks. No test uses the network, a model, or the optional media tools. Coverage by area:
 
 | What | How | Command |
 |---|---|---|

@@ -1,0 +1,14 @@
+{
+ "batchcomplete": true,
+ "query": {
+  "search": [
+   {
+    "title": "Fictional harbour",
+    "pageid": 1,
+    "snippet": "An <span class=\"searchmatch\">invented</span> place",
+    "wordcount": 200,
+    "timestamp": "2026-12-01T00:00:00Z"
+   }
+  ]
+ }
+}
