@@ -363,7 +363,7 @@ def test_sandbox_falls_back_with_warning(aibf, tmp_path, monkeypatch, capsys):
 
 
 def test_docker_status_without_docker(monkeypatch):
-    monkeypatch.setattr(S.shutil, "which", lambda n: None)
+    monkeypatch.setattr(S, "_which", lambda n: None)
     ok, why = S.docker_status()
     assert ok is False and "docker" in why
 

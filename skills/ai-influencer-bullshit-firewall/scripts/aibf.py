@@ -45,6 +45,21 @@ from pathlib import Path
 
 __version__ = "0.1.0"
 
+
+def _load_safety():
+    """aibf_safety.py ships next to this script (address guard, guarded opener, tool lookup)."""
+    if "aibf_safety" in sys.modules:
+        return sys.modules["aibf_safety"]
+    spec = importlib.util.spec_from_file_location("aibf_safety", Path(__file__).resolve().parent / "aibf_safety.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["aibf_safety"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+SAFE = _load_safety()
+which = SAFE.which  # a tool lookup that never finds a program in the current directory
+
 SKILL_DIR = Path(__file__).resolve().parent.parent
 REPO_URL = "https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall"
 # Media CDNs serve thumbnails to browsers; the GitHub API gets an honest, identifying agent.
@@ -112,10 +127,10 @@ def default_home() -> Path:
 def home_source() -> tuple[Path, str]:
     h = os.environ.get("AIBF_HOME")
     if h:
-        return Path(h).expanduser(), "AIBF_HOME"
+        return Path(h).expanduser().absolute(), "AIBF_HOME"
     h = local_cfg().get("home")
     if h:
-        return Path(h).expanduser(), "local.json"
+        return Path(h).expanduser().absolute(), "local.json"
     return default_home(), "default"
 
 
@@ -297,13 +312,28 @@ def have_module(name: str) -> bool:
         return False
 
 
+def abs_path(p) -> Path:
+    """An absolute path without resolving links. Children run in another directory, so paths handed to them are absolute."""
+    return Path(os.path.abspath(os.fspath(p)))
+
+
+def neutral_cwd() -> str:
+    """The directory children run in: an empty folder of ours, never the caller's current directory, which may hold
+    planted files (yt_dlp.py, ffmpeg.exe, ...)."""
+    d = home() / ".run"
+    d.mkdir(parents=True, exist_ok=True)
+    return str(d)
+
+
 def run(cmd, timeout=600, cwd=None, env=None):
-    """Run a program; a missing executable is reported as exit code 127, not an exception."""
-    try:
-        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=timeout, env=env or ENV, cwd=cwd)
-    except FileNotFoundError:
-        return 127, "", f"{cmd[0]}: not found"
+    """Run a program and return (exit code, stdout, stderr). The program is looked up on PATH only (never in the
+    current directory) and runs in a neutral directory unless cwd says otherwise. A program that is missing is
+    reported as exit code 127, not as an exception."""
+    exe = which(str(cmd[0])) if cmd else None
+    if exe is None:
+        return 127, "", f"{cmd[0] if cmd else ''}: not found"
+    r = subprocess.run([exe, *[str(c) for c in cmd[1:]]], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       timeout=timeout, env=env or ENV, cwd=cwd or neutral_cwd())
     return r.returncode, r.stdout or "", r.stderr or ""
 
 
@@ -398,13 +428,24 @@ MAX_VIDEO_SIZE = "500M"
 
 
 def ytdlp_cmd(*args: str, url: str) -> list[str]:
-    """yt-dlp argv: safe defaults first, then the options, then "--" so the URL is never read as a flag."""
-    return [sys.executable, "-m", "yt_dlp", *YTDLP_SAFE, *args, "--", url]
+    """yt-dlp argv: safe defaults first, then the options, then "--" so the URL is never read as a flag.
+    "-P" keeps the current directory off sys.path, so a yt_dlp.py planted in it is never imported (run() also
+    starts the child in a neutral directory)."""
+    return [sys.executable, "-P", "-m", "yt_dlp", *YTDLP_SAFE, *args, "--", url]
+
+
+def fetch_refusal(url: str) -> str | None:
+    """Why a URL must not be handed to a fetcher that resolves hosts itself (yt-dlp, a browser, an external
+    command): not http(s), credentials, or a host that resolves to a non-public address. None when it may go."""
+    return SAFE.url_problem(url)
 
 
 def ytdlp_json(url: str, comments: bool = True) -> tuple[dict | None, str]:
     if not have_module("yt_dlp"):
         return None, "yt-dlp not installed (pip install yt-dlp)"
+    why = fetch_refusal(url)
+    if why:
+        return None, f"refused: {why}"
     opts = ["-J", "--ignore-no-formats-error", "--no-playlist" if platform(url) == "youtube" else "--yes-playlist"]
     if comments:
         # Authors often drop the real link in a reply or pinned comment, and commenters name the repo.
@@ -444,7 +485,9 @@ class _HttpOnlyRedirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-_OPENER = urllib.request.build_opener(_HttpOnlyRedirects)
+# Every fetch of an untrusted URL (post pages, thumbnails, slides, search APIs) goes through this opener: public
+# addresses only, checked at connect time and again on every redirect hop (see aibf_safety.py).
+_OPENER = SAFE.guarded_opener(_HttpOnlyRedirects())
 
 
 def download(url: str, dest: Path, max_bytes: int | None = None, timeout: float | None = None) -> bool:
@@ -486,7 +529,7 @@ def get_video(url: str, d: Path, max_h: int, item: int | None = None) -> Path | 
     done = [p for p in d.glob("video.*") if p.suffix in (".mp4", ".webm", ".mkv")]
     if done:
         return done[0]
-    if not have_module("yt_dlp"):
+    if not have_module("yt_dlp") or fetch_refusal(url):
         return None
     d.mkdir(parents=True, exist_ok=True)
     out = d / "video.%(ext)s"
@@ -629,7 +672,7 @@ def text_frames(v: Path, d: Path, dur: float, fps: float, cap: int) -> str:
 def media_notes(args) -> list[str]:
     """Say up front what this run cannot do, instead of failing silently."""
     notes = []
-    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+    if not which("ffmpeg") or not which("ffprobe"):
         notes.append("skipped: frames, contact sheets and video OCR (ffmpeg/ffprobe not on PATH)")
     if not args.no_ocr and not have_module("rapidocr"):
         notes.append("skipped: OCR (rapidocr not installed)")
@@ -1034,7 +1077,7 @@ def cmd_inventory(args):
 
 
 def index_files(root: Path, globs: list[str]) -> list[Path]:
-    rg = shutil.which("rg")
+    rg = which("rg")
     if rg:
         cmd = [rg, "--files", "--max-depth", "3", "--no-messages"]
         for g in globs:
@@ -1079,7 +1122,7 @@ def build_have_index(projects: list[dict], globs: list[str]) -> int:
 
 def grep_files(root: Path, kw: str) -> list[str]:
     """Files under root that mention kw (case-insensitive). ripgrep when present, else a plain walk."""
-    rg = shutil.which("rg")
+    rg = which("rg")
     if rg:
         _, out, _ = run([rg, "-i", "-l", "-F", "--no-messages", "-g", "!**/node_modules/**", kw, str(root)], 120)
         return [h for h in out.splitlines() if h.strip()]
@@ -1333,7 +1376,7 @@ def gh_api(path: str) -> dict | None:
 
 
 def _gh_api_live(path: str) -> dict | None:
-    if shutil.which("gh"):
+    if which("gh"):
         code, out, _ = run(["gh", "api", path], 60)
         if code == 0:
             try:
@@ -1342,7 +1385,7 @@ def _gh_api_live(path: str) -> dict | None:
                 pass
     try:
         req = urllib.request.Request(f"https://api.github.com/{path}", headers=_gh_headers())
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with _OPENER.open(req, timeout=30) as r:
             return json.loads(r.read().decode())
     except Exception as e:
         if isinstance(e, urllib.error.HTTPError):
@@ -1362,7 +1405,7 @@ def gh_api_pages(path: str, max_pages: int = GH_MAX_PAGES, opener=None) -> list 
     sep = "&" if "?" in path else "?"
     url = f"https://api.github.com/{path}" + ("" if "per_page=" in path else f"{sep}per_page=100")
     items: list = []
-    fetch = opener or urllib.request.urlopen
+    fetch = opener or _OPENER.open
     for page in range(max_pages):
         try:
             with fetch(urllib.request.Request(url, headers=_gh_headers()), timeout=30) as r:
@@ -1427,7 +1470,7 @@ def cmd_search(args):
         if gh_disabled():
             print(f"# {q}\n- (AIBF_NO_GH is set: GitHub search skipped)")
             continue
-        if shutil.which("gh"):
+        if which("gh"):
             # "--" ends the options, so a query that starts with "-" is searched for, not parsed as a flag.
             code, out, _ = run(["gh", "search", "repos", "--limit", str(args.limit), "--sort", "stars",
                                 "--json", "fullName,stargazersCount,description,updatedAt,isArchived", "--", q], 60)
@@ -1497,26 +1540,9 @@ def is_vendored(rel_parts: tuple[str, ...], name: str) -> bool:
 def audit_tree(root: Path) -> dict:
     """Static, text-only audit of a directory. Reads files, never runs them."""
     root = Path(root)
-    files, links = [], []
-    # os.walk does not follow symlinked directories; symlinked files are listed, never read,
-    # so a hostile repo cannot point the scanner at files outside the quarantine.
-    for dirpath, dirnames, filenames in os.walk(root):
-        dp = Path(dirpath)
-        keep = []
-        for x in dirnames:
-            if x == ".git":
-                continue
-            if (dp / x).is_symlink():
-                links.append((dp / x).relative_to(root).as_posix())
-            else:
-                keep.append(x)
-        dirnames[:] = sorted(keep)
-        for name in sorted(filenames):
-            f = dp / name
-            if f.is_symlink():
-                links.append(f.relative_to(root).as_posix())
-            else:
-                files.append(f)
+    # Symlinks and Windows junctions are listed, never entered or read, so a hostile checkout cannot point the
+    # scanner at files outside it. (os.walk does not follow symlinked folders, but it does follow junctions.)
+    files, links = SAFE.walk_files(root)
     by_ext, hits, binaries, big, vendored, blocked = {}, {}, [], [], [], []
     compiled = {k: re.compile(p, re.I) for k, p in AUDIT_PATTERNS.items()}
     for p in files:
@@ -1756,7 +1782,7 @@ def cmd_doctor(args):
     h, hsrc = home_source()
     roots, rsrc = project_roots()
     mods = {m: have_module(m) for m in ("yt_dlp", "faster_whisper", "rapidocr", "onnxruntime")}
-    exes = {e: bool(shutil.which(e)) for e in ("ffmpeg", "ffprobe", "git", "gh", "rg")}
+    exes = {e: bool(which(e)) for e in ("ffmpeg", "ffprobe", "git", "gh", "rg")}
     report = {"version": __version__, "python": sys.version.split()[0], "home": h.as_posix(), "home_from": hsrc,
               "project_roots": [r.as_posix() for r in roots], "project_roots_from": rsrc,
               "claude_dir": claude_dir().as_posix(), "modules": mods, "executables": exes}

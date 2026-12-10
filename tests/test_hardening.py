@@ -27,7 +27,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
 
 @pytest.fixture
-def server():
+def server(allow_loopback):
     """A local HTTP server on localhost, so no test touches the internet."""
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -166,7 +166,7 @@ def test_parse_repo_rejects(aibf, bad):
 
 def test_search_query_cannot_become_a_flag(aibf, monkeypatch, capsys):
     seen = []
-    monkeypatch.setattr(aibf.shutil, "which", lambda name: "gh" if name == "gh" else None)
+    monkeypatch.setattr(aibf, "which", lambda name: "gh" if name == "gh" else None)
     monkeypatch.setattr(aibf, "run", lambda cmd, timeout=600, cwd=None, env=None: seen.append(cmd) or (0, "[]", ""))
     monkeypatch.setattr(aibf, "gh_api", lambda path: {})
     aibf.cmd_search(SimpleNamespace(queries=["--web"], limit=3))

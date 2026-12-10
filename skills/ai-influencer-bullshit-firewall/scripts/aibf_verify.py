@@ -37,11 +37,10 @@ from __future__ import annotations
 import argparse
 import html
 import importlib.util
-import ipaddress
 import json
 import re
-import socket
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
@@ -50,6 +49,20 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 UA = "Mozilla/5.0 (compatible; aibf-verify/1.0; read-only fact check)"
 MAX_BYTES = 3_000_000
+
+# --------------------------------------------------------------------------- address guard
+
+
+def _safety():
+    """aibf_safety.py next to us: public addresses only, checked at connect time and on every redirect hop."""
+    if "aibf_safety" in sys.modules:
+        return sys.modules["aibf_safety"]
+    spec = importlib.util.spec_from_file_location("aibf_safety", HERE / "aibf_safety.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["aibf_safety"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
 
 # --------------------------------------------------------------------------- ban gate
 
@@ -181,24 +194,8 @@ def publisher(url: str) -> str:
 
 
 def safe_public(url: str) -> str | None:
-    """None when fetchable, else a reason. http(s) only, no credentials, no private/loopback address."""
-    p = urllib.parse.urlsplit(url)
-    if p.scheme not in ("http", "https"):
-        return f"scheme {p.scheme!r} refused"
-    if p.username or p.password:
-        return "credentials in URL refused"
-    host = p.hostname or ""
-    if "." not in host:
-        return f"non-public host {host!r}"
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except OSError as exc:
-        return f"DNS failed: {exc}"
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0].split("%")[0])
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
-            return f"{host} resolves to non-public {ip}"
-    return None
+    """None when fetchable, else a reason. http(s) only, no credentials, only globally routable addresses."""
+    return _safety().url_problem(url)
 
 
 # --------------------------------------------------------------------------- sources
@@ -218,6 +215,19 @@ class Source:
         return bool(self.text) and not self.error
 
 
+class _GateRedirects(urllib.request.HTTPRedirectHandler):
+    """Refuse a redirect whose target is on the blocklist before it is requested."""
+
+    def __init__(self, gate):
+        self.gate = gate
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        ban = self.gate(newurl)
+        if ban:
+            raise urllib.error.URLError(f"redirect refused: {ban}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def fetch(url: str, gate) -> Source:
     ban = gate(url)
     if ban:
@@ -230,7 +240,8 @@ def fetch(url: str, gate) -> Source:
     api = f"https://hacker-news.firebaseio.com/v0/item/{m.group(1)}.json" if m else url
     req = urllib.request.Request(api, headers={"User-Agent": UA, "Accept": "text/html,application/json,*/*"})
     try:
-        with urllib.request.urlopen(req, timeout=25) as r:
+        # Every hop is gated (blocklist) before it is followed and connects only to public addresses.
+        with _safety().guarded_opener(_GateRedirects(gate)).open(req, timeout=25) as r:
             final = r.geturl()
             if safe_public(final) or gate(final):
                 return Source(url, error=f"redirect to refused {final}")

@@ -55,7 +55,7 @@ E = _engine()
 
 
 def _which(name: str) -> str | None:
-    return shutil.which(name)
+    return E.which(name)  # PATH only, never the current directory
 
 
 def _stamp() -> str:
@@ -360,8 +360,14 @@ FETCHERS = {"peektopus": fetch_peektopus, "lightpanda": fetch_lightpanda, "scrap
 def fetch_page(url: str, browser: str = "auto", stealth: bool = False) -> dict:
     """Try the backends in order; stop at the first that returns usable text. Login and paywall walls are reported,
     never bypassed. With stealth enabled (opt-in), Scrapling's StealthyFetcher goes first, then the rest in order."""
-    order = list(BACKENDS) if browser == "auto" else [browser]
     use_stealth = stealth_enabled(stealth)
+    # Every backend except plain HTTP resolves the host itself, so the address is checked here first; plain HTTP
+    # is guarded again at connect time and on every redirect (aibf_safety.guarded_opener).
+    why = E.fetch_refusal(url)
+    if why:
+        return {"ok": False, "tried": [{"backend": "guard", "result": f"refused: {why}"}], "blocked": None,
+                "refused": why, "stealth": use_stealth}
+    order = list(BACKENDS) if browser == "auto" else [browser]
     if use_stealth:
         order = ["stealth"] + order
     tried = []
@@ -400,9 +406,11 @@ SITE_BLOCK_WORDS = re.compile(r"login|log in|sign in|cookies|captcha|not a bot|p
 
 def clip(source: str, out_dir: Path, caption: str | None = None) -> dict:
     """Download a public clip with yt-dlp, or take a local video file. Never uses cookies or a login."""
+    out_dir = E.abs_path(out_dir)  # children run in another directory, so every path they get is absolute
     out_dir.mkdir(parents=True, exist_ok=True)
     src = Path(source)
     if src.is_file():
+        src = E.abs_path(src)
         if src.suffix.lower() not in VIDEO_EXT:
             return {"status": "NOT_A_VIDEO", "source": source}
         dst = out_dir / ("clip" + src.suffix.lower())
@@ -412,6 +420,9 @@ def clip(source: str, out_dir: Path, caption: str | None = None) -> dict:
     why = E.blocked(source)
     if why:
         return {"status": "BLOCK", "note": why}
+    why = E.fetch_refusal(source)
+    if why:
+        return {"status": "REFUSED", "note": why}
     if not E.have_module("yt_dlp"):
         return {"status": "NO_YTDLP", "hint": "pip install yt-dlp", "caption_fallback": caption}
     out = out_dir / "clip.%(ext)s"
@@ -461,11 +472,14 @@ def _scene_times(video: Path, threshold: float = 0.30) -> list[float]:
 
 
 def _ahash_bytes(video_or_img: Path) -> bytes:
-    try:
-        r = subprocess.run(["ffmpeg", "-v", "error", "-i", str(video_or_img), "-vf", "scale=8:8,format=gray", "-frames:v", "1",
-                            "-f", "rawvideo", "-"], capture_output=True, timeout=60)
-    except (OSError, subprocess.SubprocessError):
+    exe = _which("ffmpeg")
+    if not exe:
         return b""  # no ffmpeg: nothing is deduplicated, nothing breaks
+    try:
+        r = subprocess.run([exe, "-v", "error", "-i", str(video_or_img), "-vf", "scale=8:8,format=gray", "-frames:v", "1",
+                            "-f", "rawvideo", "-"], capture_output=True, timeout=60, cwd=E.neutral_cwd())
+    except (OSError, subprocess.SubprocessError):
+        return b""
     return r.stdout[:64]
 
 
@@ -482,6 +496,7 @@ def _hamming(a: bytes, b: bytes) -> int:
 
 def extract_frames(video: Path, out_dir: Path, interval: float = 2.0, cap: int = 40) -> dict:
     """Scene-change keyframes plus a fixed-interval fallback, near-duplicates removed."""
+    video, out_dir = E.abs_path(video), E.abs_path(out_dir)
     fd = out_dir / "keyframes"
     fd.mkdir(parents=True, exist_ok=True)
     dur = E.ffprobe_duration(video)
@@ -662,7 +677,7 @@ def github_search(term: str, limit: int = 5) -> list[dict]:
     if E.gh_disabled():
         return []
     rows = []
-    if shutil.which("gh"):
+    if E.which("gh"):
         code, out, _ = _run(["gh", "search", "repos", "--limit", str(limit), "--sort", "stars", "--json",
                              "fullName,stargazersCount,description,updatedAt", "--", term], 60)
         if code == 0:
@@ -680,7 +695,7 @@ def github_search(term: str, limit: int = 5) -> list[dict]:
 
 
 def github_code_search(term: str, limit: int = 5) -> list[dict]:
-    if E.gh_disabled() or not shutil.which("gh"):
+    if E.gh_disabled() or not E.which("gh"):
         return []
     code, out, _ = _run(["gh", "search", "code", "--limit", str(limit), "--json", "repository,path", "--", term], 60)
     if code != 0:
@@ -941,7 +956,7 @@ def yara_scan(root: Path) -> dict:
     exe = _which("yara")
     if not exe or not RULES_FILE.exists():
         return {"engine": "python-mirror" if not exe else "rules-missing", "matches": []}
-    files = [p for p in root.rglob("*") if p.is_file() and not p.is_symlink() and ".git" not in p.relative_to(root).parts]
+    files = E.SAFE.walk_files(root)[0]
     matches = []
     for p in files[:3000]:
         code, out, _ = _run([exe, "-w", str(RULES_FILE), str(p)], 60)
@@ -963,7 +978,8 @@ def clamav_scan(root: Path) -> dict:
 
 def _package_names(root: Path) -> list[tuple[str, str]]:
     names = []
-    for pj in root.rglob("package.json"):
+    files = E.SAFE.walk_files(root)[0]
+    for pj in (f for f in files if f.name == "package.json"):
         if "node_modules" in pj.parts:
             continue
         j = E.load_json(pj)
@@ -972,13 +988,13 @@ def _package_names(root: Path) -> list[tuple[str, str]]:
         for k in ("dependencies", "devDependencies"):
             if isinstance(j.get(k), dict):
                 names += [(n, pj.relative_to(root).as_posix()) for n in j[k]]
-    for rq in list(root.rglob("requirements*.txt")):
+    for rq in (f for f in files if re.fullmatch(r"requirements.*\.txt", f.name)):
         for i, l in enumerate(rq.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
             m = re.match(r"\s*([A-Za-z0-9][\w.-]*)", l)
             if m and not l.strip().startswith(("#", "-")):
                 names.append((m.group(1), f"{rq.relative_to(root).as_posix()}:{i}"))
     pp = root / "pyproject.toml"
-    if pp.exists():
+    if pp.exists() and not E.SAFE.is_link(pp):
         m = re.search(r'(?m)^\s*name\s*=\s*"([^"]+)"', pp.read_text(encoding="utf-8", errors="replace"))
         if m:
             names.append((m.group(1), "pyproject.toml"))
@@ -1000,13 +1016,7 @@ def deep_audit(root: Path, facts: dict | None = None) -> dict:
     base = E.audit_tree(root)
     cats: dict[str, list[str]] = {}
     compiled = {k: [re.compile(p) for p in v] for k, v in CATEGORY_PATTERNS.items()}
-    files = []
-    for dp, dns, fns in os.walk(root):
-        dns[:] = [d for d in dns if d != ".git" and not (Path(dp) / d).is_symlink()]
-        for n in fns:
-            p = Path(dp) / n
-            if not p.is_symlink():
-                files.append(p)
+    files = E.SAFE.walk_files(root)[0]  # symlinks and junctions are never entered or read
     binaries, archives = [], []
     endpoints: dict[str, str] = {}
     opt_out = ""
@@ -1276,6 +1286,7 @@ def dedupe_images(files: list[Path], max_dist: int = 4) -> tuple[list[Path], int
 def capture_page(page, out_dir: Path, interval: float = 2.0, max_seconds: float = 60.0, cap: int = 60) -> dict:
     """Work on a Playwright-style page: a full-page screenshot, then, while the first video element plays muted, a
     screenshot of that element every interval seconds, up to the video length or max_seconds. No login, no cookies."""
+    out_dir = E.abs_path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     res: dict = {"full_page": None, "element_shots": [], "video": False, "notes": []}
     try:
@@ -1399,6 +1410,9 @@ def capture_shots(url: str, out_dir: Path, interval: float = 2.0, max_seconds: f
     why = E.blocked(url)
     if why:
         return {"status": "BLOCK", "note": why}
+    why = E.fetch_refusal(url)
+    if why:
+        return {"status": "REFUSED", "note": why, "tried": [], "files": [], "stealth": use_stealth}
     if browser in ("lightpanda", "http"):
         return {"status": "NO_SCREENSHOT_BACKEND", "tried": [], "files": [], "stealth": use_stealth,
                 "note": f"--browser {browser} draws no pixels; use auto, scrapling or peektopus"}
@@ -1473,10 +1487,10 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
              shot_interval: float = 2.0, shot_max_seconds: float = 60.0, sandbox: str = "none",
              cross_exam: str | None = None, rebuttal: bool = True, account: str | None = None, full: bool = False) -> dict:
     urls = [x for x in inputs if _is_url(x)]
-    files = [Path(x) for x in inputs if not _is_url(x) and Path(x).is_file()]
+    files = [E.abs_path(x) for x in inputs if not _is_url(x) and Path(x).is_file()]
     texts = [x for x in inputs if not _is_url(x) and not Path(x).is_file()]
     key = urls[0] if urls else (files[0].name if files else "pasted-text")
-    d = out_dir or (E.home() / "checks" / f"{_stamp()}_{_safe_name(key.split('/')[-1] or key)}")
+    d = E.abs_path(out_dir or (E.home() / "checks" / f"{_stamp()}_{_safe_name(key.split('/')[-1] or key)}"))
     d.mkdir(parents=True, exist_ok=True)
     report: dict = {"input": inputs, "dir": d.as_posix(), "notes": [], "steps": []}
     sources: dict[str, str] = {}
@@ -1518,7 +1532,9 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
             report["fetch"]["backend"] = pg["backend"]
         else:
             blocked_site = True  # the post text could not be read; the report asks for pasted text or a screenshot
-            report["fetch"]["status"] = "BLOCKED_BY_SITE" if pg.get("blocked") else "NO_TEXT"
+            report["fetch"]["status"] = "BLOCKED_BY_SITE" if pg.get("blocked") else ("REFUSED" if pg.get("refused") else "NO_TEXT")
+            if pg.get("refused"):
+                report["fetch"]["reason"] = pg["refused"]
             if pg.get("blocked"):
                 report["fetch"]["reason"] = pg["blocked"]
             if pg.get("hint"):
@@ -1890,13 +1906,13 @@ def cmd_cross_exam(args):
 
 
 def cmd_clip(args):
-    d = Path(args.out) if args.out else E.home() / "clips" / f"{_stamp()}_{_safe_name(Path(args.source).name)}"
+    d = E.abs_path(args.out) if args.out else E.home() / "clips" / f"{_stamp()}_{_safe_name(Path(args.source).name)}"
     print(json.dumps(clip(args.source, d, args.caption), ensure_ascii=False, indent=2))
 
 
 def cmd_frames(args):
-    v = Path(args.video)
-    d = Path(args.out) if args.out else E.home() / "frames" / f"{_stamp()}_{_safe_name(v.stem)}"
+    v = E.abs_path(args.video)
+    d = E.abs_path(args.out) if args.out else E.home() / "frames" / f"{_stamp()}_{_safe_name(v.stem)}"
     fr = extract_frames(v, d, args.interval, args.cap)
     o = ocr_frames(Path(fr["dir"]), [k["file"] for k in fr["kept"]])
     clues = extract_clues({"ocr": o["text"]})
@@ -1906,7 +1922,7 @@ def cmd_frames(args):
 def cmd_shots(args):
     if not _is_url(args.url):
         raise SystemExit("give a post link (http or https)")
-    d = Path(args.out) if args.out else E.home() / "shots" / f"{_stamp()}_{_safe_name(args.url.split('/')[-1] or 'post')}"
+    d = E.abs_path(args.out) if args.out else E.home() / "shots" / f"{_stamp()}_{_safe_name(args.url.split('/')[-1] or 'post')}"
     sh = capture_shots(args.url, d, args.interval, args.max_seconds, args.browser, args.stealth)
     files = [Path(f) for f in sh.get("files", [])]
     kept, dropped = dedupe_images(files)

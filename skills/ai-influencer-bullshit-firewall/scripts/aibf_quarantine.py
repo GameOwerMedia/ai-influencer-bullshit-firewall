@@ -18,12 +18,14 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import importlib.util
 import json
 import os
 import re
 import shutil
 import socket
 import stat
+import sys
 import tarfile
 import time
 import urllib.error
@@ -33,6 +35,19 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
+
+
+def _safety():
+    """aibf_safety.py next to this script: the guarded opener (public addresses only, connect-time check)."""
+    if "aibf_safety" in sys.modules:
+        return sys.modules["aibf_safety"]
+    spec = importlib.util.spec_from_file_location("aibf_safety", SCRIPTS_DIR / "aibf_safety.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["aibf_safety"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
 USER_AGENT = "aibf-quarantine (+https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall)"
 
 GITHUB_ARCHIVE_HOSTS = {"codeload.github.com"}
@@ -161,7 +176,7 @@ def _open(url: str, allowed_hosts: set[str], suffixes: tuple[str, ...] = (), tim
     u = urllib.parse.urlsplit(url)
     if u.scheme != "https" or (u.hostname or "").lower() not in allowed_hosts:
         raise QuarantineError(f"refusing to fetch outside the allowlist: {url[:120]}")
-    opener = urllib.request.build_opener(_AllowlistRedirects(allowed_hosts, suffixes))
+    opener = _safety().guarded_opener(_AllowlistRedirects(allowed_hosts, suffixes))
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     return opener.open(req, timeout=timeout)
 

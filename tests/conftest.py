@@ -1,4 +1,6 @@
 import importlib.util
+import ipaddress
+import socket
 import sys
 from pathlib import Path
 
@@ -20,6 +22,46 @@ def _load():
 
 
 aibf_module = _load()
+
+
+_REAL_GETADDRINFO = socket.getaddrinfo
+PUBLIC_TEST_ADDRESS = "93.184.216.34"  # a public address; no test connects to it
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_dns(monkeypatch):
+    """Every host NAME resolves to one public address, so the address guard runs in every test without DNS and
+    without a network. IP literals and "localhost" resolve as usual; tests that need a loopback server switch the
+    guard off with the allow_loopback fixture, tests of the guard patch socket.getaddrinfo themselves."""
+    def fake(host, port, family=0, type=0, proto=0, flags=0):
+        h = str(host).strip("[]")
+        try:
+            ipaddress.ip_address(h)
+            return _REAL_GETADDRINFO(host, port, family, type, proto, flags)
+        except ValueError:
+            pass
+        if h == "localhost":
+            return _REAL_GETADDRINFO(host, port, family, type, proto, flags)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (PUBLIC_TEST_ADDRESS, int(port or 0)))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake)
+
+    real_connect = socket.socket.connect
+
+    def connect(self, address):
+        # Nothing but loopback is reachable from a test: a stray real request fails at once instead of waiting.
+        if str(address[0]) not in ("127.0.0.1", "::1"):
+            raise ConnectionRefusedError(f"tests do not use the network ({address[0]})")
+        return real_connect(self, address)
+
+    monkeypatch.setattr(socket.socket, "connect", connect)
+
+
+@pytest.fixture
+def allow_loopback(monkeypatch):
+    """Let the guarded opener reach a server on 127.0.0.1 (tests only; the product has no such switch)."""
+    safety = sys.modules["aibf_safety"]
+    monkeypatch.setattr(safety, "ALLOW_NON_PUBLIC", True)
 
 
 @pytest.fixture

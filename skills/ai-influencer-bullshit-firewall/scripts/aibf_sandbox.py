@@ -9,14 +9,27 @@ the analysis runs in normal (still static, still network-free) mode.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
+
+
+def _which(name: str) -> str | None:
+    """PATH lookup that never finds a program in the current directory (aibf_safety.which)."""
+    if "aibf_safety" not in sys.modules:
+        spec = importlib.util.spec_from_file_location("aibf_safety", SCRIPTS_DIR / "aibf_safety.py")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["aibf_safety"] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules["aibf_safety"].which(name)
+
 DEFAULT_IMAGE = "python:3.12-slim"
 
 
@@ -25,11 +38,12 @@ class SandboxUnavailable(Exception):
 
 
 def docker_status() -> tuple[bool, str]:
-    exe = shutil.which("docker")
+    exe = _which("docker")
     if not exe:
         return False, "docker is not installed or not on PATH"
     try:
-        r = subprocess.run([exe, "version", "--format", "{{.Server.Version}}"], capture_output=True, text=True, timeout=20)
+        r = subprocess.run([exe, "version", "--format", "{{.Server.Version}}"], capture_output=True, text=True, timeout=20,
+                           cwd=tempfile.gettempdir())
     except (OSError, subprocess.TimeoutExpired) as e:
         return False, f"docker did not respond: {e}"
     if r.returncode != 0:
@@ -39,7 +53,7 @@ def docker_status() -> tuple[bool, str]:
 
 def _image_present(exe: str, image: str) -> bool:
     try:
-        r = subprocess.run([exe, "image", "inspect", image], capture_output=True, text=True, timeout=30)
+        r = subprocess.run([exe, "image", "inspect", image], capture_output=True, text=True, timeout=30, cwd=tempfile.gettempdir())
     except (OSError, subprocess.TimeoutExpired):
         return False
     return r.returncode == 0
@@ -72,7 +86,7 @@ def build_command(exe: str, image: str, quarantine: Path, scripts_copy: Path, mo
 
 
 def _copy_scripts(dst: Path) -> None:
-    for name in ("aibf.py", "aibf_trace.py", "aibf_verify.py", "aibf_quarantine.py", "aibf_score.py"):
+    for name in ("aibf.py", "aibf_trace.py", "aibf_verify.py", "aibf_quarantine.py", "aibf_score.py", "aibf_safety.py"):
         shutil.copy2(SCRIPTS_DIR / name, dst / name)
     if (SCRIPTS_DIR / "rules").is_dir():
         shutil.copytree(SCRIPTS_DIR / "rules", dst / "rules")
@@ -126,7 +140,8 @@ def run_sandboxed(quarantine: Path, mode: str = "audit", timeout: int = 900) -> 
         _copy_scripts(scripts_copy)
         cmd = build_command(exe, image, quarantine, scripts_copy, mode)
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                               cwd=tmp)
         except subprocess.TimeoutExpired:
             raise SandboxUnavailable("sandbox timed out") from None
         except OSError as e:

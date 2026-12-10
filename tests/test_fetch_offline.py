@@ -106,7 +106,7 @@ def test_unreachable_item(aibf, monkeypatch):
 
 def test_missing_tools_are_named_not_fatal(aibf, offline, monkeypatch):
     monkeypatch.setattr(aibf, "have_module", lambda name: False)
-    monkeypatch.setattr(aibf.shutil, "which", lambda name: None)
+    monkeypatch.setattr(aibf, "which", lambda name: None)
     s = aibf.fetch_one("https://www.instagram.com/p/DDD444/", args(no_ocr=False, no_transcript=False))
     assert any("ffmpeg" in n for n in s["notes"])
     assert any("rapidocr" in n for n in s["notes"])
