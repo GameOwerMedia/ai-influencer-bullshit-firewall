@@ -376,3 +376,34 @@ def test_cli_quarantine_blocklist_still_first(aibf, tmp_path, monkeypatch):
     monkeypatch.setattr(aibf, "_sibling", lambda n: called.append(n))
     with pytest.raises(SystemExit, match="BLOCK"):
         aibf.cmd_quarantine(types.SimpleNamespace(repo="owner/repo", refresh=False, sandbox="none"))
+
+
+# ------------------------------------------------------------------ audit L3
+
+def test_file_then_entry_below_it_is_a_quarantine_error_not_a_crash(tmp_path):
+    """A member "a" (file) followed by "a/b" raised an unhandled FileExistsError from the extraction."""
+    arc = make_tar(tmp_path / "c.tar.gz", [("repo-1/a", "file", "x"), ("repo-1/a/b", "file", "y")])
+    dest = tmp_path / "q"
+    with pytest.raises(Q.QuarantineError, match="conflicting entries"):
+        Q.safe_extract_tar(arc, dest)
+    assert not any(p.is_dir() and p.name == "b" for p in dest.rglob("*"))
+
+
+def test_directory_over_a_file_is_a_quarantine_error(tmp_path):
+    arc = make_tar(tmp_path / "d.tar.gz", [("repo-1/a", "file", "x"), ("repo-1/a", "dir", None)])
+    with pytest.raises(Q.QuarantineError):
+        Q.safe_extract_tar(arc, tmp_path / "q")
+
+
+def test_a_gzip_bomb_is_stopped_before_the_member_list_is_read(tmp_path, monkeypatch):
+    """Listing the members decompresses the whole stream. The size cap is applied to the stream first."""
+    lim = Q.Limits(max_total_bytes=1_000_000, max_files=10)
+    arc = make_tar(tmp_path / "b.tar.gz", [("repo-1/zeros.bin", "file", b"\0" * (6 * 1024 * 1024))])
+    assert arc.stat().st_size < 50_000
+
+    def listing_started(*a, **k):
+        raise AssertionError("the member list was read before the stream size was checked")
+
+    monkeypatch.setattr(Q.tarfile, "open", listing_started)
+    with pytest.raises(Q.QuarantineError, match="zip bomb"):
+        Q.safe_extract_tar(arc, tmp_path / "q", lim)

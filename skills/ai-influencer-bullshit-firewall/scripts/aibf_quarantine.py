@@ -16,10 +16,13 @@ files are never created; they are recorded in quarantine.json instead.
 """
 from __future__ import annotations
 
+import bz2
 import contextlib
+import gzip
 import hashlib
 import importlib.util
 import json
+import lzma
 import os
 import re
 import shutil
@@ -286,6 +289,35 @@ def _common_prefix(names: list[str]) -> str | None:
     return next(iter(tops), None)
 
 
+def _check_stream_size(archive: Path, limits: Limits) -> None:
+    """Decompress the whole stream once, counting, and stop as soon as it passes the extraction caps. Reading the member
+    list means decompressing everything, so without this a small gzip bomb costs minutes of CPU before any size check
+    runs. 512 bytes per entry is the tar header allowance on top of the byte cap."""
+    with open(archive, "rb") as f:
+        magic = f.read(6)
+    if magic[:2] == b"\x1f\x8b":
+        opener = gzip.open
+    elif magic[:3] == b"BZh":
+        opener = bz2.open
+    elif magic[:6] == b"\xfd7zXZ\x00":
+        opener = lzma.open
+    else:
+        return  # a plain tar is as large as the file on disk
+    allowed = limits.max_total_bytes + 512 * (limits.max_files * 2 + 8)
+    seen = 0
+    try:
+        with opener(archive, "rb") as z:
+            while True:
+                chunk = z.read(1 << 20)
+                if not chunk:
+                    return
+                seen += len(chunk)
+                if seen > allowed:
+                    raise QuarantineError(f"the archive expands past {allowed} bytes (zip bomb check); stopped")
+    except (OSError, EOFError, lzma.LZMAError) as e:
+        raise QuarantineError(f"not a readable tar archive: {e}") from None
+
+
 def safe_extract_tar(archive: Path, dest: Path, limits: Limits | None = None) -> ExtractionReport:
     """Extract a tar(.gz) into dest with every safety check. Reads members one by one and writes
     regular files only. Symlinks, hardlinks, devices and FIFOs are skipped and recorded."""
@@ -295,6 +327,7 @@ def safe_extract_tar(archive: Path, dest: Path, limits: Limits | None = None) ->
     compressed = max(1, archive.stat().st_size)
     if compressed > limits.max_archive_bytes:
         raise QuarantineError(f"archive is {compressed} bytes, over the cap of {limits.max_archive_bytes}")
+    _check_stream_size(archive, limits)
     entries = 0
     try:
         tf = tarfile.open(archive, "r:*")
@@ -339,7 +372,10 @@ def safe_extract_tar(archive: Path, dest: Path, limits: Limits | None = None) ->
                                     "target": (m.linkname or "")[:200]})
                 continue
             if m.isdir():
-                _inside(dest, rel).mkdir(parents=True, exist_ok=True)
+                try:
+                    _inside(dest, rel).mkdir(parents=True, exist_ok=True)
+                except OSError as e:
+                    raise QuarantineError(f"conflicting entries at {rel}: {type(e).__name__}") from None
                 continue
             if not m.isreg():
                 rep.skipped.append({"path": rel, "reason": "special file (device, FIFO or socket)"})
@@ -354,7 +390,10 @@ def safe_extract_tar(archive: Path, dest: Path, limits: Limits | None = None) ->
             if m.size > limits.ratio_floor_bytes and m.size / compressed > limits.max_ratio:
                 raise QuarantineError(f"member {rel}: compression ratio over {limits.max_ratio:.0f}:1 (zip bomb check); stopped")
             target = _inside(dest, rel)
-            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+            except OSError as e:  # a file "a" and then an entry "a/b": the parent exists as a file
+                raise QuarantineError(f"conflicting entries at {rel}: {type(e).__name__}") from None
             src = tf.extractfile(m)
             if src is None:
                 rep.skipped.append({"path": rel, "reason": "unreadable member"})
