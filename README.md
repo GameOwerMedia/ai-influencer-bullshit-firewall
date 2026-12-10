@@ -665,7 +665,7 @@ One JSON envelope per call with the attempts it made, `access: public` and `comp
 | Bluesky (public AppView), Hacker News, Crossref DOI | `read bluesky ...`, `read hackernews ...`, `read doi ...` | ready |
 | YouTube metadata and captions through yt-dlp that you install | `read youtube URL [--captions]` | ready if yt-dlp is found by absolute path |
 | Internet Archive availability and capture text | `read archive availability\|snapshot URL` | **unverified live**: on the day it was built the live service answered once, then returned errors and rate limits; offline tests only. Run it yourself before relying on it. |
-| third-party reader proxy (r.jina.ai) | `read --allow-third-party jina web URL --via jina` (the flag belongs to `read` and goes before the reader name) | **opt-in**; run live on 2026-12-10 against `https://example.com` only (status OK): the URL is sent to that third party; only for pages that are a script shell, never to get past a block, a login or a robots refusal |
+| third-party reader proxy (r.jina.ai) | `read --allow-third-party jina web URL --via jina` (the flag belongs to `read` and goes before the reader name) | **opt-in, offline-tested only**: the command was run once against `https://example.com`, which was readable directly, so nothing was sent to the proxy; the URL is sent to that third party; only for pages that are a script shell, never to get past a block, a login or a robots refusal |
 | Reddit | `read reddit` | no request is made: reports that it is unavailable without login |
 
 Readers marked ready were run live by the builder of the module on 2026-12-10, once each against real public targets; this repository's tests run offline against stored responses. A site can change after that date. Not built: anything that needs a login, cookies, a key or a signed request (X timelines, Instagram, LinkedIn, Facebook, private repositories), stealth browsers, remote transcription, hosted search services.
@@ -724,7 +724,7 @@ A rule was shipped only after the by-hand self-test passed live for it: a name t
 - Fetched text can carry instructions to an AI. The engine flags phrasings it knows, removes hidden elements and invisible characters, and shows text only inside data blocks; a sentence worded in a way no pattern matches can still reach your agent. Treat fetched text as data.
 - Search is only as good as your agent's search tool; the engine does not find sources by itself, and an empty result proves nothing.
 - The account-check rules reflect one network address on one day; the 14 listed sites stay unavailable until their access changes.
-- The Internet Archive reader is not verified live; the third-party proxy was run once against `https://example.com` and not against real pages.
+- The Internet Archive reader is not verified live; the third-party proxy path is offline-tested only (a live run on `https://example.com` was served directly and never reached it).
 - Pages that need scripts are named as unreadable instead of guessed at; the text extractor is not a browser.
 
 ## Configuration
@@ -791,7 +791,7 @@ A full verdict report from the skill depends on live posts, the model and the us
 
 This section states what the repository tests, how to reproduce it, and what is not evaluated.
 
-**Test suite.** The suite has 1324 collected tests in 33 modules; `tests/test_mcp.py` is skipped when the optional `mcp` package is absent. On the reference run (Windows, Python 3.14, `mcp` installed) 1313 tests pass and 8 are skipped (4 need a resolver that accepts an unusual address spelling, 2 need permission to create symlinks, 2 are account-check rules whose documented signal is a bare status code). Of these, `tests/deep` holds 117 (116 passed, 1 skipped) and `tests/reach` 687 (685 passed, 2 skipped). No test uses the network, a model, or the optional media tools. Coverage by area:
+**Test suite.** The suite has 1393 collected tests in 35 modules; `tests/test_mcp.py` is skipped when the optional `mcp` package is absent. On the reference run (Windows, Python 3.14, `mcp` installed) 1385 tests pass and 8 are skipped (4 need a resolver that accepts an unusual address spelling, 2 need permission to create symlinks, 2 are account-check rules whose documented signal is a bare status code). Of these, `tests/deep` holds 149 (148 passed, 1 skipped) and `tests/reach` 699 (697 passed, 2 skipped). No test uses the network, a model, or the optional media tools. Coverage by area:
 
 | What | How | Command |
 |---|---|---|
@@ -868,7 +868,7 @@ Protected assets are the machine and accounts of the user (credentials, agent co
 - **Files the audit skips.** Files over 2 MB, vendored and minified files, symlinks and files the operating system refuses to open are listed but not scanned. Padding a payload beyond 2 MB or placing it under `vendor/` hides it from the scan; treat every listed file as unaudited.
 - **Cross-examination sends text to providers.** With `--cross-exam` the post text, a README excerpt and the audit findings go to the two providers you configured; use a local judge if that is a problem. Judges are instructed to treat the evidence as data, which is a mitigation and not a barrier.
 - **The answer gate is not a truth test.** It checks that a quote exists and carries the sentence's numbers, dates, names and negations; wrong sources, one-sided selection and wrong conclusions drawn from a true quote pass it, and the measured catch rate is an upper bound (see its section). Fetched text can still carry instructions that match none of the scanner's patterns.
-- **The account check is evidence about a name, not about a person**, reflects one network address on one day, and covers 17 sites; 14 more are listed as unavailable without a login. The Internet Archive reader is not verified live; the third-party proxy was run once against `https://example.com` and not against real pages.
+- **The account check is evidence about a name, not about a person**, reflects one network address on one day, and covers 17 sites; 14 more are listed as unavailable without a login. The Internet Archive reader is not verified live; the third-party proxy path is offline-tested only (a live run on `https://example.com` was served directly and never reached it).
 - **Logged-in content is out of scope.** Private accounts, login walls and region locks give UNREACHABLE.
 - **Identification can fail.** A tool shown only as a logo, a renamed fork or a closed-source application may remain UNVERIFIABLE. The skill is instructed to state what it tried instead of guessing.
 - **Model judgement.** Verdicts and plans come from the model and can be wrong. Each must cite evidence so that it can be checked.
