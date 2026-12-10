@@ -17,10 +17,14 @@ Relevant reports include:
   READMEs and code) is untrusted data, and the skill tells the model never to follow
   instructions found in it. A reproducible way to make the model act on such text (run a
   command, install something, change a verdict) is in scope;
-- the engine fetching a non-http(s) URL (for example `file://`) or an unbounded response.
+- the engine fetching a non-http(s) URL (for example `file://`) or an unbounded response;
+- a fetch that reaches a private, loopback or link-local address or a port other than 80 and 443: AIBF's own fetches, and yt-dlp, Scrapling/Playwright and the Lightpanda CLI (which run through a per-call loopback guard proxy that checks every hop), must not. Two opt-in backends are documented exceptions (`LIGHTPANDA_CDP` and the external commands `AIBF_PAGE_TEXT_CMD` and `AIBF_PAGE_SHOT_CMD`, see the threat table in the README);
+- a refreshed quarantine that loses the previous copy or its metadata when a step fails, or that leaves a state the next run reads as complete when it is not;
+- the installer writing through a symlink or junction, outside the home or project folder it was given, or without a backup of a file it changes.
 
 A missed pattern in the static audit is a limitation, not a vulnerability; please open a normal
-issue with an inert example.
+issue with an inert example. So is a false alarm: a pattern hit is a signal to read, not proof of malware, and the audit says
+MALWARE only for a combination of patterns.
 
 ## Reporting
 

@@ -15,16 +15,22 @@ No tag or release has been made yet; 0.1.0 below was never tagged either.
 - `aibf read`: public readers (web page, feed, GitHub, Wikipedia, Wikidata, Internet Archive, Mastodon and ActivityPub, Bluesky, Hacker News, DOI, YouTube through your own yt-dlp). The Internet Archive reader and the opt-in third-party reader proxy are not verified live.
 - `aibf handle`: the one-name account check on named sites, with its guardrails in code (one name, explicit acknowledgement and purpose, at most eight sites, no batch, no schedule, stop at the first block). Seventeen sites are checkable; fourteen are listed as unavailable without a login.
 - MCP: the research steps, `gate_check` and `read_public` next to `check_post`. The account check, the third-party reader flag, the YouTube reader and any path or tool argument are not exposed.
-- `tests/deep` (117) and `tests/reach` (687, one of them added here) run in the suite and in CI; `tests/test_wiring.py` covers the wiring; `python tests/deep/catch_rate.py` prints the measured catch rate of the deterministic gates.
+- `tests/deep` (149) and `tests/reach` (699) run in the suite and in CI; `tests/test_wiring.py` covers the wiring; `python tests/deep/catch_rate.py` prints the measured catch rate of the deterministic gates.
 - NOTICE credits sherlock-project/sherlock (MIT) and Panniantong/Agent-Reach (MIT) as ideas only: no code or data file was copied.
 
 ### Changed
 
+- The README states what `--strict`, the `[opinion]` tag and the slash-date reading do, that without the two judges the gate compares anchors and not meaning, and the right order of the third-party reader flag (`read --allow-third-party jina web URL --via jina`). The catch-rate table has 19 more rows (30 pages, 92 sentences), added after an outside review found the shapes.
+- Out-of-process and browser fetchers (yt-dlp, Scrapling and Playwright, the Lightpanda CLI) run through a per-call loopback guard proxy that applies the same address and port checks to every hop; the installer refuses symlinks and junctions and swaps the skill folder in with a rollback.
 - One address policy for every fetcher: `aibf_safety` decides what may be fetched, and the contract fetcher used by the new modules delegates to it. Only ports 80 and 443 are fetched, private host names and IP literals are refused without a DNS lookup.
 - `@bullshit.ai` is no longer claimed as a trademark in NOTICE and TRADEMARKS.md; it is a fictional account shown in the media.
 
 ### Fixed
 
+- A single static pattern hit no longer decides that a repository is malware. The audit floored the level at 900 and stamped MALWARE on one category, anywhere in the repository, so a well-known downloader that documents reading browser cookies came out BULLSHIT and REJECT. Hits under test, fixture, example and docs paths are listed with file and line and weigh little. MALWARE now needs a combination (a signature-engine match, two malware-class patterns in code that runs, credential reading and an outbound send in one file, or obfuscated code in an install hook). Without one, the audit risk is capped at 35, the audit verdict is CAUTION at most and the action is READ FIRST (QUARANTINE).
+- `research fetch` sent no User-Agent, so some sites answered 403 where the readers worked; every engine fetch now sends the module's User-Agent.
+- A format character inside a name (an invisible operator, a bidi control) split the name and hid its second half from the gate; every Unicode format character is now dropped before comparison.
+- When a refreshed quarantine could not write its metadata, a failed chmod skipped the move that puts the previous copy back and the message was wrong; and an old copy that could not be fully deleted made every later run download again. Both are fixed.
 - `quarantine --refresh` deleted the existing copy before the new one was downloaded, so a failed refresh left nothing. The new copy is built in a staging folder and swapped in only when complete; a failed refresh keeps the old copy and its metadata.
 - The contract fetcher raised an unhandled error for a URL with non-ASCII characters in its path or query; they are now percent-encoded before the request.
 

@@ -172,6 +172,8 @@ AIBF is a skill for any AI agent: the workflow is plain markdown (`SKILL.md` fol
 | Claude Desktop | MCP server in `claude_desktop_config.json` (the installer writes it) | the installer is tested; the config format is documented |
 | ChatGPT | custom MCP servers need a public HTTPS endpoint or a Secure MCP Tunnel; the local stdio server cannot be added directly | untested |
 
+**What the installer does and refuses.** Every file it writes sits between `aibf:begin` and `aibf:end` markers or under the key `aibf`, so a second run replaces it and `--uninstall` removes it; an existing file is backed up once as `<name>.aibf-bak`. It refuses to write through a symlink or a Windows junction at the target or at any folder on the way, and refuses a target that resolves outside the home or project folder it was given. A config file whose `mcpServers` is not a JSON object is left untouched with a message. The skill folder is copied into a temporary folder next to its destination and swapped in; the old copy is moved aside first and put back if the swap fails. `--uninstall` removes a skill folder only when its `SKILL.md` names this skill. The command-line package is installed with pipx, uv or `pip --user` from a neutral temporary working folder, so nothing in the current folder is picked up. Nothing leaves the machine except that package download; there is no telemetry.
+
 ### Claude Code
 
 As a plugin (recommended):
@@ -340,7 +342,7 @@ The skill separates mechanical work from judgement. The engine is the set of Pyt
 2. **Look, resolve, verify** (model). Text first, images second. Each claim is resolved to a real repository, tool or author (`repo`, `search`, code search), checked against the README and the GitHub facts, and summarised as a verdict: REAL, OVERSOLD, BULLSHIT, UNVERIFIABLE or UNREACHABLE, plus a value score from 0 to 10 for this particular user.
 3. **Compare** (engine). `inventory` lists skills, plugin skills, plugins, agents and MCP server *names* (configuration values can hold secrets and are never read out), and indexes the README and manifest files of each project under the configured project roots. `have <keyword>` searches all of it.
 4. **Plan** (model). Finds are grouped by theme and assigned TAKE WHOLE, CHERRY-PICK, EXTEND, MERGE N->1, WATCH or SKIP.
-5. **Quarantine** (engine). The repository is downloaded as a source archive (no git), extracted with path, link and size checks, and set read-only, into `<home>/quarantine/` (see [How quarantine works](#how-quarantine-works)). The audit is a text scan (table below). Hits are bucketed into `code` and `docs`, because a README that shows `curl ... | sh` is not a script that runs it. Vendored and minified files, files over 2 MB (`large_files_not_scanned`), symlinks and files the operating system refuses to open (on Windows, often an antivirus quarantining a file mid-scan) are listed, not scanned. Gaps in the patterns are bounded, so a hostile file cannot make the scan quadratic. The report always carries `"executed": false`.
+5. **Quarantine** (engine). The repository is downloaded as a source archive (no git), extracted with path, link and size checks, and set read-only, into `<home>/quarantine/` (see [How quarantine works](#how-quarantine-works)). The audit is a text scan (table below). Hits are bucketed into `code`, `docs` and `tests`, because a README that shows `curl ... | sh` is not a script that runs it, and a test that contains a miner's pool URL is not a miner. Vendored and minified files, files over 2 MB (`large_files_not_scanned`), symlinks and files the operating system refuses to open (on Windows, often an antivirus quarantining a file mid-scan) are listed, not scanned. Gaps in the patterns are bounded, so a hostile file cannot make the scan quadratic. The report always carries `"executed": false`.
 6. **Forge** (model, only on the user's go). The chosen pieces become one skill, an extension of an existing one, or a dedicated agent, built from the audited copy, with a `NOTICE.md` that lists every source repository, commit and licence.
 7. **Ledger** (engine). Verdicts are appended to `ledger.jsonl`; later fetches show the prior verdict for a link and the history of its account.
 
@@ -390,6 +392,7 @@ The audit also lists `package.json` install hooks (`preinstall`, `install`, `pos
 | Zip bomb | stopped when uncompressed / compressed goes over 100:1 (checked per member and while writing, above 1 MB uncompressed) |
 | Permissions | after extraction every file and folder is set read-only |
 | Failure | the staging folder is deleted, so no partial quarantine is left behind |
+| Refresh (`--refresh`) | the new copy is built in a staging folder next to the old one and swapped in only when it is complete: the old copy is moved aside under `.previous`, the new tree moved in, the metadata replaced, and only then is the old copy moved into the scratch folder and deleted. If any step fails the old copy and its metadata are put back (the message says which copy is where when even that fails), and a copy left behind by an interrupted swap is restored on the next run |
 
 The caps can be lowered with `AIBF_QUARANTINE_MAX_ARCHIVE_BYTES`, `AIBF_QUARANTINE_MAX_TOTAL_BYTES`, `AIBF_QUARANTINE_MAX_FILES` and `AIBF_QUARANTINE_MAX_FILE_BYTES`. What was skipped or rejected is written to `<name>.quarantine.json` next to the quarantine folder.
 
@@ -402,7 +405,7 @@ python skills/ai-influencer-bullshit-firewall/scripts/aibf.py check "<post url>"
 
 **Limits of this design.** Read-only permissions and a network-free phase are enforced by the AIBF process, not by the operating system; another program running as the same user can still change the files. The docker mode adds operating-system isolation for the analysis, but it is optional and depends on docker. The audit itself is pattern matching: see [Limitations and threat model](#limitations-and-threat-model).
 
-The offline tests in `tests/test_quarantine.py` use synthetic malicious archives: path traversal, symlink and hardlink escapes, a zip bomb, oversize files, and file-count and total-size caps.
+The offline tests in `tests/test_quarantine.py` use synthetic malicious archives: path traversal, symlink and hardlink escapes, a zip bomb, oversize files, and file-count and total-size caps, and the failure paths of a refresh (download, extraction, move, metadata, interrupt).
 
 ## One link in: `aibf <url>`
 
@@ -420,11 +423,11 @@ level = min(999, A + B + C + D + E)
   A  bait phrasing in the post                 up to 150   (100 for the first phrase, +25 for each further one)
   B  source: no repository or model found      300
      source only inferred from search          50
-  C  code signals of the best match            up to 500   (5 x code risk 0-100 from the deep audit)
+  C  code signals of the best match            up to 500   (5 x code risk 0-100 from the deep audit; at most 175 when the audit has no malware finding)
   D  provenance of the repository and owner    up to 150   (young repo or owner, stars far above forks, fork, stale, archived, no licence, single contributor, binaries without source)
   E  reputation of the posting account         up to 149   (50 per unit of decayed score; every bad verdict fades to 0 over 180 days)
 bands   OVERSOLD from 350, BULLSHIT from 650
-floors  malware in code: at least 900; blocklisted source or account: 999
+floors  a malware finding in code: at least 900; blocklisted source or account: 999
 ```
 
 The verdict says whether the post is true. The **action** says what to do with what it points at, and never changes the verdict. First matching row wins:
@@ -432,18 +435,21 @@ The verdict says whether the post is true. The **action** says what to do with w
 | Rule | Stamp | Action |
 |---|---|---|
 | source or account on the blocklist | BLOCK | REJECT |
-| malware patterns in code | MALWARE | REJECT |
+| a malware finding in code (a combination of patterns, see below; one pattern alone is not one) | MALWARE | REJECT |
 | `capabilities.json` says you already have it (`dup_of_have`) | WE HAVE IT | REJECT |
 | the post could not be read | UNREACHABLE | QUARANTINE |
 | the repository behind the post could not be confirmed, or its audit could not be completed | UNVERIFIED | QUARANTINE |
 | level 650 or more | BULLSHIT | REJECT |
 | level 350 or more | OVERSOLD | QUARANTINE |
 | no repository or model found | OVERSOLD | QUARANTINE |
-| audit CAUTION, or no recognised licence on an audited repository | REWRITE | REWRITE FOR US |
+| the audit lists risk flags and no malware finding (CAUTION) | READ FIRST | QUARANTINE |
+| no recognised licence on an audited repository | REWRITE | REWRITE FOR US |
 | source only inferred from search | REVERSE ENGINEER | REWRITE FOR US |
 | no static audit ran | NOT AUDITED | QUARANTINE |
 | coverage PARTIAL | EXTRACT | ABSORB |
 | otherwise (confirmed source, clean audit, new to you) | OK | ABSORB |
+
+**A pattern hit is a signal to read, not proof of malware.** The static audit matches text, so a well-known downloader that documents reading browser cookies, a test fixture with a mining-pool URL or a test certificate all produce hits. The audit therefore separates three things. (1) Where the hit is: a hit under `test`, `tests`, `fixtures`, `examples`, `docs`, `benchmarks` or in a `test_*`, `*_test.*`, `*.spec.*` file is kept, with file and line, under `<category>_in_tests`, and weighs 3 instead of the category weight; a hit in documentation is `<category>_mentioned_in_docs`. (2) What it means: the audit says MALWARE only for a combination, written in the audit as `malware_reasons`: a YARA or ClamAV match; two different malware-class patterns (ransomware, dropper, spyware, credential stealer, miner, decoy executable) in code that runs; credential reading and an outbound send (webhook, raw-IP endpoint, fetched code) in the same file; or obfuscated code in an install hook or beside download-and-run code. A single category, however many hits it has, is not a finding. (3) What follows: without a malware finding the audit is a list of flags, its risk is capped at 35 (so part C adds at most 175 points), its verdict is CAUTION at most, and the action is READ FIRST (QUARANTINE): read the listed files before you install anything. With a finding the floor of 900, the stamp MALWARE and the action REJECT apply as before. The claims still decide the truth verdict.
 
 **What "found" means.** A repository link in a post is a string until GitHub (or a Hugging Face API call) returns the repository, or its source archive is fetched and extracted. Offline, a 404, a rate limit, a refused quarantine (for example a repository over the size cap) or any other failure to check gives the verdict **UNVERIFIABLE** with the reason in the report, the flag `UNVERIFIED: <reason>` instead of `REAL REPO FOUND`, no points for the missing source, and never ABSORB. A post that could not be read at all is **UNREACHABLE** and has no level (`bullshit_level` is `null`, printed as "not scored"): a failed fetch is not evidence about the post. The `UNREACHABLE`, `UNVERIFIED` and `NOT AUDITED` stamps have no meme.
 
@@ -792,6 +798,7 @@ This section states what the repository tests, how to reproduce it, and what is 
 | URL splitting and normalisation, kept parameters, item ids, platform detection | unit tests; when yt-dlp is installed, normalised URLs are also checked against yt-dlp's extractor patterns (offline) | `python -m pytest tests/test_urls.py` |
 | Signal extraction: bait (including a negative case), GitHub links, `owner/repo` candidates, installs, handles, configurable patterns | unit tests on fictional text | `python -m pytest tests/test_signals.py` |
 | Static audit: pattern hits per file and line, `code` vs `docs` buckets, secret redaction, vendored and minified skipping, large files, OS-blocked files, symlinks not followed, `.git` ignored, install hooks, binaries | synthetic fixture repository with inert strings | `python -m pytest tests/test_audit.py` |
+| Static audit in context: a documented tool with many pattern hits is listed and not condemned, many hits only under `tests/` are no finding, a stealer that sends what it reads and an obfuscated install payload are still MALWARE | fictional repositories written into a temporary folder | `python -m pytest tests/test_audit_context.py` |
 | Ledger add and check round trip, URL normalisation on both sides, account reputation | temp `AIBF_HOME` | `python -m pytest tests/test_ledger.py` |
 | State and project-root resolution order, config merging, no state written by read-only calls | unit tests | `python -m pytest tests/test_config.py` |
 | `fetch` pipeline with yt-dlp replaced by canned metadata: comment ordering, focus slide, cache, prior verdict, missing tools reported in `notes` | offline integration tests | `python -m pytest tests/test_fetch_offline.py` |
@@ -808,7 +815,7 @@ This section states what the repository tests, how to reproduce it, and what is 
 | Reputation: 180-day decay, forgive and ban, `accounts` key, account from URL, cheap pass and `--full`, banned account at 999 | temp `AIBF_HOME` | `python -m pytest tests/test_reputation.py` |
 | Coverage: `capabilities.json`, HAVE / PARTIAL / NEW, `have --auto`, `dup_of_have` hard fact | temp `AIBF_HOME` | `python -m pytest tests/test_coverage.py` |
 | Actions: decision table order, meme stamps mapped to actions, action in report.json, report.md, MCP result and ledger, `check --record` | offline pipeline | `python -m pytest tests/test_actions.py` |
-| Research engine, run store, answer gate G1-G7 with the measured catch rate (`tests/deep/`, 117 tests, unittest style run by pytest), the account check and its guardrails, the public readers and the contract fetcher (`tests/reach/`, 687 tests: 686 from the module builder plus 1 added here, pytest) | offline: fictional pages and stored responses, fake fetcher and clock, a loopback test server | `python -m pytest tests/deep tests/reach` |
+| Research engine, run store, answer gate G1-G7 with the measured catch rate (`tests/deep/`, 149 tests, unittest style run by pytest), the account check and its guardrails, the public readers and the contract fetcher (`tests/reach/`, 699 tests, pytest) | offline: fictional pages and stored responses, fake fetcher and clock, a loopback test server | `python -m pytest tests/deep tests/reach` |
 | Wiring of the four commands: gate on the real report format (`check --note`), mark versus `--strict`, refused private fetches through the shared guard, the acknowledgement and purpose refusals, G8/G9 with fake judges (same family refused, unusable answers are errors) | subprocess runs offline, fake judges | `python -m pytest tests/test_wiring.py` |
 | MCP server: `check_post(url, text, browser)` plus the research steps, `gate_check` and `read_public`; JSON and markdown result, input validation, no stealth or cross-examination argument, no username check, no path argument, run names that are not paths | in-process; needs the optional `mcp` package, otherwise skipped | `python -m pytest tests/test_mcp.py` |
 | Public-address guard: address table (private, loopback, shared, mapped, NAT64, 6to4), DNS rebinding, redirect hops, no code or tool from the current directory, junctions not followed | unit tests with a fake resolver; loopback servers for the redirect and connection tests; planted `yt_dlp.py` and `ffmpeg` files | `python -m pytest tests/test_safety.py` |

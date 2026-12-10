@@ -149,14 +149,19 @@ well-known installer host is a small signal, an unknown host a larger one, a raw
 when an opt-out exists. Broad token scopes and hard-coded endpoints (raw public IPs flagged) are listed. Matches in
 documentation are kept apart from matches in code.
 Trust signals: very young repository, stars far above forks, archived, no recognised licence, binaries without source.
-Risk 0-100: BLOCK at 70, CAUTION at 30; `code_risk` is the same sum without the trust signals. Files are read, never run.
+Risk 0-100: CAUTION at 30; `code_risk` is the same sum without the trust signals. Files are read, never run.
+A pattern hit is a signal to read, not proof of malware. Hits under test, fixture, example and docs paths are kept under
+`<category>_in_tests` (weight 3). The audit verdict is BLOCK, and the level is floored, only for a malware finding
+(`malware_reasons`): a YARA or ClamAV match, two different malware-class patterns in code that runs, credential reading
+and an outbound send in the same file, or obfuscated code in an install hook or beside download-and-run code. One category
+alone is never a finding. Without a finding the category sum is capped at 35 and the action is READ FIRST.
 
 **BULLSHIT LEVEL.** 0-999, min(999, A + B + C + D + E), every number in `scripts/aibf_score.py`: A bait phrasing (100,
 +25 per further phrase, up to 150); B no repository or model found (300) or source only inferred from search (50);
 C code signals (5 x code risk, up to 500); D provenance (young repository or owner account, stars far above forks, fork,
 no push for a year, archived, no licence, single contributor, binaries without source; up to 150; GitHub answers are
 paginated by the Link header, cached for a day, and skipped with `AIBF_NO_GH=1`); E reputation of the posting account
-(each bad verdict weighs 1, OVERSOLD 0.5, fading linearly to 0 over 180 days; 50 points per unit, up to 149). Floors: malware
+(each bad verdict weighs 1, OVERSOLD 0.5, fading linearly to 0 over 180 days; 50 points per unit, up to 149). Floors: a malware finding
 in code lifts the level to at least 900, a blocklisted source or account sets it to 999. Verdicts: BULLSHIT from 650,
 OVERSOLD from 350, LIKELY REAL when the repository behind a direct link or a confident match was confirmed to exist
 (a GitHub or Hugging Face answer, a search hit, or a fetched and extracted archive), otherwise UNVERIFIABLE (offline, a 404,
@@ -166,7 +171,8 @@ site blocked and no text was given, with no level at all.
 **Action.** Separate from the verdict, from a decision table (first match wins): blocklist, malware, already have it
 (`capabilities.json` coverage HAVE), or BULLSHIT band -> REJECT; an unreadable post, a source that could not be confirmed or
 audited, or no audit at all -> QUARANTINE (stamps UNREACHABLE, UNVERIFIED, NOT AUDITED); OVERSOLD band or no source ->
-QUARANTINE; audit CAUTION, unclear licence on an audited repository or a source only inferred -> REWRITE FOR US; coverage
+QUARANTINE; audit risk flags without a malware finding -> READ FIRST (QUARANTINE); unclear licence on an audited repository
+or a source only inferred -> REWRITE FOR US; coverage
 PARTIAL or a clean, new, confirmed source -> ABSORB. Nothing is ABSORBed that no audit has looked at.
 An account with a decayed reputation score of 3 or more gets a cheap pass (page text and clues only) unless `--full`.
 
