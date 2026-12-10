@@ -34,7 +34,7 @@ All notable changes to this project are documented here. The format follows
 - Pluggable page-text backends with auto-fallback: Peektopus CLI, Lightpanda (CDP or CLI), Scrapling plain Fetcher,
   plain HTTP. Chosen with `--browser auto|peektopus|lightpanda|scrapling|http`.
 - Commands `clip`, `frames`, `match` and `deep-audit`.
-- Curated YARA ruleset `scripts/rules/aibf.yar` with a Python mirror when `yara` is not installed.
+- Curated YARA ruleset `scripts/aibf_rules/aibf.yar` with a Python mirror when `yara` is not installed.
 - Screenshot fallback: when the yt-dlp download fails, is blocked or finds no video (or with `--screenshots`), the post is opened in a headless browser; a full-page screenshot and the video element every N seconds go through the same dedupe, OCR and clue path as frames. Standalone: `aibf shots <url>`.
 - Opt-in stealth mode (`--stealth` or `AIBF_STEALTH=1`, off by default): Scrapling's StealthyFetcher with its Cloudflare/Turnstile handling is tried first; applies to page text and screenshots. Never used by `auto` without the flag. No logins, paywalls, cookies, sessions or CAPTCHA-solving services.
 - `BLOCKED_BY_SITE` when a site blocks or needs a login, with a request for pasted text or a screenshot.

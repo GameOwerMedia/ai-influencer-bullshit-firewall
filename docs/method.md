@@ -142,7 +142,7 @@ clue, then a plain search hit. Web results are capped lower than GitHub and Hugg
 
 **Deep audit.** Extends the base audit. Categories: ransomware, trojan/dropper, spyware/RAT, password-protected archive,
 obfuscation, install hooks, crypto miner, credential stealer, telemetry/phone-home, paid lock, decoy executables,
-binaries without source, typosquatting (one edit away from a name in `rules/popular.txt`), plus YARA and ClamAV when installed.
+binaries without source, typosquatting (one edit away from a name in `aibf_rules/popular.txt`), plus YARA and ClamAV when installed.
 The base audit's patterns are folded into the same table (exfiltration, environment harvesting, persistence, remote code,
 disabled safety, agent config edits, keyloggers, miners, secrets, which are redacted). Pipe-to-shell is host-aware: a
 well-known installer host is a small signal, an unknown host a larger one, a raw IP the largest. Telemetry counts less

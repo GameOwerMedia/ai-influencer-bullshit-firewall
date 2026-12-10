@@ -1808,7 +1808,10 @@ def cmd_doctor(args):
     exes = {e: bool(which(e)) for e in ("ffmpeg", "ffprobe", "git", "gh", "rg")}
     report = {"version": __version__, "python": sys.version.split()[0], "home": h.as_posix(), "home_from": hsrc,
               "project_roots": [r.as_posix() for r in roots], "project_roots_from": rsrc,
-              "claude_dir": claude_dir().as_posix(), "modules": mods, "executables": exes}
+              "claude_dir": claude_dir().as_posix(), "modules": mods, "executables": exes,
+              # The audit's YARA rules and typosquatting list; "false" means a copy that lost its aibf_rules folder
+              # (the built-in lists are used instead).
+              "rules": {name: (Path(__file__).resolve().parent / "aibf_rules" / name).is_file() for name in ("aibf.yar", "popular.txt")}}
     print(json.dumps(report, indent=2))
 
 

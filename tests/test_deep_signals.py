@@ -1,5 +1,5 @@
 """Phase-2 code signals of the deep audit: one pattern table, host-aware pipe-to-shell, obfuscation, endpoints,
-telemetry opt-out, token scope and typosquatting against rules/popular.txt. Synthetic files only, nothing runs."""
+telemetry opt-out, token scope and typosquatting against aibf_rules/popular.txt. Synthetic files only, nothing runs."""
 import importlib.util
 import json
 import sys

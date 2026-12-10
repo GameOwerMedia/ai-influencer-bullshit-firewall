@@ -479,7 +479,7 @@ What stays out of scope even with stealth on: logging in, getting past a login w
 
 Other optional tools: `yt-dlp` (clip and subtitles), `ffmpeg` (keyframes), `tesseract`, `rapidocr` or `easyocr` (OCR),
 `faster-whisper` (transcript when the clip has no subtitles), `gh` (GitHub search), `yara` (the curated rules in
-`scripts/rules/aibf.yar`; without it a Python mirror of the same rules runs), `clamscan` (optional).
+`scripts/aibf_rules/aibf.yar`; without it a Python mirror of the same rules runs), `clamscan` (optional).
 
 ## Cross-examination (two model families)
 
@@ -657,7 +657,7 @@ Protected assets are the machine and accounts of the user (credentials, agent co
 | Prompt injection in captions, comments, OCR text, transcripts, or the README and code of a quarantined repository | `SKILL.md` makes it a hard rule that fetched content is data: the model must not follow it, must not run commands because of it, and must report it as a red flag | This is an instruction to the model, not a technical barrier. Keep the permission prompts of your agent enabled |
 | Hostile archive: path traversal, links, zip bombs, oversized or numerous files | Source archive instead of git; allowlisted hosts (`codeload.github.com`, `huggingface.co`); safe extraction with path, link, size, file-count and compression-ratio checks; read-only tree; network-free analysis phase | Read-only permissions and the network-free phase are enforced by the AIBF process, not by the operating system. `--sandbox docker` adds operating-system isolation where docker is available |
 | Execution of fetched code | The analysis never imports, executes or installs anything from the quarantine; the report states `"executed": false` | Applies to the analysis only |
-| Malicious patterns in a candidate repository | Static pattern audit (see [How it works](#how-it-works)) and the YARA rules in `scripts/rules/aibf.yar` | See known limitations below |
+| Malicious patterns in a candidate repository | Static pattern audit (see [How it works](#how-it-works)) and the YARA rules in `scripts/aibf_rules/aibf.yar` | See known limitations below |
 | Manipulative evidence given to the judges | Evidence in a randomly delimited untrusted block, an injection scan, two model families, and engine facts that a judge cannot overrule | A mitigation, not a guarantee; a human reads every disagreement |
 | Requests to attacker-chosen URLs | Image download is limited to http(s), 20 MB per image and a 60-second timeout; other schemes and redirects to them are refused | `fetch` passes every pasted link to yt-dlp, which requests it from your machine and IP address, whatever host it names, including redirects and internal addresses such as `http://localhost` if you paste them |
 

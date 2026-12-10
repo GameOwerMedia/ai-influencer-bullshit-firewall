@@ -8,3 +8,21 @@ local.json
 .env.*
 .DS_Store
 Thumbs.db
+
+# build output of "pip install ." and "pip wheel ."
+build/
+dist/
+*.egg-info/
+*.whl
+
+# editors and tools
+.idea/
+.vscode/
+.ruff_cache/
+.mypy_cache/
+.claude/
+
+# local state and logs
+.aibf/
+*.log
+venv/

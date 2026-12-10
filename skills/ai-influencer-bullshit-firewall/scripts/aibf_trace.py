@@ -881,7 +881,7 @@ def match(clues: list[dict], offline: bool = False, limit_terms: int = 4) -> dic
 
 # ============================================================== deep static audit
 
-RULES_FILE = HERE / "rules" / "aibf.yar"
+RULES_FILE = HERE / "aibf_rules" / "aibf.yar"
 
 # Python mirrors of the shipped YARA rules, used when the yara binary is not installed.
 PY_RULES = {
@@ -974,12 +974,12 @@ DECOY_WORDS = re.compile(r"(?i)(setup|install|installer|crack|keygen|activator|p
 POPULAR = ["requests", "numpy", "pandas", "flask", "django", "react", "lodash", "express", "tensorflow", "torch", "openai", "anthropic",
            "langchain", "transformers", "pillow", "scipy", "matplotlib", "fastapi", "pytest", "axios", "chalk", "typescript", "webpack",
            "comfyui", "ollama", "discord", "telegram", "whatsapp", "selenium", "playwright", "beautifulsoup4", "opencv-python"]
-POPULAR_FILE = HERE / "rules" / "popular.txt"
+POPULAR_FILE = HERE / "aibf_rules" / "popular.txt"
 KNOWN_NEAR_MISSES = {"preact", "vuex", "redux", "pillow-simd", "uvloop", "httpcore", "pandas-stubs", "black-macchiato"}
 
 
 def popular_names() -> list[str]:
-    """Popular package names for the typosquatting check: rules/popular.txt (one per line, # comments), else POPULAR."""
+    """Popular package names for the typosquatting check: aibf_rules/popular.txt (one per line, # comments), else POPULAR."""
     try:
         names = [l.split("#", 1)[0].strip().lower() for l in POPULAR_FILE.read_text(encoding="utf-8").splitlines()]
         names = [n.replace("_", "-") for n in names if len(n) >= 5]
@@ -1150,7 +1150,7 @@ def deep_audit(root: Path, facts: dict | None = None) -> dict:
             cats["telemetry_with_opt_out"] = tel + [f"opt-out found at {opt_out}"]
         else:
             cats["telemetry_no_opt_out"] = tel
-    # typosquatting against rules/popular.txt
+    # typosquatting against aibf_rules/popular.txt
     popular = popular_names()
     popular_set = set(popular)
     for name, where in _package_names(root):
