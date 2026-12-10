@@ -407,3 +407,53 @@ def test_a_gzip_bomb_is_stopped_before_the_member_list_is_read(tmp_path, monkeyp
     monkeypatch.setattr(Q.tarfile, "open", listing_started)
     with pytest.raises(Q.QuarantineError, match="zip bomb"):
         Q.safe_extract_tar(arc, tmp_path / "q", lim)
+
+
+# ------------------------------------------------------------------ --refresh never destroys the existing copy
+
+def _refresh_setup(tmp_path, monkeypatch):
+    arc = make_tar(tmp_path / "v1.tar.gz", [("repo-1/a.py", "file", "x = 1\n"), ("repo-1/README.md", "file", "version one")])
+    monkeypatch.setattr(Q, "_download_capped", _fake_download(arc))
+    src = Q.parse_source("owner/repo")
+    home = tmp_path / "home"
+    Q.fetch_into_quarantine(src, home)
+    return src, home, Q.quarantine_dir(home, src)
+
+
+def test_a_failed_refresh_download_keeps_the_existing_copy(tmp_path, monkeypatch):
+    src, home, q = _refresh_setup(tmp_path, monkeypatch)
+    meta_file = q.parent / f"{q.name}.quarantine.json"
+    before_meta = meta_file.read_text(encoding="utf-8")
+
+    def offline(url, dest, cap, hosts, suffixes=()):
+        raise Q.QuarantineError("download failed: network unreachable")
+
+    monkeypatch.setattr(Q, "_download_capped", offline)
+    with pytest.raises(Q.QuarantineError):
+        Q.fetch_into_quarantine(src, home, refresh=True)
+    assert (q / "a.py").read_text(encoding="utf-8") == "x = 1\n" and (q / "README.md").exists()
+    assert meta_file.read_text(encoding="utf-8") == before_meta
+    assert not (q.parent / ".staging").exists() or not any((q.parent / ".staging").iterdir())
+    Q.remove_tree(q)
+
+
+def test_a_failed_refresh_extraction_keeps_the_existing_copy(tmp_path, monkeypatch):
+    src, home, q = _refresh_setup(tmp_path, monkeypatch)
+    bomb = make_tar(tmp_path / "bomb.tar.gz", [("repo-1/bomb.bin", "file", b"\0" * (20 * 1024 * 1024))])
+    monkeypatch.setattr(Q, "_download_capped", _fake_download(bomb))
+    with pytest.raises(Q.QuarantineError):
+        Q.fetch_into_quarantine(src, home, refresh=True)
+    assert (q / "a.py").exists() and not (q / "bomb.bin").exists()
+    Q.remove_tree(q)
+
+
+def test_a_successful_refresh_swaps_in_the_new_copy_and_drops_the_old(tmp_path, monkeypatch):
+    src, home, q = _refresh_setup(tmp_path, monkeypatch)
+    v2 = make_tar(tmp_path / "v2.tar.gz", [("repo-2/b.py", "file", "y = 2\n"), ("repo-2/README.md", "file", "version two")])
+    monkeypatch.setattr(Q, "_download_capped", _fake_download(v2))
+    meta = Q.fetch_into_quarantine(src, home, refresh=True)
+    assert meta.get("cached") is not True and (q / "b.py").exists() and not (q / "a.py").exists()
+    assert (q / "README.md").read_text(encoding="utf-8") == "version two"
+    staging = q.parent / ".staging"
+    assert not staging.exists() or not any(staging.iterdir())
+    Q.remove_tree(q)

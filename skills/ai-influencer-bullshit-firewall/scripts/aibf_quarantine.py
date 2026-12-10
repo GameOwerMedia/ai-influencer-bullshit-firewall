@@ -566,7 +566,9 @@ def quarantine_dir(home: Path, src: dict) -> Path:
 def fetch_into_quarantine(src: dict, home: Path, refresh: bool = False, limits: Limits | None = None) -> dict:
     """FETCH + EXTRACT. Downloads the snapshot into a staging folder, extracts it safely, writes
     <name>.quarantine.json next to it, makes the tree read-only and moves it into place.
-    On any refusal the staging folder is deleted, so no partial quarantine is left behind."""
+    On any refusal the staging folder is deleted, so no partial quarantine is left behind. An existing copy
+    (--refresh) is replaced only after the new one is complete: it is moved aside, the new tree is moved in,
+    and the old one is deleted last; if anything fails before that, the old copy and its metadata are untouched."""
     limits = limits or Limits.from_env()
     q = quarantine_dir(home, src)
     meta_path = q.parent / f"{q.name}.quarantine.json"
@@ -575,8 +577,6 @@ def fetch_into_quarantine(src: dict, home: Path, refresh: bool = False, limits: 
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
             meta["cached"] = True
             return meta
-    if q.exists():
-        remove_tree(q)
     staging_root = q.parent / ".staging"
     staging_root.mkdir(parents=True, exist_ok=True)
     stage = staging_root / f"{q.name}.{os.getpid()}.{int(time.time() * 1000)}"
@@ -603,7 +603,26 @@ def fetch_into_quarantine(src: dict, home: Path, refresh: bool = False, limits: 
         # staging parent is ours and writable, so relax only the top of the tree for the move.
         with contextlib.suppress(OSError):
             os.chmod(tree, 0o755)
-        tree.replace(q)
+        old = None
+        if q.exists():
+            old = stage / "previous"
+            with contextlib.suppress(OSError):
+                os.chmod(q, 0o755)                  # a read-only folder cannot be moved to another parent on some systems
+            try:
+                q.replace(old)
+            except OSError as e:
+                with contextlib.suppress(OSError):
+                    os.chmod(q, 0o555)
+                raise QuarantineError(f"could not move the existing copy aside, nothing was changed: {e.strerror or e}") from None
+        try:
+            tree.replace(q)
+        except OSError as e:
+            if old is not None:
+                with contextlib.suppress(OSError):
+                    old.replace(q)                  # put the previous copy back
+                with contextlib.suppress(OSError):
+                    os.chmod(q, 0o555)
+            raise QuarantineError(f"could not move the new copy into place, the previous copy was kept: {e.strerror or e}") from None
         with contextlib.suppress(OSError):
             os.chmod(q, 0o555)
         meta["path"] = q.as_posix()
