@@ -768,9 +768,13 @@ def test_mastodon_account_statuses_status():
 
 def test_mastodon_failures_and_bad_input():
     host = "https://social.example.org"
-    for st, want in ((404, "NOT_FOUND"), (401, "LOGIN_REQUIRED"), (422, "UPSTREAM_BROKEN"), (429, "RATE_LIMITED"), (403, "PLATFORM_BLOCKED")):
+    for st, want in ((401, "LOGIN_REQUIRED"), (422, "UPSTREAM_BROKEN"), (429, "RATE_LIMITED"), (403, "PLATFORM_BLOCKED")):
         net = FakeNet().add(f"{host}/api/v1/accounts/lookup", st, "x")
         assert mk(net)[0].mastodon("account", "fixtureowl@social.example.org")["status"] == want
+    res = check_envelope(mk(FakeNet().add(f"{host}/api/v1/accounts/lookup", 404, b'{"error":"Record not found"}'))[0].mastodon("account", "fixtureowl@social.example.org"))
+    assert res["status"] == "NOT_FOUND" and res["attempts"][0]["error_code"] == "NOT_FOUND"
+    res = check_envelope(mk(FakeNet().add(f"{host}/api/v1/statuses/5001", 404, b'{"error":"Record not found"}'))[0].mastodon("status", f"{host}/@fixtureowl/5001"))
+    assert res["status"] == "NOT_FOUND" and res["attempts"][0]["error_code"] == "NOT_FOUND"
     assert mk(FakeNet().add(f"{host}/api/v1/accounts/lookup", 200, b"{}"))[0].mastodon("account", "fixtureowl@social.example.org")["status"] == "UPSTREAM_BROKEN"
     empty = FakeNet().add(f"{host}/api/v1/accounts/lookup", 200, fx_bytes("mastodon_account.json")).add(f"{host}/api/v1/accounts/101/statuses", 200, b"[]")
     res = mk(empty)[0].mastodon("statuses", "fixtureowl@social.example.org")
@@ -780,6 +784,26 @@ def test_mastodon_failures_and_bad_input():
         assert mk(net)[0].mastodon("account", target)["status"] == "BAD_INPUT" and net.calls == [], target
     assert mk(FakeNet())[0].mastodon("status", "http://social.example.org/@a/1")["status"] == "BAD_INPUT"
     assert mk(FakeNet())[0].mastodon("status", "https://localhost/@a/1")["status"] == "BAD_INPUT"
+
+
+def test_mastodon_non_mastodon_404_is_upstream_broken():
+    host = "https://notmastodon.example.org"
+    html_404 = b"<html><body><h1>404 Not Found</h1><p>nginx</p></body></html>"
+    for action, target, path in (
+        ("account", "fixtureowl@notmastodon.example.org", "/api/v1/accounts/lookup"),
+        ("status", f"{host}/@fixtureowl/5001", "/api/v1/statuses/5001"),
+    ):
+        res = check_envelope(mk(FakeNet().add(f"{host}{path}", 404, html_404, {"content-type": "text/html"}))[0].mastodon(action, target))
+        assert res["status"] == "UPSTREAM_BROKEN" and "host did not answer as a Mastodon API" in res["error"]["message"]
+        assert res["attempts"][0]["error_code"] == "UPSTREAM_BROKEN"
+        other_json = check_envelope(mk(FakeNet().add(f"{host}{path}", 404, b'{"error":"No route matches"}'))[0].mastodon(action, target))
+        assert other_json["status"] == "UPSTREAM_BROKEN" and "host did not answer as a Mastodon API" in other_json["error"]["message"]
+        gone = check_envelope(mk(FakeNet().add(f"{host}{path}", 410, b'{"error":"Record not found"}'))[0].mastodon(action, target))
+        assert gone["status"] == "UPSTREAM_BROKEN" and "host did not answer as a Mastodon API" in gone["error"]["message"]
+    assert check_envelope(mk(FakeNet().add(f"{host}/api/v1/accounts/lookup", 404, b"<html>Just a moment</html>"))[0].mastodon("account", "fixtureowl@notmastodon.example.org"))["status"] == "PLATFORM_BLOCKED"
+    non_masto_statuses = FakeNet().add(f"{host}/api/v1/accounts/lookup", 200, fx_bytes("mastodon_account.json")).add(f"{host}/api/v1/accounts/101/statuses", 404, html_404, {"content-type": "text/html"})
+    res = check_envelope(mk(non_masto_statuses)[0].mastodon("statuses", "fixtureowl@notmastodon.example.org"))
+    assert res["status"] == "UPSTREAM_BROKEN" and "host did not answer as a Mastodon API" in res["error"]["message"]
 
 
 def test_activitypub_unsigned_reads_and_signature_required_servers():

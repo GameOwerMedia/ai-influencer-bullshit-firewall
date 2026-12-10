@@ -1122,6 +1122,25 @@ class Reach:
             return None
         return m.group(1), m.group(2).lower()
 
+    @staticmethod
+    def _mastodon_check_404(run: _Run, resp: _Resp, host: str) -> bool:
+        """Classify a Mastodon HTTP 404/410: NOT_FOUND only for Mastodon's Record not found JSON, else UPSTREAM_BROKEN."""
+        if resp.status not in (404, 410):
+            return False
+        if resp.status == 404 and not resp.truncated:
+            try:
+                d = json.loads(resp.text())
+            except (ValueError, RecursionError, MemoryError):
+                d = None
+            if isinstance(d, dict) and d.get("error") == "Record not found":
+                run.attempts[-1]["error_code"] = NOT_FOUND
+                run.fail(NOT_FOUND, f"HTTP 404 from {host}: Record not found; "
+                                    "this is not proof that it does not exist elsewhere")
+                return True
+        run.attempts[-1]["error_code"] = UPSTREAM_BROKEN
+        run.fail(UPSTREAM_BROKEN, f"HTTP {resp.status} from {host}: host did not answer as a Mastodon API")
+        return True
+
     def mastodon(self, action: str, target: str, *, limit: int = 5) -> dict:
         run = _Run(self, f"mastodon.{action}", target)
         if action not in ("account", "statuses", "status"):
@@ -1132,8 +1151,10 @@ class Reach:
             if not m or not self._HOST.match(m.group(1).lower()):
                 return run.fail(BAD_INPUT, "expected a status URL such as https://instance.example/@user/123456").result()
             host, sid = m.group(1).lower(), m.group(2)
-            resp = self._get(run, f"https://{host}/api/v1/statuses/{sid}", backend="mastodon-rest-public")
-            d = resp and self._json(run, resp, "Mastodon status", ("id",))
+            resp = self._get(run, f"https://{host}/api/v1/statuses/{sid}", backend="mastodon-rest-public", accept_404=True)
+            if resp is None or self._mastodon_check_404(run, resp, host):
+                return run.result()
+            d = self._json(run, resp, "Mastodon status", ("id",))
             if isinstance(d, dict):
                 self._mastodon_status(run, d, host)
                 run.notes.append("the host answered the Mastodon API; other server software may use other routes")
@@ -1142,8 +1163,10 @@ class Reach:
         if pt is None:
             return run.result()
         user, host = pt
-        resp = self._get(run, f"https://{host}/api/v1/accounts/lookup?acct={_q(user)}", backend="mastodon-rest-public")
-        a = resp and self._json(run, resp, "Mastodon account", ("id",))
+        resp = self._get(run, f"https://{host}/api/v1/accounts/lookup?acct={_q(user)}", backend="mastodon-rest-public", accept_404=True)
+        if resp is None or self._mastodon_check_404(run, resp, host):
+            return run.result()
+        a = self._json(run, resp, "Mastodon account", ("id",))
         if not isinstance(a, dict) or "id" not in a:
             if a is not None and not run.failed:
                 run.fail(UPSTREAM_BROKEN, "the answer was not an account record")
@@ -1158,8 +1181,10 @@ class Reach:
             run.text("mastodon_bio", strip_tags(str(a.get("note") or ""), 3000), a.get("url") or f"https://{host}", 3000)
             return run.result()
         n = max(1, min(int(limit), 20))
-        resp = self._get(run, f"https://{host}/api/v1/accounts/{_q(str(a['id']))}/statuses?limit={n}&exclude_replies=true", backend="mastodon-rest-public")
-        d = resp and self._json(run, resp, "Mastodon statuses")
+        resp = self._get(run, f"https://{host}/api/v1/accounts/{_q(str(a['id']))}/statuses?limit={n}&exclude_replies=true", backend="mastodon-rest-public", accept_404=True)
+        if resp is None or self._mastodon_check_404(run, resp, host):
+            return run.result()
+        d = self._json(run, resp, "Mastodon statuses")
         if not isinstance(d, list):
             if d is not None:
                 run.fail(UPSTREAM_BROKEN, "the answer was not a list of statuses")
