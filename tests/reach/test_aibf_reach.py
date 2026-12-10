@@ -182,14 +182,37 @@ def test_web_robots_disallow_means_no_page_request():
     assert ok["status"] == "OK"
 
 
-def test_web_robots_unreachable_is_noted_and_the_page_fetch_decides():
-    for robots in ((500, "oops"), (403, "no"), (404, "")):
-        r, _ = mk(web_net(robots=robots))
-        res = r.web(PAGE)
+def test_a_4xx_robots_txt_means_no_rules_and_the_page_is_fetched():
+    # RFC 9309: any 4xx (also 401 and 403) is "unavailable": no rules apply
+    for robots in ((401, "no"), (403, "no"), (404, ""), (410, ""), (451, "no")):
+        net = web_net(robots=robots)
+        res = mk(net)[0].web(PAGE)
         assert res["status"] == "OK", robots
-    net = FakeNet().add(ROBOTS, exc=FetchTimeout("slow")).add(PAGE, 200, fx_bytes("web_article.html"), {"content-type": "text/html"})
-    res = mk(net)[0].web(PAGE)
-    assert res["status"] == "OK" and any("robots.txt was not reachable" in n for n in res["notes"])
+        assert net.urls() == [ROBOTS, PAGE], robots
+        if robots[0] not in (404, 410):
+            assert any("no rules" in n for n in res["notes"]), robots
+
+
+def test_a_5xx_or_unreachable_robots_txt_means_the_page_is_not_fetched_and_says_why():
+    nets = [web_net(robots=(500, "oops")), web_net(robots=(503, "busy")),
+            FakeNet().add(ROBOTS, exc=FetchTimeout("slow")).add(PAGE, 200, fx_bytes("web_article.html"), {"content-type": "text/html"}),
+            FakeNet().add(ROBOTS, exc=OSError("reset")).add(PAGE, 200, fx_bytes("web_article.html"), {"content-type": "text/html"})]
+    for net in nets:
+        res = mk(net)[0].web(PAGE)
+        assert net.urls() == [ROBOTS], "the page must not be requested"
+        assert res["status"] == "UPSTREAM_BROKEN", res["status"]
+        assert res["status"] not in ("DISALLOWED_BY_ROBOTS", "NOT_FOUND")
+        msg = res["error"]["message"]
+        assert "could not read robots.txt" in msg and "assumed disallowed" in msg and "did not say it disallows" in msg
+        assert any("could not read robots.txt, assumed disallowed" in n for n in res["notes"])
+
+
+def test_the_feed_reader_follows_the_same_robots_policy():
+    net = FakeNet().add(ROBOTS, 503, "busy").add(FEED, 200, fx_bytes("feed_rss.xml"))
+    res = mk(net)[0].feed(FEED)
+    assert res["status"] == "UPSTREAM_BROKEN" and net.urls() == [ROBOTS]
+    net = FakeNet().add(ROBOTS, 403, "no").add(FEED, 200, fx_bytes("feed_rss.xml"))
+    assert mk(net)[0].feed(FEED)["status"] == "OK"
 
 
 def test_a_guard_refusal_at_the_robots_step_refuses_the_whole_read():

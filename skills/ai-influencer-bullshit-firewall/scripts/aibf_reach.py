@@ -629,9 +629,18 @@ class Reach:
         if resp is None:
             if run.status == REFUSED_BY_GUARD or run.status == RATE_LIMITED:
                 return False                       # a refusal is never read as "allowed"
-            run.status, run.error = OK, None       # robots.txt unreachable: the page fetch decides, and it is noted
-            run.notes.append("robots.txt was not reachable; the page fetch decided")
-            return True
+            answered = run.attempts[-1].get("http_status") if run.attempts else None
+            run.status, run.error = OK, None
+            if isinstance(answered, int) and 400 <= answered < 500:
+                # RFC 9309: a 4xx answer (also 401 and 403) means there is no robots.txt: no rules apply
+                run.notes.append(f"robots.txt answered HTTP {answered}: treated as no rules (RFC 9309)")
+                return True
+            # 5xx, a timeout or no answer: the rules cannot be known, so the page is not fetched. This is not a statement of the site.
+            what = f"HTTP {answered}" if answered else "no usable answer"
+            run.notes.append("could not read robots.txt, assumed disallowed")
+            run.fail(UPSTREAM_BROKEN, f"could not read robots.txt of {p.netloc} ({what}), assumed disallowed; nothing was fetched. "
+                                      "The site did not say it disallows this page")
+            return False
         if resp.status in (404, 410) or not (200 <= resp.status < 300):
             return True
         rp = urllib.robotparser.RobotFileParser()
