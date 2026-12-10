@@ -1,6 +1,6 @@
 {
   "name": "aibf",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "AI Influencer Bullshit Firewall, a skill for any AI agent (Claude Code, Codex, Cursor, Gemini CLI, Copilot, MCP): read-only triage of AI-tool hype on social media. Reads the post, frames and comments, finds the real repository, gives an evidence-based verdict, checks what you already have, and audits code in quarantine before anything is installed.",
   "author": {
     "name": "OverJK",

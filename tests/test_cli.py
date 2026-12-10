@@ -14,7 +14,7 @@ def run(args, env, cwd=None):
 
 
 def test_version(clean_env):
-    assert run(["--version"], clean_env).strip() == "aibf 0.1.0"
+    assert run(["--version"], clean_env).strip() == "aibf 0.2.0"
 
 
 def test_doctor_reports_state_location(clean_env, tmp_path):

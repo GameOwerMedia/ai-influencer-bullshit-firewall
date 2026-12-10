@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aibf"
-version = "0.1.0"
+version = "0.2.0"
 description = "AI Influencer Bullshit Firewall: skill for any AI agent (Claude Code, Codex, Cursor, Gemini CLI, Copilot, MCP) that checks hyped AI-tool posts and finds the real repo."
 readme = "README.md"
 license = { file = "LICENSE" }

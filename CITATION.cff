@@ -4,7 +4,7 @@ title: "AI Influencer Bullshit Firewall"
 abstract: "A read-only skill for any AI agent (Claude Code, Codex, Cursor, Gemini CLI, Copilot, MCP) that watches AI-tool hype on social media: it reads the post, frames and comments, finds the real repository, gives an evidence-based verdict, checks what the user already has, and audits code in quarantine before anything is installed."
 authors:
   - "name": "OverJK"
-version: "0.1.0"
+version: "0.2.0"
 date-released: "2026-12-10"
 repository-code: "https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall"
 url: "https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall"

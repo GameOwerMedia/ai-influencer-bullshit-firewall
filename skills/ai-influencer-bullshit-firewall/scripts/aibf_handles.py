@@ -35,7 +35,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 TOOL_NAME = "aibf-handle-check"          # a repo that vendors this file sets its own tool name here
 USER_AGENT = (f"{TOOL_NAME}/{__version__} (read-only; checks whether one public account name exists; "
               "one request per site per run; no login, no cookies)")

@@ -4,6 +4,30 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-10
+
+No tag or release has been made yet; 0.1.0 below was never tagged either.
+
+### Added
+
+- `aibf research`: a deep-research engine. A run folder stores each fetched page with its hash and date, finds copies and syndicated reprints, flags text that tries to instruct an AI, checks every quoted passage verbatim against the stored page, reports gaps and applies budgets and stop conditions. Search is agent-supplied by default; a self-hosted SearXNG instance (`AIBF_SEARXNG_URL`) is optional; no search-results page is scraped.
+- `aibf gate`: an answer gate for a finished note against a research run. Gates G1 to G7 are deterministic; unsupported sentences are marked, or removed with `--strict`; the header counts every label. `--cross-exam` sends the sentences that passed to the two judges of the existing cross-examination for G8 and G9; without judges the header says "entailment not checked". `aibf check --note FILE --note-run RUN` passes a written verdict note through the gate before it is shown.
+- `aibf read`: public readers (web page, feed, GitHub, Wikipedia, Wikidata, Internet Archive, Mastodon and ActivityPub, Bluesky, Hacker News, DOI, YouTube through your own yt-dlp). The Internet Archive reader and the opt-in third-party reader proxy are not verified live.
+- `aibf handle`: the one-name account check on named sites, with its guardrails in code (one name, explicit acknowledgement and purpose, at most eight sites, no batch, no schedule, stop at the first block). Seventeen sites are checkable; fourteen are listed as unavailable without a login.
+- MCP: the research steps, `gate_check` and `read_public` next to `check_post`. The account check, the third-party reader flag, the YouTube reader and any path or tool argument are not exposed.
+- `tests/deep` (117) and `tests/reach` (687, one of them added here) run in the suite and in CI; `tests/test_wiring.py` covers the wiring; `python tests/deep/catch_rate.py` prints the measured catch rate of the deterministic gates.
+- NOTICE credits sherlock-project/sherlock (MIT) and Panniantong/Agent-Reach (MIT) as ideas only: no code or data file was copied.
+
+### Changed
+
+- One address policy for every fetcher: `aibf_safety` decides what may be fetched, and the contract fetcher used by the new modules delegates to it. Only ports 80 and 443 are fetched, private host names and IP literals are refused without a DNS lookup.
+- `@bullshit.ai` is no longer claimed as a trademark in NOTICE and TRADEMARKS.md; it is a fictional account shown in the media.
+
+### Fixed
+
+- `quarantine --refresh` deleted the existing copy before the new one was downloaded, so a failed refresh left nothing. The new copy is built in a staging folder and swapped in only when complete; a failed refresh keeps the old copy and its metadata.
+- The contract fetcher raised an unhandled error for a URL with non-ASCII characters in its path or query; they are now percent-encoded before the request.
+
 ## [0.1.0] - 2026-12-10
 
 First version. No tag or release has been made yet.

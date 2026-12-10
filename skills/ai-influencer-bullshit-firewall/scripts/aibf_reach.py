@@ -40,7 +40,7 @@ import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from pathlib import Path
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 TOOL_NAME = "aibf-reach"                 # a repo that vendors this file sets its own tool name here
 USER_AGENT = (f"{TOOL_NAME}/{__version__} (read-only reader of public pages and public APIs; "
               "no login, no cookies; honest client)")
