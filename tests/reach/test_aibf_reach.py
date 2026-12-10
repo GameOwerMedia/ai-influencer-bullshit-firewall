@@ -200,8 +200,8 @@ def test_a_5xx_or_unreachable_robots_txt_means_the_page_is_not_fetched_and_says_
     for net in nets:
         res = mk(net)[0].web(PAGE)
         assert net.urls() == [ROBOTS], "the page must not be requested"
-        assert res["status"] == "UPSTREAM_BROKEN", res["status"]
-        assert res["status"] not in ("DISALLOWED_BY_ROBOTS", "NOT_FOUND")
+        assert res["status"] == "ROBOTS_UNCHECKED", res["status"]
+        assert res["status"] not in ("DISALLOWED_BY_ROBOTS", "NOT_FOUND", "UPSTREAM_BROKEN")
         msg = res["error"]["message"]
         assert "could not read robots.txt" in msg and "assumed disallowed" in msg and "did not say it disallows" in msg
         assert any("could not read robots.txt, assumed disallowed" in n for n in res["notes"])
@@ -210,9 +210,31 @@ def test_a_5xx_or_unreachable_robots_txt_means_the_page_is_not_fetched_and_says_
 def test_the_feed_reader_follows_the_same_robots_policy():
     net = FakeNet().add(ROBOTS, 503, "busy").add(FEED, 200, fx_bytes("feed_rss.xml"))
     res = mk(net)[0].feed(FEED)
-    assert res["status"] == "UPSTREAM_BROKEN" and net.urls() == [ROBOTS]
+    assert res["status"] == "ROBOTS_UNCHECKED" and net.urls() == [ROBOTS]
     net = FakeNet().add(ROBOTS, 403, "no").add(FEED, 200, fx_bytes("feed_rss.xml"))
     assert mk(net)[0].feed(FEED)["status"] == "OK"
+
+
+def _long_robots(tail: str) -> bytes:
+    """A robots.txt whose first 512000 bytes end exactly after `tail`: the rule that follows it is cut in the middle."""
+    head = "User-agent: *\nDisallow: /private/\n"
+    pad = 512_000 - len(head.encode()) - len(tail.encode()) - 1
+    assert pad > 0
+    return (head + "#" * pad + "\n" + tail + "ecret-area\nDisallow: /later\n").encode()
+
+
+def test_robots_txt_is_read_up_to_512000_bytes_and_a_cut_rule_is_dropped():
+    body = _long_robots("Disallow: /s")         # the cut falls after "Disallow: /s"; kept, it would forbid everything under /s
+    assert len(body) > 512_000
+    for path, ok in (("/private/x", False), ("/secret-area", True), ("/later", True), ("/open", True)):
+        page = f"https://news.example.com{path}"
+        net = FakeNet().add(ROBOTS, 200, body).add(page, 200, fx_bytes("web_article.html"), {"content-type": "text/html"})
+        res = mk(net)[0].web(page)
+        assert (res["status"] == "OK") is ok, (path, res["status"])
+    # a long file whose rules all lie inside the first 512000 bytes is read in full
+    small = ("User-agent: *\nDisallow: /private/\n" + "#" * 450_000 + "\n").encode()
+    net = FakeNet().add(ROBOTS, 200, small).add("https://news.example.com/private/x", 200, "x")
+    assert mk(net)[0].web("https://news.example.com/private/x")["status"] == "DISALLOWED_BY_ROBOTS"
 
 
 def test_a_guard_refusal_at_the_robots_step_refuses_the_whole_read():

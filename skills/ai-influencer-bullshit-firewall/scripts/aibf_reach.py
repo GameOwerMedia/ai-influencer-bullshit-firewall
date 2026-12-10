@@ -61,16 +61,18 @@ TIMEOUT = "TIMEOUT"
 TOOL_MISSING = "TOOL_MISSING"
 REFUSED_BY_GUARD = "REFUSED_BY_GUARD"
 DISALLOWED_BY_ROBOTS = "DISALLOWED_BY_ROBOTS"
+ROBOTS_UNCHECKED = "ROBOTS_UNCHECKED"      # robots.txt could not be read: assumed disallowed, nothing fetched (not a statement of the site)
 OPT_IN_REQUIRED = "OPT_IN_REQUIRED"
 STATUSES = (OK, BAD_INPUT, NOT_FOUND, RATE_LIMITED, PLATFORM_BLOCKED, LOGIN_REQUIRED, NOT_AVAILABLE_WITHOUT_LOGIN,
-            UNREADABLE, UPSTREAM_BROKEN, TIMEOUT, TOOL_MISSING, REFUSED_BY_GUARD, DISALLOWED_BY_ROBOTS, OPT_IN_REQUIRED)
+            UNREADABLE, UPSTREAM_BROKEN, TIMEOUT, TOOL_MISSING, REFUSED_BY_GUARD, DISALLOWED_BY_ROBOTS, ROBOTS_UNCHECKED, OPT_IN_REQUIRED)
 # a final status stops the chain: no other backend is tried, because another route would only be a way around it
 FINAL = {BAD_INPUT, LOGIN_REQUIRED, PLATFORM_BLOCKED, NOT_AVAILABLE_WITHOUT_LOGIN, REFUSED_BY_GUARD,
-         DISALLOWED_BY_ROBOTS, OPT_IN_REQUIRED, RATE_LIMITED}
+         DISALLOWED_BY_ROBOTS, ROBOTS_UNCHECKED, OPT_IN_REQUIRED, RATE_LIMITED}
 
 # --- limits -----------------------------------------------------------------------------------------
 MAX_BODY = 3_000_000
 MAX_API_BODY = 1_500_000
+MAX_ROBOTS_BYTES = 512_000      # a longer robots.txt is parsed as far as it was read
 MAX_TEXT_CHARS = 100_000
 MAX_REQUESTS_PER_CALL = 6
 HOST_DELAY = 1.0
@@ -625,7 +627,7 @@ class Reach:
     def _robots_allows(self, run: _Run, url: str) -> bool:
         p = urllib.parse.urlsplit(url)
         robots = f"{p.scheme}://{p.netloc}/robots.txt"
-        resp = self._get(run, robots, backend="robots", limit=500_000, accept_404=True)
+        resp = self._get(run, robots, backend="robots", limit=MAX_ROBOTS_BYTES, accept_404=True)
         if resp is None:
             if run.status == REFUSED_BY_GUARD or run.status == RATE_LIMITED:
                 return False                       # a refusal is never read as "allowed"
@@ -638,13 +640,16 @@ class Reach:
             # 5xx, a timeout or no answer: the rules cannot be known, so the page is not fetched. This is not a statement of the site.
             what = f"HTTP {answered}" if answered else "no usable answer"
             run.notes.append("could not read robots.txt, assumed disallowed")
-            run.fail(UPSTREAM_BROKEN, f"could not read robots.txt of {p.netloc} ({what}), assumed disallowed; nothing was fetched. "
+            run.fail(ROBOTS_UNCHECKED, f"could not read robots.txt of {p.netloc} ({what}), assumed disallowed; nothing was fetched. "
                                       "The site did not say it disallows this page")
             return False
         if resp.status in (404, 410) or not (200 <= resp.status < 300):
             return True
         rp = urllib.robotparser.RobotFileParser()
-        rp.parse(resp.text().splitlines())
+        lines = resp.text().splitlines()
+        if resp.truncated and lines:
+            lines.pop()                            # cut at the limit: the last line may be half a rule ("Disallow: /" of "/secret")
+        rp.parse(lines)
         if rp.can_fetch(TOOL_NAME, url):
             return True
         run.fail(DISALLOWED_BY_ROBOTS, f"robots.txt of {p.netloc} disallows this path for {TOOL_NAME}; nothing was fetched")
