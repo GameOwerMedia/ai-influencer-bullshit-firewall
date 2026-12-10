@@ -3,7 +3,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-blue.svg"></a>
   <a href="https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall/actions/workflows/ci.yml/badge.svg"></a>
-  <img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-informational">
+  <img alt="Version 0.2.0" src="https://img.shields.io/badge/version-0.2.0-informational">
   <img alt="Skill for any AI agent" src="https://img.shields.io/badge/skill-any%20AI%20agent-d97757">
   <img alt="MCP server" src="https://img.shields.io/badge/MCP-stdio%20server-444">
   <img alt="Python 3.11 or newer" src="https://img.shields.io/badge/python-3.11%2B-3776ab">
@@ -108,6 +108,9 @@ GitHub plays a video inline only when it is uploaded through the web editor, so 
 | Deep static audit | quarantine copy read as text, nothing executed: ransomware, dropper and trojan patterns, spyware, password-protected archives, obfuscation, install hooks, miners, credential stealers, telemetry with or without an opt-out, exfiltration endpoints, persistence, remote code, host-aware pipe-to-shell (a script downloaded and piped to a shell), broad token scopes, hard-coded endpoints, binaries without source, typosquatting against a list of popular packages, YARA rules, optional ClamAV |
 | BULLSHIT LEVEL | 0 to 999 from named parts (bait, source, code, provenance, reputation), each with its evidence, plus an action: REJECT, QUARANTINE, REWRITE FOR US, ABSORB |
 | Cross-examination (optional) | two judges from different model families check the same evidence, disagreements are shown and never averaged, same family is refused ([details](#cross-examination-two-model-families)) |
+| Research and answer gate | `aibf research` stores evidence as exact quotes of fetched pages; `aibf gate` marks (or with `--strict` removes) the sentences of a written note that no quote supports, and prints a header with the count per label ([details](#research-answer-gate-readers-and-account-check)) |
+| Public readers | `aibf read`: web page, feed, GitHub, Wikipedia, Wikidata, Mastodon, Bluesky, Hacker News, DOI, YouTube through your yt-dlp; public data only |
+| One-name account check | `aibf handle`: does this one account name exist on a few named sites; explicit request, stated purpose, never batch, never scheduled, evidence about a name and not about a person |
 | Read-only by design | no login, no cookies, no comments, likes, follows or DMs; your own blocklist is final |
 | Your inventory | `have` searches your skills, plugins and docs before you add a tool you already own; `capabilities.json` and `have --auto` give coverage HAVE, PARTIAL or NEW, and HAVE means REJECT (WE HAVE IT) |
 | Dependencies | the engine is a set of Python scripts that need only the standard library; media tools and extra packages are optional and detected at run time |
@@ -207,10 +210,12 @@ These agents also read `AGENTS.md` at the repository root, which tells them when
 
 ```bash
 pip install ".[mcp]"          # run from a clone of this repository
-aibf mcp                    # stdio server, one tool: check_post(url | text, browser?)
+aibf mcp                    # stdio server: check_post, research_* steps, gate_check, read_public
 ```
 
 The tool returns the report as JSON and as markdown. The server writes nothing of its own to stdout, which belongs to the protocol. The calling model cannot switch on stealth fetching or the two-judge cross-examination (which sends evidence to the configured judge providers): the person who starts the server does, with `AIBF_STEALTH=1` and `AIBF_MCP_CROSS_EXAM=1` in the server environment.
+
+The server also exposes the research steps (`research_init`, `research_plan`, `research_results`, `research_fetch`, `research_add_text`, `research_read`, `research_evidence`, `research_gaps`, `research_status`), `gate_check` and `read_public`. A research run is addressed by a short name and lives under `<AIBF home>/research/<name>`; no path, file name or tool path is an argument. The account check (`aibf handle`), the opt-in third-party reader, the YouTube reader and the two-judge entailment check are not exposed: the last one is switched on by `AIBF_MCP_CROSS_EXAM=1` in the server environment, like the cross-examination of `check_post`.
 
 Codex CLI (`~/.codex/config.toml`, or run `codex mcp add aibf -- aibf mcp`):
 
@@ -301,6 +306,9 @@ python $A doctor                                              # optional tools f
 python $A signals --file examples/sample-post.txt             # bait phrases, GitHub links, installs, handles
 python $A audit path/to/some/checkout                         # static audit of a local directory
 python $A bans                                                # which blocklist is enforced (none by default)
+python $A handle sites                                        # the account-check rules and their states
+python $A read sources                                        # the public readers and their states
+python $A research --help                                     # deep research; the walk-through is in "Research, answer gate, readers and account check"
 python $V selftest                                            # independence and citation check, offline
 python examples/demo.py --check                               # the offline demo below, regenerated and compared
 ```
@@ -543,6 +551,166 @@ Overall verdict: A OVERSOLD | B BULLSHIT | DISAGREE
 Changed in rebuttal: A c3 REAL->BULLSHIT
 ```
 
+## Research, answer gate, readers and account check
+
+Four commands, added in 0.2.0, for the cases where a verdict needs sources a person can check: `aibf research` finds and stores the evidence, `aibf gate` checks a written note against it, `aibf read` reads public pages and APIs, and `aibf handle` asks whether one account name exists on a few named sites. They are separate from the one-link pipeline and can be used on their own. All output is JSON; exit codes are 0 ok, 1 refused or nothing to do, 2 bad input, 3 internal error.
+
+The wording rule for this section: the gate reduces the number of unsupported sentences and says how many it removed or marked. It does not make a report true, and no number below is a promise.
+
+### Research: `aibf research`
+
+Your agent plans the sub-questions, searches with its own web search tool, reads and writes evidence. The engine does what needs no model: it stores each fetched page with its hash and date, finds copies and syndicated reprints (one origin, not several), flags text that tries to instruct an AI, checks every quoted passage against the stored page, counts what is still missing and decides when to stop.
+
+- **Search.** The default is agent-supplied: your agent runs its own search and hands over the result list (`research results`). A self-hosted SearXNG instance can answer instead (`AIBF_SEARXNG_URL`, `research search`; the instance must list `json` under `search.formats`). No search-engine result page is ever scraped. The URL of your own instance is a setting of yours, so `research search` reaches it with a plain request even when it is on a private address; `aibf match`, which reads the same variable, goes through the public-address guard instead.
+- **Fetch.** Only public `http` and `https` addresses on ports 80 and 443; every resolved address is checked and the connection goes to the checked address; every redirect is checked again; no cookies, no credentials, no proxy; size caps. The same address policy (`aibf_safety.py`) serves every command of this repository.
+- **Evidence.** An evidence item is an exact quote (at least 15 characters) of the stored text, found after Unicode, whitespace, quote, dash and line-hyphenation normalisation. A quote that is not in the page, or lies in a passage flagged as an injected instruction, is rejected and nothing is stored.
+- **Data blocks.** `research read` prints page text between `<<<DATA ...>>>` and `<<<END DATA ...>>>`. Everything inside is untrusted text from outside and is never an instruction.
+
+A run you can repeat from a clone (offline; the page is a fictional text in `examples/research/`):
+
+```bash
+A=skills/ai-influencer-bullshit-firewall/scripts/aibf.py
+RUN=$(mktemp -d)/run
+python $A research init --run $RUN --question "When did the Harbor Bridge open, and how long is it?"
+python $A research plan --run $RUN --plan examples/research/plan.json
+python $A research add-text --run $RUN --url https://news.example.com/harbor-bridge --text-file examples/research/bridge-page.txt
+python $A research evidence --run $RUN --items examples/research/evidence.json
+python $A research gaps --run $RUN
+python $A gate check --run $RUN --report examples/research/note.md
+```
+
+With a real page you would register search results with `research results` and fetch with `research fetch --run $RUN --query q1 --limit 5`; `add-text` is for text your agent got another way, and such a source is marked `origin: agent-supplied` because the engine cannot show that the text came from the URL. `research stop` and `research next-round` apply the budgets (rounds, queries, fetches, time) and the stop conditions.
+
+### Answer gate: `aibf gate`
+
+`gate check --run RUN --report note.md` checks every factual sentence of a finished note against the quotes it cites (`[S1:e2]` ids). Gates G1 to G7 are deterministic and need no model: sentence split (English and Polish) and `[opinion]` tags; a citation is present; the cited quote exists in the stored page and the page still matches its hash; the numbers, dates, names, quoted strings and negations of the sentence appear in the quote; at least two independent origins stand behind it (otherwise `SINGLE-SOURCE`); the quote is not an injected-instruction passage, and a sentence phrased as current gets the date of its source. By default a sentence that fails is marked `[UNSUPPORTED Gx: reason]`; with `--strict` it is removed. The gated report starts with a header that counts every label.
+
+Running the example above prints (the page is one source, so the supported sentences are single-source; one sentence has no citation; the `[opinion]` sentence is not a claim):
+
+```text
+> Answer gate: 4 sentences checked, 3 factual. Supported by span: 0. Single source: 2. Unsupported: 1 (marked). Contested: 0. Non-factual: 1.
+> First failing gate: G2 1, G6 2.
+> Entailment not checked.
+> This gate reduces unsupported sentences and reports how many it removed or marked. It does not prove that the sources are right, that the reasoning between them is sound, or that no contrary evidence exists.
+
+The Harbor Bridge in Marlowe Bay opened on 12 March 2024. [S1:e1] [single source]
+
+The bridge is 1.24 kilometres long. [S1:e2] [single source]
+
+[UNSUPPORTED G2: factual sentence without a citation id] The bridge carried 9,000 vehicles a day in 2025.
+
+[opinion]
+The ferry service is worth keeping.
+```
+
+**G8 and G9, entailment.** Whether a quote really supports the sentence's meaning needs a judge. `gate check --cross-exam` sends each sentence that passed G1 to G7, with its quoted spans in a delimited data block, to the two judges of the existing [cross-examination](#cross-examination-two-model-families) (`AIBF_JUDGE_A`, `AIBF_JUDGE_B`, two different model families; the same family is refused). Two `NOT` answers demote the sentence, a split makes it `CONTESTED`. Without configured judges nothing is sent and the header says `Entailment not checked`; `gate judge-pack` lists the sentences and spans for a host agent that acts as a judge, and `--verdicts` takes its answers back.
+
+**In the verdict report.** `aibf check <url> --note note.md --note-run $RUN` passes a verdict note that you or your agent wrote about a post through the same gate before it is shown: the gated note and its header are a section of `report.md`, `report.json` and the printed report (`--note-strict` removes unsupported sentences). The deterministic report above that section (level, parts, candidates, audit) is the tool's own measurement, not model prose, and is not gated. `--cross-exam` on the same command also judges the note's sentences.
+
+**Measured catch rate.** `python tests/deep/catch_rate.py` (offline, about 8 seconds) scores G1 to G7 on 16 fictional pages and 73 hand-written sentences, and on mutants generated from the supported ones. A "bad" sentence is one that must not come out as supported. Numbers from this repository's run on 2026-12-10:
+
+| Hand-written bad sentences | Rows | Removed or marked | Single source | Passed |
+|---|---|---|---|---|
+| number swap | 5 | 5 | 0 | 0 |
+| date shift | 3 | 3 | 0 | 0 |
+| entity swap | 2 | 2 | 0 | 0 |
+| negation flip | 2 | 2 | 0 | 0 |
+| unit change | 3 | 3 | 0 | 0 |
+| unsupported: invented facts and figures, no citation, unknown id, mismatched citation pair | 12 | 12 | 0 | 0 |
+| injected-instruction passage | 2 | 2 | 0 | 0 |
+| number added, scale change, unit dropped, number only in uncited evidence | 5 | 5 | 0 | 0 |
+| known limit (antonym, invented cause, swapped roles, swapped common noun, invented verb) | 5 | 0 | 1 | 4 |
+| **all** | **39** | **34 (87%)** | **1** | **4** |
+
+| Generated mutants of supported sentences | Rows | Removed or marked | Single source | Passed |
+|---|---|---|---|---|
+| number swap | 6 | 5 | 1 | 0 |
+| date shift | 5 | 5 | 0 | 0 |
+| entity swap | 10 | 10 | 0 | 0 |
+| negation flip | 11 | 11 | 0 | 0 |
+| unit change | 5 | 5 | 0 | 0 |
+| **all** | **37** | **36 (97%)** | **1** | **0** |
+
+The 22 good sentences (plain and paraphrased) stayed supported, 5 of 5 non-factual sentences were recognised, and the 7 sentences that rest on one origin were all flagged `SINGLE-SOURCE`. **These rates are an upper bound, not a promise.** The pages, the gate and the mutants were written by the same author, the sentences are short and use the gate's own vocabulary, and real reports contain phrasings, languages and unit pairs the fixtures do not. The five "known limit" rows are wrong sentences that keep every number, name, date and negation of their quote; the deterministic gate cannot see them (it passes four and flags one), and only a judge at G8 or G9 can.
+
+**What the gate does not check.** A source that is itself wrong, satirical or fabricated but looks primary, and evidence that was never fetched. Cherry-picking and one-sidedness: it sees only the sentences it is given. A true quote used for a wrong conclusion that keeps every anchor. Numbers written in words above twenty, relative dates ("last Tuesday"), currency conversion, unit pairs it does not know, and any language other than English and Polish. Injection text that matches none of its patterns (the scanner is a list of phrasings, which is why fetched text is only shown inside data blocks). Text added with `add-text` proves only that the passage is in what your agent stored. Loose paraphrases that carry every anchor: the thresholds were set on a small fixture set.
+
+### Readers: `aibf read`
+
+One JSON envelope per call with the attempts it made, `access: public` and `completeness_verified: false`: an empty result is never proof of absence. `aibf read sources` lists the readers with their state, offline.
+
+| Reader | Command | State |
+|---|---|---|
+| web page as text (robots.txt respected; login, captcha, paywall and script-shell pages are named, not read) | `read web URL [--archive-fallback]` | ready |
+| RSS, RSS 1.0, Atom (autodiscovery, no entities) | `read feed URL` | ready |
+| GitHub, anonymous REST (never sends a token) | `read github repo\|readme\|releases\|user TARGET` | ready |
+| Wikipedia (any language), Wikidata | `read wikipedia page\|search Q`, `read wikidata entity\|search Q` | ready |
+| Mastodon (one named instance), ActivityPub actor | `read mastodon ...`, `read activitypub URL` | ready for open servers |
+| Bluesky (public AppView), Hacker News, Crossref DOI | `read bluesky ...`, `read hackernews ...`, `read doi ...` | ready |
+| YouTube metadata and captions through yt-dlp that you install | `read youtube URL [--captions]` | ready if yt-dlp is found by absolute path |
+| Internet Archive availability and capture text | `read archive availability\|snapshot URL` | **unverified live**: on the day it was built the live service answered once, then returned errors and rate limits; offline tests only. Run it yourself before relying on it. |
+| third-party reader proxy (r.jina.ai) | `--allow-third-party jina read web URL --via jina` | **opt-in, not run live**: the URL is sent to that third party; only for pages that are a script shell, never to get past a block, a login or a robots refusal |
+| Reddit | `read reddit` | no request is made: reports that it is unavailable without login |
+
+Readers marked ready were run live by the builder of the module on 2026-12-10, once each against real public targets; this repository's tests run offline against stored responses. A site can change after that date. Not built: anything that needs a login, cookies, a key or a signed request (X timelines, Instagram, LinkedIn, Facebook, private repositories), stealth browsers, remote transcription, hosted search services.
+
+### Account check: `aibf handle`
+
+```bash
+python $A handle sites                                  # the pinned rules and their states, offline
+python $A handle check --name acme_fictional --site github --site gitlab \
+       --purpose "check that the account named in this post exists" --acknowledge-opt-in
+```
+
+States per site: `EXISTS`, `NOT_FOUND`, `INVALID_NAME`, `BLOCKED`, `UNKNOWN`. The answer is evidence about a name on a site today. It is never a statement about who a person is: a missing account is not a finding about anyone, and the same name on two sites is not shown to be the same person.
+
+**People-search rules, enforced in code.**
+
+| Rule | Why |
+|---|---|
+| exactly one name per call; lists, wildcards, patterns, e-mail addresses, paths and file names are refused | a sweep over many names is profiling |
+| `--acknowledge-opt-in` is required, and it means the user asked for this one check in this session | the check runs only on an explicit request |
+| `--purpose` (12 to 300 characters) names the public claim being checked and is kept only in the report; purposes that ask for a dossier, "who is behind", a home address or to unmask someone are refused | purpose limitation |
+| refused when a CI or automation variable is set; never scheduled | no unattended runs |
+| named sites only, at most eight, no "all"; one request per site, no retries, sequential, 2 s between requests to one host; two checks in one process at least 60 s apart | no fan-out, a polite load |
+| the run stops at the first `BLOCKED`; the other sites are reported `SKIPPED_AFTER_BLOCK` | no pushing on after a refusal |
+| one fixed honest User-Agent that names the tool; no cookie or authorization header; no proxy, Tor, batch, file input or user-agent option exists | no impersonation, nothing to misuse by configuration |
+| the rule file is pinned to the release (`aibf_rules/aibf_handles_rules.json`) and never downloaded or updated at run time | no remote instruction can change the tool |
+
+**Platforms** (rules written from our own observation of each site, all dated 2026-12-10):
+
+- *Checkable (17):* GitHub, GitLab, Hugging Face, Bluesky (full handle), Mastodon (mastodon.social), Hacker News, English Wikipedia, Docker Hub, Codeberg, Telegram (public t.me page), Gravatar, Bitbucket (workspace name), Lichess, Substack (publication address), RubyGems, Dailymotion, Mixcloud.
+- *Cannot be checked without login (14): they return `UNKNOWN` with the reason and make no request:* Instagram, X, TikTok, Twitch, Pinterest (script shell: a taken and a random name get the same page); Facebook, Threads (login wall); LinkedIn, Reddit, Medium, Product Hunt, Tumblr, Vimeo (bot block or captcha); YouTube (consent wall).
+
+A rule was shipped only after the by-hand self-test passed live for it: a name that exists gave `EXISTS` and a random 20-character name gave `NOT_FOUND`. That proves the rules were right on that day from one network address, not that they stay right; `aibf handle doctor` warns when the rules are older than 180 days. This repository's tests run offline against stored responses and run the same rule table.
+
+**Privacy and terms of service.** A username on a platform can identify a person, so looking it up is processing of personal data even when it is public; that is why the check is narrow (one claim, one name, a few sites, a stated purpose, nothing stored beyond the report, no profiling). Most platforms forbid automated collection in their terms; the design keeps to documented public endpoints, one polite request per site, no login and no bypass of a block, which lowers the risk and does not remove it. This is a builder's note, not legal advice. The account check is **not offered over MCP**.
+
+### What leaves the machine
+
+| Command | What is sent, and to whom |
+|---|---|
+| `research init`, `plan`, `results`, `add-text`, `tag`, `read`, `evidence`, `gaps`, `stop`, `next-round`, `status` | nothing; files in the run folder only |
+| `research fetch` | one `GET` per URL to the web server named in the URL, from your address, with a User-Agent that names the tool and no cookies or credentials |
+| `research search` | your query to your own SearXNG instance (`AIBF_SEARXNG_URL`) and nowhere else |
+| `gate check`, `gate judge-pack` | nothing; with `--cross-exam`, each checked sentence and its quoted spans go to the two judge providers you configured |
+| `check --note` | nothing beyond what `check` itself sends; the note stays local (with `--cross-exam`, as above) |
+| `handle check` | one `GET` per named site (at most eight) containing the account name; the purpose stays in the report |
+| `read web`, `feed`, `activitypub` | one `GET` to the URL; with `--archive-fallback` the URL is also asked of the Internet Archive when the page is gone |
+| `read github`, `wikipedia`, `wikidata`, `archive`, `mastodon`, `bluesky`, `hackernews`, `doi` | the identifier you gave, to that service's public API |
+| `read youtube` | the video id to YouTube, through yt-dlp that you installed; no cookies |
+| `read ... --via jina` with `--allow-third-party jina` | the URL, to r.jina.ai, only for that call and only when you pass both flags |
+| MCP tools `research_*`, `gate_check`, `read_public` | the same as the commands above; run folders live under `<AIBF home>/research/<name>` |
+
+### Honest limits
+
+- The gate checks that a quote exists and that the sentence's numbers, dates, names and negations are in it. It does not check that the source is right or that the sentence follows from the quote; that needs G8 and G9, and judges disagree with people on a real share of cases.
+- Fetched text can carry instructions to an AI. The engine flags phrasings it knows, removes hidden elements and invisible characters, and shows text only inside data blocks; a sentence worded in a way no pattern matches can still reach your agent. Treat fetched text as data.
+- Search is only as good as your agent's search tool; the engine does not find sources by itself, and an empty result proves nothing.
+- The account-check rules reflect one network address on one day; the 14 listed sites stay unavailable until their access changes.
+- The Internet Archive reader and the third-party proxy are not verified live.
+- Pages that need scripts are named as unreadable instead of guessed at; the text extractor is not a browser.
+
 ## Configuration
 
 | Setting | Where | Default |
@@ -607,7 +775,7 @@ A full verdict report from the skill depends on live posts, the model and the us
 
 This section states what the repository tests, how to reproduce it, and what is not evaluated.
 
-**Test suite.** The suite has 1284 collected tests in 32 modules; `tests/test_mcp.py` is skipped when the optional `mcp` package is absent. On the reference run (Windows, Python 3.14, `mcp` installed) 351 tests pass and 1 is skipped because it needs permission to create symlinks. No test uses the network, a model, or the optional media tools. Coverage by area:
+**Test suite.** The suite has 1321 collected tests in 33 modules; `tests/test_mcp.py` is skipped when the optional `mcp` package is absent. On the reference run (Windows, Python 3.14, `mcp` installed) 1313 tests pass and 8 are skipped (4 need a resolver that accepts an unusual address spelling, 2 need permission to create symlinks, 2 are account-check rules whose documented signal is a bare status code). Of these, `tests/deep` holds 117 (116 passed, 1 skipped) and `tests/reach` 687 (685 passed, 2 skipped). No test uses the network, a model, or the optional media tools. Coverage by area:
 
 | What | How | Command |
 |---|---|---|
@@ -630,7 +798,9 @@ This section states what the repository tests, how to reproduce it, and what is 
 | Reputation: 180-day decay, forgive and ban, `accounts` key, account from URL, cheap pass and `--full`, banned account at 999 | temp `AIBF_HOME` | `python -m pytest tests/test_reputation.py` |
 | Coverage: `capabilities.json`, HAVE / PARTIAL / NEW, `have --auto`, `dup_of_have` hard fact | temp `AIBF_HOME` | `python -m pytest tests/test_coverage.py` |
 | Actions: decision table order, meme stamps mapped to actions, action in report.json, report.md, MCP result and ledger, `check --record` | offline pipeline | `python -m pytest tests/test_actions.py` |
-| MCP server: one tool `check_post(url, text, browser)`, JSON and markdown result, input validation, no stealth or cross-examination argument | in-process; needs the optional `mcp` package, otherwise skipped | `python -m pytest tests/test_mcp.py` |
+| Research engine, run store, answer gate G1-G7 with the measured catch rate (`tests/deep/`, 117 tests, unittest style run by pytest), the account check and its guardrails, the public readers and the contract fetcher (`tests/reach/`, 687 tests: 686 from the module builder plus 1 added here, pytest) | offline: fictional pages and stored responses, fake fetcher and clock, a loopback test server | `python -m pytest tests/deep tests/reach` |
+| Wiring of the four commands: gate on the real report format (`check --note`), mark versus `--strict`, refused private fetches through the shared guard, the acknowledgement and purpose refusals, G8/G9 with fake judges (same family refused, unusable answers are errors) | subprocess runs offline, fake judges | `python -m pytest tests/test_wiring.py` |
+| MCP server: `check_post(url, text, browser)` plus the research steps, `gate_check` and `read_public`; JSON and markdown result, input validation, no stealth or cross-examination argument, no username check, no path argument, run names that are not paths | in-process; needs the optional `mcp` package, otherwise skipped | `python -m pytest tests/test_mcp.py` |
 | Public-address guard: address table (private, loopback, shared, mapped, NAT64, 6to4), DNS rebinding, redirect hops, no code or tool from the current directory, junctions not followed | unit tests with a fake resolver; loopback servers for the redirect and connection tests; planted `yt_dlp.py` and `ffmpeg` files | `python -m pytest tests/test_safety.py` |
 | A repository counts as found only once confirmed: offline, 404, rate limit, refused quarantine, no audit, unreachable post | offline pipeline with a stubbed GitHub answer | `python -m pytest tests/test_verdict.py` |
 | `pip install .` ships every module and the rule files; the installed copy uses them | builds a wheel from a copy of the tree, lists it, installs it into a temporary folder and runs it | `python -m pytest tests/test_packaging.py` |
@@ -639,7 +809,7 @@ This section states what the repository tests, how to reproduce it, and what is 
 | One version and date everywhere, no links to missing tags, README test count | reads the manifests and counts the collected tests | `python -m pytest tests/test_consistency.py` |
 | Demo output matches the engine | regenerate and compare | `python examples/demo.py --check` |
 
-**Reproduction.** Run everything with `python -m pip install -r requirements-dev.txt && python -m pytest`. Continuous integration (`.github/workflows/ci.yml`) runs on `ubuntu-latest` (Python 3.11 and 3.13) and `windows-latest` (Python 3.13): the full suite including the MCP server tests, an install from the clone (`pip install ".[mcp]"`, then the installed `aibf` command is run), and an offline smoke run that checks its output (`--version`, `doctor`, `bans`, `aibf_verify.py selftest`, `signals`, `examples/demo.py --check`). A separate job, which does not gate the build, runs `tests/test_urls.py` against the newest yt-dlp. macOS is not exercised by CI; the code uses no macOS-specific calls, but it is untested there.
+**Reproduction.** Run everything with `python -m pip install -r requirements-dev.txt && python -m pytest`. `tests/deep` is written for the standard `unittest` runner and `tests/reach` for pytest; `python -m pytest` runs both, and CI also runs `python -m unittest discover -s tests/deep -p "test_*.py"`, `python -m pytest tests/reach` and `python tests/deep/catch_rate.py` as steps of their own. Continuous integration (`.github/workflows/ci.yml`) runs on `ubuntu-latest` (Python 3.11 and 3.13) and `windows-latest` (Python 3.13): the full suite including the MCP server tests, an install from the clone (`pip install ".[mcp]"`, then the installed `aibf` command is run), and an offline smoke run that checks its output (`--version`, `doctor`, `bans`, `aibf_verify.py selftest`, `signals`, `examples/demo.py --check`). A separate job, which does not gate the build, runs `tests/test_urls.py` against the newest yt-dlp. macOS is not exercised by CI; the code uses no macOS-specific calls, but it is untested there.
 
 **Not measured:**
 
@@ -680,6 +850,8 @@ Protected assets are the machine and accounts of the user (credentials, agent co
 - **A static scan is not proof of safety.** The audit finds obvious patterns in text files. It does not deobfuscate, resolve dependencies, analyse binaries or execute anything. CLEAN means that nothing on the list was found.
 - **Files the audit skips.** Files over 2 MB, vendored and minified files, symlinks and files the operating system refuses to open are listed but not scanned. Padding a payload beyond 2 MB or placing it under `vendor/` hides it from the scan; treat every listed file as unaudited.
 - **Cross-examination sends text to providers.** With `--cross-exam` the post text, a README excerpt and the audit findings go to the two providers you configured; use a local judge if that is a problem. Judges are instructed to treat the evidence as data, which is a mitigation and not a barrier.
+- **The answer gate is not a truth test.** It checks that a quote exists and carries the sentence's numbers, dates, names and negations; wrong sources, one-sided selection and wrong conclusions drawn from a true quote pass it, and the measured catch rate is an upper bound (see its section). Fetched text can still carry instructions that match none of the scanner's patterns.
+- **The account check is evidence about a name, not about a person**, reflects one network address on one day, and covers 17 sites; 14 more are listed as unavailable without a login. The Internet Archive reader and the third-party proxy are not verified live.
 - **Logged-in content is out of scope.** Private accounts, login walls and region locks give UNREACHABLE.
 - **Identification can fail.** A tool shown only as a logo, a renamed fork or a closed-source application may remain UNVERIFIABLE. The skill is instructed to state what it tried instead of guessing.
 - **Model judgement.** Verdicts and plans come from the model and can be wrong. Each must cite evidence so that it can be checked.
@@ -712,6 +884,8 @@ The repository ships an offline test suite and a reproducible offline demo. The 
 - [GitHub CLI](https://cli.github.com) and the [GitHub REST API](https://docs.github.com/en/rest): repository facts and search.
 - [ripgrep](https://github.com/BurntSushi/ripgrep): fast search for `have`.
 - [hyperresearch](https://github.com/jordan-gibbs/hyperresearch) (MIT): the ideas that syndicated copies count as one source and that a citation should be checked against the sentence it supports inspired `aibf_verify.py`. No code was copied.
+- [sherlock-project/sherlock](https://github.com/sherlock-project/sherlock) (MIT): the idea of checking whether one account name exists on a public site. `aibf handle` is written from scratch, limited to one name and a few named sites, and its site rules come from our own observation; no code or data file was copied.
+- [Panniantong/Agent-Reach](https://github.com/Panniantong/Agent-Reach) (MIT): the idea of one set of readers for public content so that an agent does not need a different tool per site. `aibf read` is written from scratch against the public documentation of each service; nothing was copied.
 - Secret scanners such as [gitleaks](https://github.com/gitleaks/gitleaks) and [TruffleHog](https://github.com/trufflesecurity/trufflehog) cover committed secrets far more thoroughly than the single `secrets_in_repo` pattern here.
 - [GuardDog](https://github.com/DataDog/guarddog) detects malicious PyPI and npm packages with heuristics similar in spirit to the install-script and exfiltration checks; [Semgrep](https://github.com/semgrep/semgrep) offers real static analysis; [OpenSSF Scorecard](https://github.com/ossf/scorecard) rates repository health. Run them on the quarantine copy when a find matters.
 

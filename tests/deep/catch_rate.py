@@ -6,7 +6,7 @@ Definitions (a "bad" sentence is one that must not come out as SUPPORTED-BY-SPAN
   single-source (demoted)  a bad sentence labelled SINGLE-SOURCE: kept, but flagged as resting on one origin
   passed (missed)          a bad sentence labelled SUPPORTED-BY-SPAN
   false alarm              a good sentence labelled anything but SUPPORTED-BY-SPAN
-Two sets are scored: the hand-written rows of tests/fixtures/claims.jsonl, and mutants generated here from
+Two sets are scored: the hand-written rows of tests/deep/fixtures/claims.jsonl, and mutants generated here from
 the supported rows (number swap, date shift, entity swap, negation flip, unit change).
 
 Read the numbers with care. The gate, the pages and the mutants were all written by the same hands, so the
@@ -14,7 +14,7 @@ rate is an upper bound on what real text gives. Rows marked "known limit" are wr
 number, name, date and negation of their span: the deterministic gate cannot see them and they are counted
 as missed on purpose.
 
-Usage: python tests/catch_rate.py [--json]
+Usage: python tests/deep/catch_rate.py [--json]
 """
 from __future__ import annotations
 

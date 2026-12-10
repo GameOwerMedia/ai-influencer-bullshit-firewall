@@ -54,7 +54,9 @@ def test_the_mcp_server_from_the_plugin_config_starts_and_lists_its_tool(tmp_pat
     replies = [json.loads(line) for line in r.stdout.splitlines() if line.strip().startswith("{")]
     by_id = {m.get("id"): m for m in replies}
     assert by_id[1]["result"]["serverInfo"]["name"] == "aibf", (r.stdout, r.stderr)
-    assert [t["name"] for t in by_id[2]["result"]["tools"]] == ["check_post"]
+    names = [t["name"] for t in by_id[2]["result"]["tools"]]
+    assert "check_post" in names and "gate_check" in names and "read_public" in names
+    assert not any("handle" in n or "username" in n for n in names)
 
 
 @pytest.mark.skipif(shutil.which("sh") is None, reason="no POSIX shell")

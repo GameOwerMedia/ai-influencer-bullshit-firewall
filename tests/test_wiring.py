@@ -190,3 +190,27 @@ def test_an_unusable_judge_answer_is_an_error_not_a_pass(cmds, run_dir):
     X = sys.modules["aibf_crossexam"]
     with pytest.raises(X.CrossExamError):
         cmds.gate_text(str(run_dir), SUPPORTED, cross_exam=True, judges=(Mumbler("A", "alpha", []), FakeJudge("B", "beta", ["SUPPORTED"])))
+
+
+# ---------------------------------------------------------------- the README example and CI run both core sets
+
+def test_the_readme_example_is_reproducible_and_prints_what_the_readme_shows(clean_env, tmp_path):
+    from conftest import ROOT
+    ex = ROOT / "examples" / "research"
+    run = tmp_path / "run"
+    aibf(["research", "init", "--run", str(run), "--question", "When did the Harbor Bridge open, and how long is it?"], clean_env)
+    aibf(["research", "plan", "--run", str(run), "--plan", str(ex / "plan.json")], clean_env)
+    aibf(["research", "add-text", "--run", str(run), "--url", "https://news.example.com/harbor-bridge",
+          "--text-file", str(ex / "bridge-page.txt")], clean_env)
+    aibf(["research", "evidence", "--run", str(run), "--items", str(ex / "evidence.json")], clean_env)
+    aibf(["research", "gaps", "--run", str(run)], clean_env)
+    out = json.loads(aibf(["gate", "check", "--run", str(run), "--report", str(ex / "note.md")], clean_env).stdout)
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    shown = out["gated_report"].strip()
+    assert shown in readme.replace("\r\n", "\n"), "the gated report printed in the README no longer matches the engine"
+
+
+def test_ci_runs_both_core_test_sets():
+    from conftest import ROOT
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "unittest discover -s tests/deep" in ci and "pytest -ra tests/reach" in ci and "tests/deep/catch_rate.py" in ci

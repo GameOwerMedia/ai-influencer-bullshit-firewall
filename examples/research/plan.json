@@ -1,0 +1,4 @@
+{"subquestions": [
+  {"question": "When did the Harbor Bridge open?", "queries": ["harbor bridge opening date"], "needs_primary": false},
+  {"question": "How long is the Harbor Bridge?", "queries": ["harbor bridge length"], "needs_primary": false}
+]}

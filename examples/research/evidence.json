@@ -1,0 +1,6 @@
+[
+  {"source": "S1", "subq": "Q1", "claim": "The bridge opened on 12 March 2024.",
+   "span": "The Harbor Bridge in Marlowe Bay opened on 12 March 2024"},
+  {"source": "S1", "subq": "Q2", "claim": "The bridge is 1.24 km long.",
+   "span": "The bridge is 1.24 kilometres long"}
+]
