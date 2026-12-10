@@ -169,13 +169,21 @@ class ReviewFixTests(unittest.TestCase):
                                       "The market raised 10 million dollars in 2024.", "en")
         self.assertTrue(why)
 
-    # F10: negation scope keeps 3-letter verbs, ignores commas as clause breaks, requires negated stem match
+    # F10: negation scope keeps 3-letter verbs, ignores commas as clause breaks, requires every negated stem to match
     def test_f10_negation_scope_and_commas(self):
         span = "Acme did pay bonuses in 2024 but did not comment on it at all."
         self.assertTrue(aibf_gate.check_anchors("Acme did not pay taxes in 2024.", span, "en"))
         self.assertTrue(aibf_gate.check_anchors("Acme did not, in fact, pay taxes in 2024.", span, "en"))
         self.assertTrue(aibf_gate.check_anchors("Acme did not pay taxes in 2024.",
                                                 "Acme did not comment on anything in 2024.", "en"))
+        self.assertTrue(aibf_gate.check_anchors("Acme did not pay taxes in 2024.",
+                                                "Acme did not pay rent in 2024.", "en"))
+        self.assertTrue(aibf_gate.check_anchors("Acme did not pay taxes in 2024.",
+                                                "Acme paid no rent in 2024.", "en"))
+        self.assertEqual(aibf_gate.check_anchors("Acme did not pay taxes in 2024.",
+                                                 "Acme did not pay taxes in 2024.", "en"), [])
+        self.assertEqual(aibf_gate.check_anchors("Acme did not pay a dividend in 2023.",
+                                                 "Acme paid no dividend in 2023.", "en"), [])
 
     # F11: 'no. <digit>' skips only that enumeration token, not an earlier 'No'
     def test_f11_negation_no_dot_local(self):
@@ -184,14 +192,22 @@ class ReviewFixTests(unittest.TestCase):
         self.assertEqual(aibf_gate.negation_tokens(sent, "en"), ["no"])
         self.assertTrue(aibf_gate.check_anchors(sent, span, "en"))
 
-    # F12: year-shaped bare quantity does not match a date year
+    # F12: year-shaped bare quantity does not match a date year, while bare year modifiers still match span years
     def test_f12_year_quantity_not_matched_by_date(self):
         self.assertTrue(aibf_gate.check_anchors("The population reached 2020.",
                                                 "In 2020 the census started in the capital region.", "en"))
         self.assertTrue(aibf_gate.check_anchors("The population reached 2020.",
                                                 "On 2020-05-01 the census started in the capital region.", "en"))
+        self.assertTrue(aibf_gate.check_anchors("A population of 2020 lived there.",
+                                                "In 2020 the census started in the capital region.", "en"))
+        self.assertTrue(aibf_gate.check_anchors("The population was 2020.",
+                                                "In 2020 the census started in the capital region.", "en"))
         self.assertEqual(aibf_gate.check_anchors("The census started in 2020.",
                                                  "On 2020-05-01 the census started in the capital region.", "en"), [])
+        self.assertEqual(aibf_gate.check_anchors("Acme's 2024 revenue was 10 million dollars.",
+                                                 "Acme's revenue in 2024 was 10 million dollars.", "en"), [])
+        self.assertEqual(aibf_gate.check_anchors("2024 revenue was 10 million dollars at Acme.",
+                                                 "In 2024 revenue was 10 million dollars at Acme.", "en"), [])
 
     # F13: parse_number keeps one reading from language convention
     def test_f13_parse_number_single_reading(self):

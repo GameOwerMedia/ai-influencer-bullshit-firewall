@@ -203,8 +203,9 @@ _D_MON_Y = re.compile(r"(?<![\w])(\d{1,2})(?:st|nd|rd|th)?\.?\s+(?:of\s+)?(" + _
 _MON_D_Y = re.compile(r"(?<![\w])(" + _MN + r")\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?(?![\w\d])", re.IGNORECASE)
 _MON_Y = re.compile(r"(?<![\w])(" + _MN + r")\.?,?\s+(\d{4})(?![\w\d])", re.IGNORECASE)
 _YEAR = re.compile(r"(?<![\w.,\u2212-])(1[89]\d\d|20\d\d)(?![\w]|[.,]\d)")
-_YEAR_PRE = re.compile(r"(?:\b(?:in|for|of|since|from|until|till|during|before|after|by|through|around|circa|between|year|w|od|do|przed|po|przez|za|roku)|[(\[])\s*$", re.IGNORECASE)
+_YEAR_PRE = re.compile(r"(?:\b(?:in|for|as\s+of|from\s+(?:1[89]\d\d|20\d\d)\s+to|since|from|until|till|during|before|after|by|through|around|circa|between|year|w|od|do|przed|po|przez|za|roku)|[(\[])\s*$", re.IGNORECASE)
 _YEAR_POST = re.compile(r"^\s*(?:year\b|roku\b|r\.|[)\]])", re.IGNORECASE)
+_YEAR_QTY_PRE = re.compile(r"\b(?:reached|totalled|totaled|to|of|at|is|was|were|numbered)\s+$", re.IGNORECASE)
 _QUARTER = re.compile(r"\b[Qq]([1-4])\b")
 _QUOTED = re.compile(r"\"([^\"]{4,300})\"")
 _WORDTOK = re.compile(r"[^\W\d_][\w'\u2019-]*", re.UNICODE)
@@ -554,9 +555,13 @@ def extract_quantities(text: str, lang: str, mask: list[tuple[int, int]]) -> lis
             temp_unit = dim.split(":", 1)[1]
             dim = "temp"
         year = None
-        if dim == "n" and re.fullmatch(r"(1[89]\d\d|20\d\d)", tok):
+        year_qty = False
+        if dim == "n" and scale == 1.0 and not m.group("sign") and re.fullmatch(r"(1[89]\d\d|20\d\d)", tok):
             year = int(tok)
+            year_qty = bool(_YEAR_QTY_PRE.search(text[:m.start()]))
         rec = {"raw": m.group(0).strip() + tail_text[:used], "dim": dim, "cands": vals, "year": year}
+        if year_qty:
+            rec["year_qty"] = True
         if temp_unit:
             rec["unit"] = temp_unit
         out.append(rec)
@@ -765,12 +770,14 @@ def _is_content(w: str) -> bool:
     return len(w) >= 3 and w[0].islower() and fold(w) not in _STOP
 
 
-def _scoped(text: str, lang: str) -> tuple[set[str], set[str]]:
-    """(negated, affirmed) stems of the lower-case content words. A word is negated when it is one of the next
-    content words after a negation word of the same clause: one word after a noun negator ("no dividend",
-    "bez zgody"), two after a verb negator ("did not pay a dividend", "nie zatwierdzil planu")."""
+def _scoped_detail(text: str, lang: str) -> tuple[set[str], set[str], set[str], list[tuple[str, str]]]:
+    """(negated, affirmed, noun_negated, verb_pairs) stems of the lower-case content words. A word is negated when
+    it is one of the next content words after a negation word of the same clause: one word after a noun negator
+    ("no dividend", "bez zgody"), two after a verb negator ("did not pay a dividend", "nie zatwierdzil planu")."""
     neg_s: set[str] = set()
     aff_s: set[str] = set()
+    noun_neg_s: set[str] = set()
+    verb_pairs: list[tuple[str, str]] = []
     for clause in _clauses(text):
         matches = list(re.finditer(r"[^\W\d_][\w'\u2019]*", clause, re.UNICODE))
         toks = [m.group(0) for m in matches]
@@ -782,18 +789,31 @@ def _scoped(text: str, lang: str) -> tuple[set[str], set[str]]:
         for i, t in enumerate(toks):
             if not is_neg[i]:
                 continue
-            need = 1 if fold(t).replace("'", "").replace("\u2019", "") in _NOUN_NEG else 2
+            is_noun = fold(t).replace("'", "").replace("\u2019", "") in _NOUN_NEG
+            need = 1 if is_noun else 2
+            picked: list[str] = []
             for j in range(i + 1, min(len(toks), i + 9)):
-                if _is_content(toks[j].strip("'\u2019")) and not is_neg[j]:
+                w = toks[j].strip("'\u2019")
+                if _is_content(w) and not is_neg[j]:
                     scope.add(j)
+                    picked.append(_stem(w))
                     need -= 1
                     if need == 0:
                         break
+            if is_noun and picked:
+                noun_neg_s.add(picked[0])
+            elif not is_noun and len(picked) == 2:
+                verb_pairs.append((picked[0], picked[1]))
         for i, t in enumerate(toks):
             w = t.strip("'\u2019")
             if not _is_content(w) or is_neg[i]:
                 continue
             (neg_s if i in scope else aff_s).add(_stem(w))
+    return neg_s, aff_s, noun_neg_s, verb_pairs
+
+
+def _scoped(text: str, lang: str) -> tuple[set[str], set[str]]:
+    neg_s, aff_s, _, _ = _scoped_detail(text, lang)
     return neg_s, aff_s
 
 
@@ -833,6 +853,8 @@ def check_anchors(sent_text: str, span_text: str, lang: str, min_overlap: float 
                 span_years_plain.add(int(v))
     # numbers
     for q in sa["quantities"]:
+        if q["year"] and not q.get("year_qty") and (q["year"] in span_year_set or q["year"] in span_years_plain):
+            continue
         hit = False
         for pq in pa["quantities"]:
             if pq["dim"] != q["dim"]:
@@ -877,13 +899,18 @@ def check_anchors(sent_text: str, span_text: str, lang: str, min_overlap: float 
     if sa["negations"] and not pa["negations"]:
         why.append(f"negation {sa['negations'][0]!r} is not in the span")
     else:
-        sneg, saff = _scoped(sent_text, lang)
-        pneg, paff = _scoped(span_text, lang)
+        sneg, saff, _, sverb_pairs = _scoped_detail(sent_text, lang)
+        pneg, paff, pnoun, _ = _scoped_detail(span_text, lang)
         clash = (sneg & (paff - pneg)) | (saff & (pneg - paff))
         if clash:
             why.append("negation differs from the span for: " + ", ".join(sorted(clash)[:4]))
-        elif sneg and not (sneg & pneg):
-            why.append("negation scope does not match the span for: " + ", ".join(sorted(sneg)[:4]))
+        else:
+            missing = sneg - pneg
+            for w1, w2 in sverb_pairs:
+                if w2 in pnoun:
+                    missing.discard(w1)
+            if missing:
+                why.append("negation scope does not match the span for: " + ", ".join(sorted(missing)[:4]))
     # on-topic check
     has_digits = bool(sa["quantities"] or sa["dates"] or sa["years"] or sa["times"])
     if min_overlap > 0 and not why and not has_digits:
