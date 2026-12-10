@@ -1406,7 +1406,7 @@ def test_a_private_address_is_never_handed_to_the_archive_or_the_proxy(url):
     net = FakeNet()
     r = mk(net, allow_third_party=("jina",))[0]
     for res in (r.archive_availability(url), r.archive_snapshot(url), r.web(url, archive_fallback=True, third_party="jina"), r.feed(url)):
-        assert res["status"] == "BAD_INPUT"
+        assert res["status"] == "REFUSED_BY_GUARD"
     assert net.calls == []
 
 

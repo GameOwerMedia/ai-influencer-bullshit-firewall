@@ -204,6 +204,15 @@ def _address_refused(ip) -> bool:
     return not ip.is_global or ip.is_multicast or ip.is_reserved or ip.is_unspecified
 
 
+class _HostRefusal(str):
+    """The reason text of an address the policy refuses, so a caller can answer REFUSED_BY_GUARD (as the fetcher does for the
+    same address) and not BAD_INPUT, which stays for a malformed address."""
+
+
+def _problem_code(why) -> str:
+    return REFUSED_BY_GUARD if isinstance(why, _HostRefusal) else BAD_INPUT
+
+
 def _host_problem(host: str) -> str | None:
     """Why a host that can be judged from its text alone must not be fetched, nor handed to a service that would fetch it for
     us (an archive, a reader proxy). The injected fetcher still resolves names and checks every address it connects to."""
@@ -211,11 +220,11 @@ def _host_problem(host: str) -> str | None:
         ip = ipaddress.ip_address(host)
     except ValueError:
         if _NUMERIC_HOST.match(host):
-            return f"{host!r} is a numeric form of an address"
+            return _HostRefusal(f"{host!r} is a numeric form of an address")
         if "." not in host or host.endswith(_LOCAL_SUFFIXES) or host == "localhost":
-            return f"{host!r} is a local name"
+            return _HostRefusal(f"{host!r} is a local name")
         return None
-    return f"{host} is not a public address" if _address_refused(ip) else None
+    return _HostRefusal(f"{host} is not a public address") if _address_refused(ip) else None
 
 
 def url_problem(url) -> str | None:
@@ -609,8 +618,8 @@ class Reach:
         run.attempts.append(att)
         why = url_problem(url)
         if why:
-            att.update(skipped=True, error_code=BAD_INPUT)
-            run.fail(BAD_INPUT, why)
+            att.update(skipped=True, error_code=_problem_code(why))
+            run.fail(_problem_code(why), why)
             return None
         if len(run.attempts) > MAX_REQUESTS_PER_CALL:
             att.update(skipped=True, error_code=UPSTREAM_BROKEN)
@@ -889,7 +898,7 @@ class Reach:
         run = _Run(self, "web", url)
         why = url_problem(url)
         if why:
-            return run.fail(BAD_INPUT, why).result()
+            return run.fail(_problem_code(why), why).result()
         if third_party is not None and third_party not in THIRD_PARTY_READERS:
             return run.fail(BAD_INPUT, f"unknown third-party reader {third_party!r}; known: {sorted(THIRD_PARTY_READERS)}").result()
         if third_party is not None and third_party not in self.allow_third_party:
@@ -1015,7 +1024,7 @@ class Reach:
         run = _Run(self, "feed", url)
         why = url_problem(url)
         if why:
-            return run.fail(BAD_INPUT, why).result()
+            return run.fail(_problem_code(why), why).result()
         resp = self._fetch_page(run, url, backend="direct", limit=MAX_BODY, same_host=True)
         if resp is None:
             return run.result()
@@ -1030,8 +1039,9 @@ class Reach:
             run.item("autodiscovery", {"candidates": [_s(c, 500) for c in cands]}, resp.url)
             if not cands:
                 return run.fail(NOT_FOUND, "the page advertises no RSS or Atom feed link; this does not prove it has no feed").result()
-            if url_problem(cands[0]):
-                return run.fail(BAD_INPUT, "the advertised feed address is not usable").result()
+            bad = url_problem(cands[0])
+            if bad:
+                return run.fail(_problem_code(bad), "the advertised feed address is not usable").result()
             resp = self._fetch_page(run, cands[0], backend="autodiscovered", limit=MAX_BODY, same_host=True)
             if resp is None:
                 return run.result()
@@ -1242,7 +1252,7 @@ class Reach:
         run = _Run(self, "archive.availability", url)
         why = url_problem(url)
         if why or (timestamp is not None and not re.fullmatch(r"\d{4,14}", timestamp)):
-            return run.fail(BAD_INPUT, why or "timestamp must be 4 to 14 digits (YYYY[MMDDhhmmss])").result()
+            return run.fail(_problem_code(why) if why else BAD_INPUT, why or "timestamp must be 4 to 14 digits (YYYY[MMDDhhmmss])").result()
         api = f"https://archive.org/wayback/available?url={_q(url)}" + (f"&timestamp={timestamp}" if timestamp else "")
         run.backend = "wayback-availability"
         resp = self._get(run, api, backend="wayback-availability", limit=200_000, status_map={404: UPSTREAM_BROKEN, 410: UPSTREAM_BROKEN})
@@ -1405,7 +1415,7 @@ class Reach:
         run = _Run(self, "activitypub", url)
         why = url_problem(url)
         if why or not url.startswith("https://"):
-            return run.fail(BAD_INPUT, why or "https only").result()
+            return run.fail(_problem_code(why) if why else BAD_INPUT, why or "https only").result()
         run.backend = "activitypub-unsigned"
         resp = self._get(run, url, backend="activitypub-unsigned", headers={"Accept": 'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams";q=0.9'})
         if resp is None:
