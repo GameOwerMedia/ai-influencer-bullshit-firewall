@@ -14,7 +14,9 @@ import http.client
 import ipaddress
 import os
 import socket
+import socketserver
 import stat
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -80,12 +82,12 @@ def address_problem(text: str) -> str | None:
     return None
 
 
-def resolve_public(host: str, port: int = 0) -> list[tuple]:
+def resolve_public(host: str, port: int = 0, *, resolver=None) -> list[tuple]:
     """getaddrinfo results for host, only when EVERY address is public. Raises RefusedAddress or OSError."""
     host = host.strip("[]")
     if not host:
         raise RefusedAddress("empty host")
-    infos = socket.getaddrinfo(host, port or 0, 0, socket.SOCK_STREAM)
+    infos = (resolver or socket.getaddrinfo)(host, port or 0, 0, socket.SOCK_STREAM)
     if not infos:
         raise OSError(f"{host}: no address")
     for info in infos:
@@ -95,15 +97,22 @@ def resolve_public(host: str, port: int = 0) -> list[tuple]:
     return infos
 
 
-def guarded_create_connection(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None) -> socket.socket:
+def guarded_create_connection(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None,
+                              *, resolver=None, connector=None) -> socket.socket:
     """socket.create_connection that connects only to addresses that passed address_problem.
     It resolves once and connects to those same addresses, so a DNS answer cannot change in between."""
     host, port = address
     if port not in ALLOWED_PORTS and not ALLOW_NON_PUBLIC:
         raise RefusedAddress(f"port {port} is not allowed (80 and 443 only)")
-    infos = resolve_public(host, port)
+    infos = resolve_public(host, port, resolver=resolver)
     last: OSError | None = None
     for family, socktype, proto, _canon, sockaddr in infos:
+        if connector is not None:
+            try:
+                return connector(family, socktype, proto, sockaddr, timeout)
+            except OSError as e:
+                last = e
+                continue
         sock = socket.socket(family, socktype, proto)
         try:
             if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
@@ -205,6 +214,128 @@ def guarded_opener(*handlers) -> urllib.request.OpenerDirector:
     Proxy variables are ignored on purpose: through a proxy the address that is dialled is the proxy's,
     so the guard could not see where the request really goes."""
     return urllib.request.build_opener(urllib.request.ProxyHandler({}), _GuardedHTTPHandler(), _GuardedHTTPSHandler(), *handlers)
+
+
+_PROXY_MAX_HEADER = 65536
+_PROXY_IDLE_TIMEOUT = 120
+
+
+def _proxy_reply(sock: socket.socket, code: int, text: str) -> None:
+    body = f"{text}\n".encode("utf-8")
+    head = (f"HTTP/1.1 {code} {text[:40]}\r\nContent-Type: text/plain\r\n"
+            f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode("ascii", "replace")
+    sock.sendall(head + body)
+
+
+def _proxy_pipe(src: socket.socket, dst: socket.socket) -> None:
+    try:
+        while True:
+            data = src.recv(65536)
+            if not data:
+                break
+            dst.sendall(data)
+    except OSError:
+        pass
+    finally:
+        for s in (src, dst):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+
+class _GuardProxyHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        server = self.server
+        client = self.request
+        client.settimeout(_PROXY_IDLE_TIMEOUT)
+        buf = b""
+        try:
+            while b"\r\n\r\n" not in buf and len(buf) < _PROXY_MAX_HEADER:
+                chunk = client.recv(4096)
+                if not chunk:
+                    return
+                buf += chunk
+            if b"\r\n\r\n" not in buf:
+                server.refused.append("oversized proxy header")
+                return _proxy_reply(client, 431, "proxy header too large")
+            line = buf.split(b"\r\n", 1)[0].decode("latin-1")
+            parts = line.split()
+            if len(parts) != 3 or parts[0].upper() != "CONNECT":
+                server.refused.append(f"not CONNECT: {line[:80]}")
+                return _proxy_reply(client, 403, "only HTTPS tunnels (CONNECT) are allowed through the AIBF host guard")
+            host, sep, port_s = parts[1].rpartition(":")
+            if (not sep or not host or not port_s.isdigit()
+                    or any(c in host for c in "/?@#\\") or any(ord(c) < 33 or ord(c) == 127 for c in host)):
+                server.refused.append(f"bad target: {parts[1][:80]}")
+                return _proxy_reply(client, 403, "invalid CONNECT target")
+            port = int(port_s)
+            if port not in ALLOWED_PORTS and not ALLOW_NON_PUBLIC:
+                server.refused.append(f"port: {parts[1][:80]}")
+                return _proxy_reply(client, 403, f"port {port} is not allowed (80 and 443 only)")
+            why = url_syntax_problem(f"https://{host}:{port}/")
+            if why:
+                server.refused.append(f"{host}: {why}")
+                return _proxy_reply(client, 403, "refused: " + why[:120])
+            try:
+                upstream = guarded_create_connection((host, port), timeout=30,
+                                                     resolver=server.resolver, connector=server.connector)
+            except RefusedAddress as e:
+                server.refused.append(f"{host}: {e}")
+                return _proxy_reply(client, 403, "refused: " + str(e)[:120])
+            except OSError:
+                return _proxy_reply(client, 502, "cannot connect")
+            server.allowed.append(f"{host}:{port}")
+            try:
+                upstream.settimeout(_PROXY_IDLE_TIMEOUT)
+                client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                rest = buf.split(b"\r\n\r\n", 1)[1]
+                if rest:
+                    upstream.sendall(rest)
+                t = threading.Thread(target=_proxy_pipe, args=(client, upstream), daemon=True)
+                t.start()
+                _proxy_pipe(upstream, client)
+                t.join(5)
+            finally:
+                upstream.close()
+        except OSError:
+            pass
+
+
+class GuardedProxy:
+    """Loopback CONNECT proxy on 127.0.0.1 for out-of-process and browser fetchers (yt-dlp, Scrapling, Lightpanda).
+    Every target goes through url_syntax_problem and guarded_create_connection (one DNS lookup, public addresses on
+    ports 80 and 443 only, connected to the checked address), so redirects and DNS rebinding cannot reach internal
+    hosts. Plain HTTP proxy requests and all other ports are refused with 403. Closed on context exit."""
+
+    def __init__(self, resolver=None, connector=None):
+        self.resolver, self.connector = resolver, connector
+        self.refused: list[str] = []
+        self.allowed: list[str] = []
+        self._srv: socketserver.ThreadingTCPServer | None = None
+        self._thread: threading.Thread | None = None
+
+    def __enter__(self) -> GuardedProxy:
+        srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _GuardProxyHandler)
+        srv.daemon_threads = True
+        srv.resolver, srv.connector = self.resolver, self.connector
+        srv.refused, srv.allowed = self.refused, self.allowed
+        self._srv = srv
+        self._thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+        self._thread.start()
+        return self
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self._srv.server_address[1]}"
+
+    def __exit__(self, *exc):
+        if self._srv is not None:
+            self._srv.shutdown()
+            self._srv.server_close()
+        if self._thread is not None:
+            self._thread.join(5)
+        return False
 
 
 # ------------------------------------------------------------------ tools and links

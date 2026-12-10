@@ -389,3 +389,134 @@ def test_research_default_fetcher_is_the_shared_policy_not_a_second_guard(S, mon
     for bad in ("http://127.0.0.1:9/", "http://169.254.169.254/", "http://[::ffff:127.0.0.1]/", "http://example.com:8080/"):
         with pytest.raises(cr.FetchRefused):
             cr.guarded_get(bad)
+
+
+# ------------------------------------------------------------------ loopback guard proxy (yt-dlp, browsers)
+
+def _proxy_raw(proxy_url: str, payload: bytes) -> bytes:
+    import urllib.parse
+    u = urllib.parse.urlsplit(proxy_url)
+    with socket.create_connection((u.hostname, u.port), timeout=5) as s:
+        s.sendall(payload)
+        chunks = []
+        while True:
+            data = s.recv(4096)
+            if not data:
+                break
+            chunks.append(data)
+    return b"".join(chunks)
+
+
+def test_guarded_proxy_refuses_internal_targets_plain_http_and_odd_ports(S):
+    """GuardedProxy refuses 169.254.169.254, CGNAT, NAT64, localhost, loopback-resolving names, plain HTTP and odd
+    ports with 403, never dials them, and closes its listening socket on context exit."""
+    dialled = []
+
+    def resolver(host, port, *a, **k):
+        ip = "127.0.0.1" if host == "internal.example.com" else PUBLIC_TEST_ADDRESS
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))]
+
+    def connector(family, socktype, proto, sockaddr, timeout):
+        dialled.append(sockaddr)
+        raise AssertionError(f"must not dial refused target {sockaddr}")
+
+    with S.GuardedProxy(resolver=resolver, connector=connector) as guard:
+        port = int(guard.url.rsplit(":", 1)[1])
+        cases = [
+            b"CONNECT 169.254.169.254:443 HTTP/1.1\r\nHost: 169.254.169.254:443\r\n\r\n",
+            b"CONNECT 100.64.0.1:443 HTTP/1.1\r\nHost: 100.64.0.1:443\r\n\r\n",
+            b"CONNECT [64:ff9b::7f00:1]:443 HTTP/1.1\r\nHost: [64:ff9b::7f00:1]:443\r\n\r\n",
+            b"CONNECT localhost:443 HTTP/1.1\r\nHost: localhost:443\r\n\r\n",
+            b"CONNECT 127.0.0.1:443 HTTP/1.1\r\nHost: 127.0.0.1:443\r\n\r\n",
+            b"CONNECT internal.example.com:443 HTTP/1.1\r\nHost: internal.example.com:443\r\n\r\n",
+            b"GET http://169.254.169.254/latest/meta-data/ HTTP/1.1\r\nHost: 169.254.169.254\r\n\r\n",
+            b"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n",
+            b"CONNECT example.com:22 HTTP/1.1\r\nHost: example.com:22\r\n\r\n",
+            b"CONNECT example.com:8080 HTTP/1.1\r\nHost: example.com:8080\r\n\r\n",
+        ]
+        for req in cases:
+            resp = _proxy_raw(guard.url, req)
+            assert resp.startswith(b"HTTP/1.1 403 "), (req, resp)
+        assert dialled == []
+        assert len(guard.refused) == len(cases)
+        assert guard.allowed == []
+    with pytest.raises(OSError):
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            pass
+
+
+def test_guarded_proxy_allows_public_and_blocks_redirect_and_rebinding(S, local_server):
+    """Hop 1 resolves once (closing the DNS-rebinding window) and tunnels to the checked public address; a redirect
+    to 169.254.169.254 on hop 2 is refused with 403 and never dialled."""
+    import urllib.parse
+    srv_port, rec = local_server
+    rec.redirect_to = "https://169.254.169.254/latest/meta-data/"
+    answers = iter([PUBLIC_TEST_ADDRESS, "127.0.0.1", "127.0.0.1"])
+    lookups = []
+    dialled = []
+
+    def resolver(host, port, *a, **k):
+        lookups.append(host)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (next(answers), port))]
+
+    def connector(family, socktype, proto, sockaddr, timeout):
+        dialled.append(sockaddr)
+        return socket.create_connection(("127.0.0.1", srv_port), timeout=5)
+
+    with S.GuardedProxy(resolver=resolver, connector=connector) as guard:
+        u = urllib.parse.urlsplit(guard.url)
+        with socket.create_connection((u.hostname, u.port), timeout=5) as s:
+            s.sendall(b"CONNECT front.example.com:443 HTTP/1.1\r\nHost: front.example.com:443\r\n\r\n")
+            head = b""
+            while b"\r\n\r\n" not in head:
+                head += s.recv(4096)
+            assert head.startswith(b"HTTP/1.1 200 ")
+            s.sendall(b"GET /start HTTP/1.1\r\nHost: front.example.com\r\nConnection: close\r\n\r\n")
+            body = b""
+            while True:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                body += chunk
+        assert b"302" in body and b"169.254.169.254" in body
+        assert lookups == ["front.example.com"]
+        assert dialled == [(PUBLIC_TEST_ADDRESS, 443)]
+        assert guard.allowed == ["front.example.com:443"]
+        hop2 = _proxy_raw(guard.url, b"CONNECT 169.254.169.254:443 HTTP/1.1\r\nHost: 169.254.169.254:443\r\n\r\n")
+        assert hop2.startswith(b"HTTP/1.1 403 ")
+        assert dialled == [(PUBLIC_TEST_ADDRESS, 443)]
+        assert any("169.254.169.254" in r for r in guard.refused)
+        proxy_port = u.port
+    with pytest.raises(OSError):
+        with socket.create_connection(("127.0.0.1", proxy_port), timeout=1):
+            pass
+
+
+def test_clip_and_ytdlp_use_guarded_proxy_and_report_refusal(T, aibf, tmp_path, monkeypatch):
+    """clip() and ytdlp_json() pass --proxy pointing at GuardedProxy, turn a guard refusal into REFUSED, and close
+    the proxy once yt-dlp exits."""
+    monkeypatch.setattr(aibf, "have_module", lambda n: True)
+    seen_ports = []
+
+    def fake_run(cmd, timeout=900, cwd=None, env=None):
+        assert "--proxy" in cmd
+        proxy_url = cmd[cmd.index("--proxy") + 1]
+        assert proxy_url.startswith("http://127.0.0.1:")
+        seen_ports.append(int(proxy_url.rsplit(":", 1)[1]))
+        resp = _proxy_raw(proxy_url, b"CONNECT 169.254.169.254:443 HTTP/1.1\r\nHost: 169.254.169.254:443\r\n\r\n")
+        assert resp.startswith(b"HTTP/1.1 403 ")
+        return 1, "", "ERROR: tunnel connection failed: 403"
+
+    monkeypatch.setattr(T, "_run", fake_run)
+    r = T.clip("https://social.example/v/1", tmp_path / "c")
+    assert r["status"] == "REFUSED" and any("169.254.169.254" in x for x in r["refused_by_guard"])
+    with pytest.raises(OSError):
+        with socket.create_connection(("127.0.0.1", seen_ports[-1]), timeout=1):
+            pass
+
+    monkeypatch.setattr(aibf, "run", fake_run)
+    meta, err = aibf.ytdlp_json("https://social.example/v/1")
+    assert meta is None and "refused by host guard" in err and "169.254.169.254" in err
+    with pytest.raises(OSError):
+        with socket.create_connection(("127.0.0.1", seen_ports[-1]), timeout=1):
+            pass

@@ -94,14 +94,14 @@ def test_a_relative_path_or_a_program_in_the_current_directory_is_never_run(T, t
         shim.chmod(0o755)
         monkeypatch.setenv("AIBF_PAGE_TEXT_CMD", str(shim))
         assert T._external_argv("AIBF_PAGE_TEXT_CMD") is None, ext
-    env_script = _script(tmp_path, "import json, os, sys\nprint(json.dumps({'text': os.environ.get('GH_TOKEN', 'NONE') + ':' + os.environ.get('OPENAI_API_KEY', 'NONE') + ':' + sys.argv[1]}))\n", "envcheck.py")
+    env_script = _script(tmp_path, "import json, os, sys\nprint(json.dumps({'text': os.environ.get('GH_TOKEN', 'NONE') + ':' + os.environ.get('OPENAI_API_KEY', 'NONE') + ':' + os.environ.get('HTTPS_PROXY', 'NONE') + ':' + sys.argv[1]}))\n", "envcheck.py")
     monkeypatch.setenv("AIBF_PAGE_TEXT_CMD", str(env_script))
     monkeypatch.setenv("GH_TOKEN", "secret-gh-token")
     monkeypatch.setenv("OPENAI_API_KEY", "secret-openai-key")
     assert T._external_argv("AIBF_PAGE_TEXT_CMD") == [sys.executable, "-I", str(env_script)]
     r_env = T.fetch_command("https://social.example/p?x=%GH_TOKEN%&whoami")
     assert r_env["ok"] and "secret-gh-token" not in r_env["text"] and "secret-openai-key" not in r_env["text"]
-    assert r_env["text"].startswith("NONE:NONE:")
+    assert r_env["text"].startswith("NONE:NONE:http://127.0.0.1:")
     assert not marker.exists()
 
 

@@ -128,10 +128,13 @@ _EXTERNAL_ENV_ALLOW = frozenset({
 })
 
 
-def _external_env() -> dict[str, str]:
+def _external_env(proxy_url: str | None = None) -> dict[str, str]:
     """Minimal environment for user-configured external fetchers: omits API keys, tokens and other secrets."""
     env = {k: v for k, v in os.environ.items() if k.upper() in _EXTERNAL_ENV_ALLOW}
     env.update({"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
+    if proxy_url:
+        for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+            env[k] = proxy_url
     return env
 
 
@@ -192,9 +195,9 @@ def _run(cmd, timeout=90):
 _DEFAULT_RUN = _run
 
 
-def _run_external(cmd, timeout=120):
+def _run_external(cmd, timeout=120, proxy_url: str | None = None):
     if _run is _DEFAULT_RUN:
-        return E.run(cmd, timeout=timeout, env=_external_env())
+        return E.run(cmd, timeout=timeout, env=_external_env(proxy_url))
     return _run(cmd, timeout)
 
 
@@ -207,8 +210,12 @@ def fetch_command(url: str) -> dict:
     argv = _external_argv(PAGE_TEXT_CMD)
     if argv is None:
         return {"ok": False, "backend": "command", "error": f"no page-text command (set {PAGE_TEXT_CMD} to an absolute path or a program on PATH)"}
-    code, out, err = _run_external([*argv, url], 120)
+    with E.SAFE.GuardedProxy() as guard:
+        code, out, err = _run_external([*argv, url], 120, proxy_url=guard.url)
+        refused = list(guard.refused)
     text = out.strip()
+    if refused and (code != 0 or not text):
+        return {"ok": False, "backend": "command", "error": "refused by host guard: " + "; ".join(refused[:3])}
     if code != 0 or not text:
         return {"ok": False, "backend": "command", "error": (err or "no text").strip()[-300:]}
     if text.startswith("{"):
@@ -441,6 +448,12 @@ def fetch_lightpanda(url: str) -> dict:
                 if ((st.get("result") or {}).get("result") or {}).get("value") == "complete":
                     break
                 time.sleep(0.5)
+            loc_res = call("Runtime.evaluate", {"expression": "window.location.href", "returnByValue": True}, session=sid)
+            final_url = (((loc_res.get("result") or {}).get("result") or {}).get("value")) or ""
+            if isinstance(final_url, str) and final_url and final_url != "about:blank":
+                why_final = E.fetch_refusal(final_url)
+                if why_final:
+                    return {"ok": False, "backend": "lightpanda", "error": f"cdp redirect refused: {why_final}"}
             res = call("Runtime.evaluate", {"expression": "document.documentElement.outerHTML", "returnByValue": True}, session=sid)
             raw = (((res.get("result") or {}).get("result") or {}).get("value")) or ""
             text, meta = html_to_text(raw)
@@ -453,7 +466,11 @@ def fetch_lightpanda(url: str) -> dict:
     exe = _which("lightpanda")
     if not exe:
         return {"ok": False, "backend": "lightpanda", "error": "lightpanda not installed"}
-    code, out, err = _run([exe, "fetch", "--dump", "markdown", url], 90)
+    with E.SAFE.GuardedProxy() as guard:
+        code, out, err = _run([exe, "fetch", "--http_proxy", guard.url, "--dump", "markdown", url], 90)
+        refused = list(guard.refused)
+    if refused and (code != 0 or not out.strip()):
+        return {"ok": False, "backend": "lightpanda", "error": "refused by host guard: " + "; ".join(refused[:3])}
     if code != 0 or not out.strip():
         return {"ok": False, "backend": "lightpanda", "error": (err or "no output").strip()[-300:]}
     return {"ok": True, "backend": "lightpanda", "text": out.strip(), "meta": {}, "via": "cli"}
@@ -468,26 +485,30 @@ def fetch_scrapling(url: str) -> dict:
         from scrapling.fetchers import Fetcher
     except Exception as e:
         return {"ok": False, "backend": "scrapling", "error": f"scrapling not installed ({type(e).__name__})"}
+    refused: list[str] = []
     try:
-        cur, page = url, None
-        for hop in range(6):
-            why = E.fetch_refusal(cur)
-            if why:
-                return {"ok": False, "backend": "scrapling", "error": f"refused: {why}"}
-            try:
-                page = Fetcher.get(cur, stealthy_headers=False, timeout=30, follow_redirects=False)
-            except TypeError:
-                page = Fetcher.get(cur, stealthy_headers=False, timeout=30)
+        with E.SAFE.GuardedProxy() as guard:
+            refused = guard.refused
+            cur, page = url, None
+            for hop in range(6):
+                why = E.fetch_refusal(cur)
+                if why:
+                    return {"ok": False, "backend": "scrapling", "error": f"refused: {why}"}
+                try:
+                    page = Fetcher.get(cur, stealthy_headers=False, timeout=30, follow_redirects=False, proxy=guard.url)
+                except TypeError:
+                    return {"ok": False, "backend": "scrapling", "error": "scrapling too old for guarded proxy and redirects"}
+                if guard.refused:
+                    return {"ok": False, "backend": "scrapling", "error": "refused by host guard: " + "; ".join(guard.refused[:3])}
+                status = getattr(page, "status", None)
+                hdrs = getattr(page, "headers", None) or {}
+                loc = (hdrs.get("location") or hdrs.get("Location")) if hasattr(hdrs, "get") else None
+                if status in (301, 302, 303, 307, 308) and loc:
+                    if hop == 5:
+                        return {"ok": False, "backend": "scrapling", "error": "too many redirects"}
+                    cur = urllib.parse.urljoin(cur, str(loc))
+                    continue
                 break
-            status = getattr(page, "status", None)
-            hdrs = getattr(page, "headers", None) or {}
-            loc = (hdrs.get("location") or hdrs.get("Location")) if hasattr(hdrs, "get") else None
-            if status in (301, 302, 303, 307, 308) and loc:
-                if hop == 5:
-                    return {"ok": False, "backend": "scrapling", "error": "too many redirects"}
-                cur = urllib.parse.urljoin(cur, str(loc))
-                continue
-            break
         raw = getattr(page, "html_content", None) or str(getattr(page, "body", "") or "")
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8", "replace")
@@ -495,6 +516,8 @@ def fetch_scrapling(url: str) -> dict:
         text, meta = html_to_text(raw)
         return {"ok": bool(text or meta), "backend": "scrapling", "text": text, "meta": meta, "status": status}
     except Exception as e:
+        if refused:
+            return {"ok": False, "backend": "scrapling", "error": "refused by host guard: " + "; ".join(refused[:3])}
         return {"ok": False, "backend": "scrapling", "error": f"{type(e).__name__}: {e}"[:300]}
 
 
@@ -508,18 +531,28 @@ def fetch_scrapling_stealth(url: str) -> dict:
         from scrapling.fetchers import StealthyFetcher
     except Exception as e:
         return {"ok": False, "backend": "stealth", "error": f"scrapling not installed ({type(e).__name__}); pip install scrapling[fetchers] then scrapling install"}
+    refused: list[str] = []
     try:
-        try:
-            page = StealthyFetcher.fetch(url, headless=True, solve_cloudflare=True, network_idle=True)
-        except TypeError:
-            page = StealthyFetcher.fetch(url, headless=True)
+        with E.SAFE.GuardedProxy() as guard:
+            refused = guard.refused
+            try:
+                page = StealthyFetcher.fetch(url, headless=True, solve_cloudflare=True, network_idle=True, proxy=guard.url)
+            except TypeError:
+                try:
+                    page = StealthyFetcher.fetch(url, headless=True, proxy=guard.url)
+                except TypeError:
+                    return {"ok": False, "backend": "stealth", "error": "scrapling too old for guarded proxy"}
         raw = getattr(page, "html_content", None) or str(getattr(page, "body", "") or "")
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8", "replace")
         status = getattr(page, "status", None)
         text, meta = html_to_text(raw)
+        if refused and (not (text or meta) or status == 403):
+            return {"ok": False, "backend": "stealth", "error": "refused by host guard: " + "; ".join(refused[:3])}
         return {"ok": bool(text or meta), "backend": "stealth", "text": text, "meta": meta, "status": status}
     except Exception as e:
+        if refused:
+            return {"ok": False, "backend": "stealth", "error": "refused by host guard: " + "; ".join(refused[:3])}
         return {"ok": False, "backend": "stealth", "error": f"{type(e).__name__}: {e}"[:300]}
 
 
@@ -614,11 +647,18 @@ def clip(source: str, out_dir: Path, caption: str | None = None) -> dict:
     if not E.have_module("yt_dlp"):
         return {"status": "NO_YTDLP", "hint": "pip install yt-dlp", "caption_fallback": caption}
     out = out_dir / "clip.%(ext)s"
-    code, so, err = _run(E.ytdlp_cmd("-f", "bv*[height<=720]+ba/b[height<=720]/bv*+ba/b", "--merge-output-format", "mp4",
-                                     "--max-filesize", E.MAX_VIDEO_SIZE, "--no-playlist",
-                                     "--write-subs", "--write-auto-subs", "--sub-langs", "en.*,en", "--sub-format", "vtt/srt/best",
-                                     "--write-info-json", "-o", str(out), url=source), 900)
+    with E.SAFE.GuardedProxy() as guard:
+        code, so, err = _run(E.ytdlp_cmd("--proxy", guard.url,
+                                         "-f", "bv*[height<=720]+ba/b[height<=720]/bv*+ba/b", "--merge-output-format", "mp4",
+                                         "--max-filesize", E.MAX_VIDEO_SIZE, "--no-playlist",
+                                         "--write-subs", "--write-auto-subs", "--sub-langs", "en.*,en", "--sub-format", "vtt/srt/best",
+                                         "--write-info-json", "-o", str(out), url=source), 900)
+        refused = list(guard.refused)
     vids = sorted(p for p in out_dir.glob("clip.*") if p.suffix.lower() in VIDEO_EXT)
+    if refused and (code != 0 or not vids):
+        return {"status": "REFUSED", "refused_by_guard": refused[:5],
+                "note": "a connection yt-dlp tried to make was refused by the host guard: " + "; ".join(refused[:3]),
+                "caption_fallback": caption}
     info = {}
     ij = out_dir / "clip.info.json"
     if ij.exists():
@@ -1667,15 +1707,25 @@ def shots_scrapling(url: str, out_dir: Path, interval: float, max_seconds: float
         holder.update(capture_page(page, out_dir, interval, max_seconds))
         return page
 
+    refused: list[str] = []
     try:
-        try:
-            Fetch.fetch(url, headless=True, network_idle=True, page_action=action,
-                        timeout=int((max_seconds + 30) * 1000), **extra)
-        except TypeError:
-            Fetch.fetch(url, headless=True, page_action=action, **extra)
+        with E.SAFE.GuardedProxy() as guard:
+            refused = guard.refused
+            try:
+                Fetch.fetch(url, headless=True, network_idle=True, page_action=action,
+                            timeout=int((max_seconds + 30) * 1000), proxy=guard.url, **extra)
+            except TypeError:
+                try:
+                    Fetch.fetch(url, headless=True, page_action=action, proxy=guard.url, **extra)
+                except TypeError:
+                    return {"ok": False, "backend": name, "error": "scrapling too old for guarded proxy"}
     except Exception as e:
+        if refused:
+            return {"ok": False, "backend": name, "error": "refused by host guard: " + "; ".join(refused[:3])}
         return {"ok": False, "backend": name, "error": f"{type(e).__name__}: {e}"[:300]}
     if not holder:
+        if refused:
+            return {"ok": False, "backend": name, "error": "refused by host guard: " + "; ".join(refused[:3])}
         return {"ok": False, "backend": name, "error": "the page action did not run"}
     return dict(holder, ok=True, backend=name)
 
@@ -1695,7 +1745,11 @@ def shots_command(url: str, out_dir: Path) -> dict:
         return {"ok": True, "backend": "command", "blocked": wall, "full_page": None, "element_shots": [], "video": False, "notes": []}
     out_dir.mkdir(parents=True, exist_ok=True)
     full = out_dir / "page_full.png"
-    code, _, err = _run_external([*argv, url, str(full)], 120)
+    with E.SAFE.GuardedProxy() as guard:
+        code, _, err = _run_external([*argv, url, str(full)], 120, proxy_url=guard.url)
+        refused = list(guard.refused)
+    if refused and (code != 0 or not full.exists()):
+        return {"ok": False, "backend": "command", "error": "refused by host guard: " + "; ".join(refused[:3])}
     if code != 0 or not full.exists():
         return {"ok": False, "backend": "command", "error": (err or "no screenshot").strip()[-300:]}
     return {"ok": True, "backend": "command", "full_page": full.as_posix(), "element_shots": [], "video": False,

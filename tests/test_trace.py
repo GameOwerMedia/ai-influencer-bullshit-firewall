@@ -119,6 +119,7 @@ def test_backend_forced_and_all_blocked(T, monkeypatch):
         srv.shutdown()
         srv.server_close()
     seen = []
+    seen_kw = []
 
     class _FakeResp:
         def __init__(self, status, headers=None, html_content=""):
@@ -128,6 +129,7 @@ def test_backend_forced_and_all_blocked(T, monkeypatch):
         @staticmethod
         def get(url, **kw):
             seen.append(url)
+            seen_kw.append(kw)
             return _FakeResp(302, {"Location": "http://127.0.0.1/secret"})
 
     smod = types.ModuleType("scrapling.fetchers")
@@ -138,6 +140,27 @@ def test_backend_forced_and_all_blocked(T, monkeypatch):
     monkeypatch.setitem(sys.modules, "scrapling.fetchers", smod)
     r_sc = T.fetch_scrapling("https://social.example/start")
     assert not r_sc["ok"] and "refused" in r_sc["error"].lower() and seen == ["https://social.example/start"]
+    assert seen_kw[0].get("follow_redirects") is False and str(seen_kw[0].get("proxy", "")).startswith("http://127.0.0.1:")
+    # Older Scrapling that rejects follow_redirects / proxy must fail closed, never fall back unguarded.
+    old_calls = []
+
+    class _OldFetcher:
+        @staticmethod
+        def get(url, stealthy_headers=False, timeout=30):
+            old_calls.append(url)
+            return _FakeResp(200, {}, "should never be called")
+
+    smod.Fetcher = _OldFetcher
+    r_old = T.fetch_scrapling("https://social.example/start")
+    assert not r_old["ok"] and "too old" in r_old["error"].lower() and old_calls == []
+    # Lightpanda CLI receives --http_proxy pointing at the loopback guard proxy.
+    monkeypatch.delenv("LIGHTPANDA_CDP", raising=False)
+    monkeypatch.setattr(T, "_which", lambda n: "/usr/bin/lightpanda" if n == "lightpanda" else None)
+    lp_cmds = []
+    monkeypatch.setattr(T, "_run", lambda cmd, timeout=90: lp_cmds.append(cmd) or (0, "public page text from lightpanda", ""))
+    r_lp = T.fetch_lightpanda("https://social.example/p/1")
+    assert r_lp["ok"] and "--http_proxy" in lp_cmds[0]
+    assert lp_cmds[0][lp_cmds[0].index("--http_proxy") + 1].startswith("http://127.0.0.1:")
 
 
 def test_auto_skips_missing_backends(T, monkeypatch):
@@ -161,10 +184,11 @@ def test_plain_scrapling_has_no_stealth():
         if name not in ("fetch_scrapling_stealth", "shots_scrapling"):
             code = chr(10).join(l for l in seg.splitlines() if not l.strip().startswith(("#", '"""')))
             assert "StealthyFetcher.fetch" not in code and "import StealthyFetcher" not in code, name
-    # no cookie or session handling anywhere near the fetch backends
+    # no cookie or session handling anywhere near the fetch backends (only the local loopback GuardedProxy)
     stealth_seg = ast.get_source_segment(src, funcs["fetch_scrapling_stealth"])
-    for bad in ("cookies=", "user_data_dir", "storage_state", "proxy"):
+    for bad in ("cookies=", "user_data_dir", "storage_state"):
         assert bad not in stealth_seg
+    assert "GuardedProxy" in stealth_seg
 
 
 def test_stealth_off_by_default(T, monkeypatch):
@@ -265,7 +289,16 @@ def test_stealth_fetcher_call_is_plain_scrapling_api(T, monkeypatch):
     r = T.fetch_scrapling_stealth("https://social.example/p/1")
     assert r["ok"] and r["backend"] == "stealth" and "magic-prompt" in r["meta"]["og:description"]
     assert seen["kw"].get("solve_cloudflare") is True
-    assert not ({"cookies", "proxy", "user_data_dir", "storage_state"} & set(seen["kw"]))
+    assert not ({"cookies", "user_data_dir", "storage_state"} & set(seen["kw"]))
+    assert str(seen["kw"].get("proxy", "")).startswith("http://127.0.0.1:")
+    # Older StealthyFetcher that rejects proxy must fail closed.
+    class _OldStealth:
+        @staticmethod
+        def fetch(url, headless=True):
+            return FakePage()
+    mod.StealthyFetcher = _OldStealth
+    r_old = T.fetch_scrapling_stealth("https://social.example/p/1")
+    assert not r_old["ok"] and "too old" in r_old["error"].lower()
 
 
 def test_clues(T):
@@ -542,7 +575,8 @@ def test_shots_use_dynamic_fetcher_not_stealth_by_default(T, tmp_path, monkeypat
     assert r["status"] == "OK" and r["backend"] == "scrapling" and r["stealth"] is False
     assert [c[0] for c in calls] == ["dynamic"]
     kw = calls[0][2]
-    assert kw["headless"] is True and not ({"cookies", "proxy", "user_data_dir", "storage_state", "solve_cloudflare"} & set(kw))
+    assert kw["headless"] is True and not ({"cookies", "user_data_dir", "storage_state", "solve_cloudflare"} & set(kw))
+    assert str(kw.get("proxy", "")).startswith("http://127.0.0.1:")
     assert r["full_page"] and len(r["element_shots"]) == 3 and len(r["files"]) == 4
 
 

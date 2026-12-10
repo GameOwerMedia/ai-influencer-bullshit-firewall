@@ -446,14 +446,19 @@ def ytdlp_json(url: str, comments: bool = True) -> tuple[dict | None, str]:
     why = fetch_refusal(url)
     if why:
         return None, f"refused: {why}"
-    opts = ["-J", "--ignore-no-formats-error", "--no-playlist" if platform(url) == "youtube" else "--yes-playlist"]
-    if comments:
-        # Authors often drop the real link in a reply or pinned comment, and commenters name the repo.
-        opts += ["--get-comments", "--extractor-args", "youtube:max_comments=200,all,20,5"]
-    try:
-        code, out, err = run(ytdlp_cmd(*opts, url=url), timeout=240)
-    except subprocess.TimeoutExpired:
-        code, out, err = 1, "", "timeout"
+    with SAFE.GuardedProxy() as guard:
+        opts = ["--proxy", guard.url, "-J", "--ignore-no-formats-error",
+                "--no-playlist" if platform(url) == "youtube" else "--yes-playlist"]
+        if comments:
+            # Authors often drop the real link in a reply or pinned comment, and commenters name the repo.
+            opts += ["--get-comments", "--extractor-args", "youtube:max_comments=200,all,20,5"]
+        try:
+            code, out, err = run(ytdlp_cmd(*opts, url=url), timeout=240)
+        except subprocess.TimeoutExpired:
+            code, out, err = 1, "", "timeout"
+        refused = list(guard.refused)
+    if refused and (code != 0 or not out.strip()):
+        return None, "refused by host guard: " + "; ".join(refused[:3])
     if (code != 0 or not out.strip()) and comments:
         return ytdlp_json(url, comments=False)
     if code != 0 or not out.strip():
@@ -534,9 +539,10 @@ def get_video(url: str, d: Path, max_h: int, item: int | None = None) -> Path | 
     d.mkdir(parents=True, exist_ok=True)
     out = d / "video.%(ext)s"
     pick = ["--yes-playlist", "--playlist-items", str(item)] if item else ["--no-playlist"]
-    run(ytdlp_cmd(*pick, "-f", f"bv*[height<={max_h}]+ba/b[height<={max_h}]/bv*+ba/b",
-                  "--merge-output-format", "mp4", "--max-filesize", MAX_VIDEO_SIZE, "-o", str(out), url=url),
-        timeout=1200)
+    with SAFE.GuardedProxy() as guard:
+        run(ytdlp_cmd("--proxy", guard.url, *pick, "-f", f"bv*[height<={max_h}]+ba/b[height<={max_h}]/bv*+ba/b",
+                      "--merge-output-format", "mp4", "--max-filesize", MAX_VIDEO_SIZE, "-o", str(out), url=url),
+            timeout=1200)
     vids = sorted(p for p in d.glob("video.*") if p.suffix in (".mp4", ".webm", ".mkv"))
     return vids[0] if vids else None
 
