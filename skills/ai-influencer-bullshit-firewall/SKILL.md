@@ -190,9 +190,9 @@ post, or before you show any written note or verdict that states facts. Everythi
    Quote a span that contains the name the sentence uses. The gate compares proper names word by word: a correct sentence "The Eiffel Tower is 330
    metres tall" is UNSUPPORTED when its span says "The tower is 330 metres tall", because "Eiffel" is not in the span. Pick the passage that names the
    thing, or write the sentence with the words the passage uses.
-6. **Write the note** with a `[S#:e#]` citation after every factual sentence. Put opinion, advice and summary sentences under a line that says `[opinion]`.
+6. **Write the note** with a `[S#:e#]` citation after every factual sentence. Put opinion, advice and summary sentences under a line that says `[opinion]` or `[summary]`; a sentence with no citation, number, date, name or tag is otherwise not checked.
    A sentence about a number, a date or a name needs a quote that contains it.
-7. **Run the gate before you show anything.** `gate check --run <folder> --report note.md` marks the sentences it cannot support as `[UNSUPPORTED ...]`;
+7. **Run the gate before you show anything.** `gate check --run <folder> --report note.md --strict-untagged` (always with `--strict-untagged`: without it a sentence that has no citation, number, date, name or tag is not checked, and the header only counts it as "Not checked (no citation or tag)") marks the sentences it cannot support as `[UNSUPPORTED ...]`;
    `--strict` removes only the UNSUPPORTED ones; SINGLE-SOURCE sentences stay with their mark. An `[opinion]` tag is ignored when the sentence has a number, a
    date, a year or a time (a proper name alone does not override it). For a post check, `aibf check <url> --note note.md --note-run <folder>` puts the gated note into the report. Show the result
    with its header (counts per label) unchanged. Never keep an UNSUPPORTED sentence silently and never rewrite one to look supported.

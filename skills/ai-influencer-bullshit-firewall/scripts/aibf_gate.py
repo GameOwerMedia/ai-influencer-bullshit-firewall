@@ -59,6 +59,8 @@ FUZZY_THRESHOLD = 0.9
 FUZZY_MIN_TOKENS = 10          # below this a span must match verbatim: one changed word would be 10% or more
 MIN_OVERLAP = 0.25
 FRESH_DAYS = 365
+UNTAGGED_REASON = "untagged and no number, date, name or citation"
+UNCHECKED_FLAG = "not checked: no citation, number, date, name or tag"
 LABELS = ("SUPPORTED-BY-SPAN", "SINGLE-SOURCE", "UNSUPPORTED", "NON-FACTUAL", "CONTESTED")
 GATES = ("G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9")
 
@@ -1052,25 +1054,26 @@ def evaluate_sentence(ctx: Context, unit: dict, idx: int, lang: str, strict_unta
     tag = (tag_m.group(1).lower() if tag_m else None) or unit.get("tag")
     clean = analysis_text(raw)
     res = {"id": f"s{idx}", "start": unit["start"], "end": unit["end"], "text": raw, "label": None, "gate": None,
-           "failed_gates": [], "reason": "", "citations": [], "flags": [], "entailment": "not checked"}
+           "failed_gates": [], "reason": "", "citations": [], "flags": [], "entailment": "not checked", "checked": True}
     words = re.findall(r"\w+", clean, re.UNICODE)
     lang_s = detect_lang(clean) if lang == "auto" else lang
     anchors = extract_anchors(clean, lang_s)
     has_digit_anchor = bool(anchors["quantities"] or anchors["dates"] or anchors["years"] or anchors["times"])
     has_name = bool(anchors["names"])
     if _ABSTAIN.search(clean) and not cites and not bad and not has_digit_anchor and not has_name:
-        return dict(res, label="NON-FACTUAL", reason="abstention line")
+        return dict(res, label="NON-FACTUAL", reason="abstention line", checked=False)
     if len(words) < 3 and not cites and not bad and not has_digit_anchor and not has_name:
-        return dict(res, label="NON-FACTUAL", reason="too short to be a claim")
+        return dict(res, label="NON-FACTUAL", reason="too short to be a claim", checked=False)
     if tag and not has_digit_anchor:
-        return dict(res, label="NON-FACTUAL", reason=f"tagged {tag}")
+        return dict(res, label="NON-FACTUAL", reason=f"tagged {tag}", checked=False)
     if tag and has_digit_anchor:
         res["flags"].append(f"tag {tag} ignored: the sentence contains a number or a date")
     if clean.rstrip().endswith("?") and not has_digit_anchor and not cites:
-        return dict(res, label="NON-FACTUAL", reason="question")
+        return dict(res, label="NON-FACTUAL", reason="question", checked=False)
     factual = bool(cites or bad or has_digit_anchor or has_name or strict_untagged)
     if not factual:
-        return dict(res, label="NON-FACTUAL", reason="untagged and no number, date, name or citation")
+        return dict(res, label="NON-FACTUAL", reason=UNTAGGED_REASON, checked=False,
+                    flags=res["flags"] + [UNCHECKED_FLAG])
     failed: list[tuple[str, str]] = []
     # G2
     if not cites and not bad:
@@ -1299,6 +1302,7 @@ def build_header(ctx: Context, results: list[dict], mode: str, lang: str, hooks_
             for q in r.get("subqs", []):
                 surviving[q] = surviving.get(q, 0) + 1
     abstain = [{"subq": s["id"], "question": s["question"]} for s in ctx.plan if not surviving.get(s["id"])]
+    unchecked_untagged = sum(1 for r in results if r["reason"] == UNTAGGED_REASON)
     removed = labels["UNSUPPORTED"] if mode == "remove" else 0
     marked = labels["UNSUPPORTED"] if mode == "mark" else 0
     origins = {}
@@ -1314,6 +1318,7 @@ def build_header(ctx: Context, results: list[dict], mode: str, lang: str, hooks_
         entailment = "checked by the supplied judges (G8/G9)"
     return {"sentences": len(results), "factual": len(results) - labels["NON-FACTUAL"], "labels": labels,
             "first_failing_gate": first, "any_failing_gate": hits, "removed": removed, "marked": marked,
+            "unchecked_untagged": unchecked_untagged,
             "abstentions": abstain, "language": lang, "source_origins": origins,
             "entailment": entailment,
             "notice": "This gate reduces unsupported sentences and reports how many it removed or marked. It does not "
@@ -1327,6 +1332,9 @@ def render_header(h: dict) -> str:
              f"Supported by span: {lb['SUPPORTED-BY-SPAN']}. Single source: {lb['SINGLE-SOURCE']}. "
              f"Unsupported: {lb['UNSUPPORTED']} ({'removed' if h['removed'] else 'marked' if h['marked'] else 'none'}). "
              f"Contested: {lb['CONTESTED']}. Non-factual: {lb['NON-FACTUAL']}.",
+             f"Not checked (no citation or tag): {h['unchecked_untagged']}." + (
+                 " Run the gate with --strict-untagged to require a citation or a tag on every sentence."
+                 if h["unchecked_untagged"] else ""),
              "First failing gate: " + ", ".join(f"{g} {n}" for g, n in h["first_failing_gate"].items() if n) + "." if any(h["first_failing_gate"].values()) else "No sentence failed a gate.",
              f"{h['entailment'].capitalize()}.", h["notice"]]
     return "\n".join(f"> {l}" for l in lines)
@@ -1402,7 +1410,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--report", required=True, help="Markdown or plain text with [S#:e#] citation ids")
     p.add_argument("--mode", choices=["remove", "mark"], default="remove", help="what to do with unsupported sentences")
     p.add_argument("--strict-untagged", action="store_true",
-                   help="treat every untagged declarative sentence as factual (default: only those with a number, date, name or citation)")
+                   help="require a citation or a tag on every sentence: an untagged declarative sentence without a citation is UNSUPPORTED (G2). Without it, a sentence with no citation, number, date, name or tag is labelled NON-FACTUAL and is not checked; the header counts those sentences")
     p.add_argument("--fresh-policy", choices=["label", "fail"], default="label")
     p.add_argument("--min-overlap", type=float, default=MIN_OVERLAP, help="content-word overlap between sentence and span (0 turns it off)")
     p.add_argument("--lang", choices=["auto", "en", "pl"], default="auto")

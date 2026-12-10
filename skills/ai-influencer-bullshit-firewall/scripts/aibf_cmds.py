@@ -121,7 +121,10 @@ def build_gate_parser() -> argparse.ArgumentParser:
     p.add_argument("--run", required=True, help="the run folder from: aibf research init")
     p.add_argument("--report", required=True, help="Markdown or plain text with [S#:e#] citation ids")
     p.add_argument("--strict", action="store_true", help="remove the sentences the gate cannot support (default: mark them UNSUPPORTED)")
-    p.add_argument("--strict-untagged", action="store_true", help="treat every untagged declarative sentence as factual")
+    p.add_argument("--strict-untagged", action="store_true",
+                   help="require a citation or a tag ([opinion], [summary]) on every sentence: an untagged declarative sentence without "
+                        "a citation is UNSUPPORTED (G2). Without it, a sentence with no citation, number, date, name or tag is labelled "
+                        "NON-FACTUAL and is not checked; the header counts those sentences")
     p.add_argument("--fresh-policy", choices=["label", "fail"], default="label")
     p.add_argument("--min-overlap", type=float, default=G.MIN_OVERLAP)
     p.add_argument("--lang", choices=["auto", "en", "pl"], default="auto")

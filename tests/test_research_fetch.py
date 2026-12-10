@@ -170,3 +170,10 @@ def test_ignore_robots_is_a_command_line_switch_that_skips_the_read_and_says_so(
 def test_a_switch_lookalike_in_a_value_is_not_the_switch():
     ns = cr.build_parser().parse_args(["fetch", "--run", "r", "--url", "https://a.example/x", "--subq=--ignore-robots"])
     assert ns.ignore_robots is False and ns.subq == "--ignore-robots"
+
+
+def test_the_json_arguments_say_they_take_a_path_to_a_file():
+    sub = cr.build_parser()._subparsers._group_actions[0].choices
+    for command, option in (("evidence", "--items"), ("plan", "--plan"), ("results", "--results")):
+        action = [a for a in sub[command]._actions if option in a.option_strings][0]
+        assert action.help.startswith("path to a JSON file with"), (command, action.help)

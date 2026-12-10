@@ -123,6 +123,18 @@ def test_check_report_passes_the_gate_before_it_is_shown(clean_env, run_dir, tmp
     assert UNSUPPORTED not in r.stdout and "removed" in r.stdout
 
 
+def test_the_note_check_shows_the_unchecked_count_and_passes_the_strict_switch(clean_env, run_dir, tmp_path):
+    note = write(tmp_path, "note.md", SUPPORTED + "\n\nThe company went bankrupt.\n")
+    base = ["check", "--offline", "--no-audit", "--caption", "Acme Motion makes videos from one prompt.", "--note", str(note),
+            "--note-run", str(run_dir)]
+    r = aibf(base + ["--out", str(tmp_path / "c1")], clean_env)
+    assert "Not checked (no citation or tag): 1." in r.stdout and "--strict-untagged" in r.stdout
+    rj = json.loads((tmp_path / "c1" / "report.json").read_text(encoding="utf-8"))
+    assert rj["answer_gate"]["header"]["unchecked_untagged"] == 1
+    r = aibf(base + ["--note-strict-untagged", "--out", str(tmp_path / "c2")], clean_env)
+    assert "Not checked (no citation or tag): 0." in r.stdout and "[UNSUPPORTED G2" in r.stdout
+
+
 def test_a_note_without_a_run_is_refused(clean_env, tmp_path):
     note = write(tmp_path, "note.md", UNSUPPORTED + "\n")
     r = aibf(["check", "--offline", "--no-audit", "--caption", "x y z", "--note", str(note)], clean_env, expect=1)

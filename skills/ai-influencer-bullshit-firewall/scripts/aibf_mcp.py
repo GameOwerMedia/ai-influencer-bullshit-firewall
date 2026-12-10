@@ -171,7 +171,7 @@ def research_step(step: str, run: str, **kw) -> dict:
     return _guard(go)
 
 
-def gate_check(run: str, report: str, strict: bool = False) -> dict:
+def gate_check(run: str, report: str, strict: bool = False, strict_untagged: bool = False) -> dict:
     """The answer gate on a report text against a research run. The two-judge entailment check (G8/G9) is the server
     operator's switch (AIBF_MCP_CROSS_EXAM=1), not an argument."""
     def go():
@@ -181,7 +181,7 @@ def gate_check(run: str, report: str, strict: bool = False) -> dict:
         with tempfile.TemporaryDirectory(prefix="aibf-mcp-") as td:
             p = Path(td) / "report.md"
             p.write_text(report, encoding="utf-8")
-            argv = ["gate", "check", "--run", r, "--report", str(p)] + (["--strict"] if strict else [])
+            argv = ["gate", "check", "--run", r, "--report", str(p)] + (["--strict"] if strict else []) + (["--strict-untagged"] if strict_untagged else [])
             if os.environ.get("AIBF_MCP_CROSS_EXAM", "").strip() == "1":
                 argv.append("--cross-exam")
             return _command(argv)
@@ -278,10 +278,11 @@ def build_server():
 
     @server.tool(name="gate_check", description=("Check a finished written note against a research run: every factual sentence needs a [S#:e#] citation "
                                                   "whose quoted span supports it. Unsupported sentences are marked UNSUPPORTED (removed with strict). The result "
-                                                  "carries the header with counts per label; entailment is not checked unless the server operator enabled the "
-                                                  "two-judge check."))
-    def _gate_check(run: str, report: str, strict: bool = False) -> dict:
-        return gate_check(run, report, strict)
+                                                  "carries the header with counts per label and the count of sentences that were not checked (no citation, number, date, name or tag); "
+                                                  "set strict_untagged to require a citation or a tag ([opinion], [summary]) on every sentence. Entailment is not checked unless the server operator "
+                                                  "enabled the two-judge check."))
+    def _gate_check(run: str, report: str, strict: bool = False, strict_untagged: bool = False) -> dict:
+        return gate_check(run, report, strict, strict_untagged)
 
     @server.tool(name="read_public", description=("Read one public source: kind web, feed, github (repo, readme, releases, user), wikipedia (page, search), wikidata "
                                                   "(entity, search), archive (availability, snapshot), mastodon, bluesky, hackernews or doi. Public data only; the "

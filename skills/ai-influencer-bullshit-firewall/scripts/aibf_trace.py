@@ -2838,6 +2838,7 @@ def _add_common(p):
     p.add_argument("--note", help="a verdict note written by you or your agent about this post: it passes the answer gate against --note-run before it is shown")
     p.add_argument("--note-run", help="the research run folder (aibf research init) whose evidence the note cites as [S#:e#]")
     p.add_argument("--note-strict", action="store_true", help="remove the sentences of the note the gate cannot support (default: mark them UNSUPPORTED)")
+    p.add_argument("--note-strict-untagged", action="store_true", help="require a citation or a tag ([opinion], [summary]) on every sentence of the note; without it a sentence with no citation, number, date, name or tag is not checked and the header counts it")
     p.add_argument("--account", help="the posting account (@handle), when the URL does not name it; used for reputation and account bans")
     p.add_argument("--full", action="store_true", help="run every step even for a repeat offender (no cheap pass)")
     p.add_argument("--record", action="store_true", help="append the result (url, account, verdict, level, action) to the ledger")
@@ -2878,6 +2879,7 @@ def attach_answer_gate(r: dict, args) -> None:
     try:
         note = G._read_text_file(args.note, G.MAX_REPORT_CHARS)
         out = C.gate_text(args.note_run, note, strict=bool(getattr(args, "note_strict", False)),
+                          strict_untagged=bool(getattr(args, "note_strict_untagged", False)),
                           cross_exam=getattr(args, "cross_exam", None) == "auto")
     except (G.GateError, E._sibling("store").StoreError, E._sibling("crossexam").CrossExamError) as e:
         raise SystemExit(f"answer gate: {e}")

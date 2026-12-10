@@ -215,3 +215,21 @@ def test_research_fetch_over_mcp_has_no_switch_to_skip_robots_txt(aibf, monkeypa
     from aibf_research import build_parser
     ns = build_parser().parse_args(argv[1:])
     assert ns.ignore_robots is False
+
+
+def test_gate_check_over_mcp_has_the_strict_untagged_boolean_and_passes_it_through(aibf, monkeypatch):
+    from mcp.client import Client
+
+    async def schema():
+        async with Client(M.build_server()) as c:
+            tools = await c.list_tools()
+            return next(t for t in tools.tools if t.name == "gate_check").input_schema
+
+    props = asyncio.run(schema())["properties"]
+    assert props["strict_untagged"]["type"] == "boolean" and props["strict_untagged"]["default"] is False
+    seen = []
+    monkeypatch.setattr(M, "_command", lambda argv: seen.append(list(argv)) or {"exit_code": 0, "result": {}, "error": ""})
+    M.research_step("init", "gc-run", question="q?")
+    M.gate_check("gc-run", "The company went bankrupt.\n")
+    M.gate_check("gc-run", "The company went bankrupt.\n", strict_untagged=True)
+    assert "--strict-untagged" not in seen[-2] and "--strict-untagged" in seen[-1]
