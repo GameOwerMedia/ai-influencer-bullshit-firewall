@@ -136,6 +136,114 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('"aibf.yar": true', r.stdout)
 
+    def test_failed_copy_skill_keeps_existing_skill(self):
+        from unittest import mock
+        self.go("--agents", "claude")
+        dest = self.h / ".aibf" / "skill"
+        marker = dest / "KEEP_ME.txt"
+        marker.write_text("existing", encoding="utf-8")
+        err = io.StringIO()
+        with mock.patch.object(INS.shutil, "copytree", side_effect=OSError("disk full")), contextlib.redirect_stderr(err):
+            code, _ = self.go("--agents", "claude")
+        self.assertEqual(code, 2)
+        self.assertIn("disk full", err.getvalue())
+        self.assertTrue(marker.is_file() and marker.read_text(encoding="utf-8") == "existing")
+
+    def test_refuses_dir_link_on_install_and_uninstall(self):
+        import subprocess
+        outside = self.h / "outside"
+        outside.mkdir()
+        (outside / "SKILL.md").write_text("name: ai-influencer-bullshit-firewall\n", encoding="utf-8")
+        (outside / "keep.txt").write_text("keep", encoding="utf-8")
+        (self.h / ".claude" / "skills").mkdir(parents=True)
+        link = self.h / ".claude" / "skills" / "ai-influencer-bullshit-firewall"
+        if os.name == "nt":
+            r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)], capture_output=True, text=True)
+            if r.returncode != 0:
+                self.skipTest("cannot create junction")
+        else:
+            link.symlink_to(outside, target_is_directory=True)
+        for extra in (("--agents", "claude"), ("--uninstall",)):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code, _ = self.go(*extra)
+            self.assertEqual(code, 2)
+            self.assertIn("symlink or junction", err.getvalue())
+            self.assertTrue((outside / "keep.txt").is_file())
+        # Also refuse a linked config directory (.codex -> outside).
+        codex_link = self.h / ".codex"
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(codex_link), str(outside)], capture_output=True, text=True)
+        else:
+            codex_link.symlink_to(outside, target_is_directory=True)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, _ = self.go("--agents", "codex")
+        self.assertEqual(code, 2)
+        self.assertFalse((outside / "AGENTS.md").exists())
+
+    def test_non_dict_mcp_servers_left_untouched(self):
+        (self.h / ".cursor").mkdir()
+        for raw in ('{"mcpServers": null}', '{"mcpServers": []}'):
+            p = self.h / ".cursor" / "mcp.json"
+            p.write_text(raw, encoding="utf-8")
+            code, out = self.go("--agents", "cursor")
+            self.assertEqual(code, 0)
+            self.assertEqual(p.read_text(encoding="utf-8"), raw)
+            self.assertIn("left untouched", out)
+            code, out = self.go("--uninstall")
+            self.assertEqual(code, 0)
+            self.assertEqual(p.read_text(encoding="utf-8"), raw)
+
+    def test_non_utf8_agents_md_exits_2_cleanly(self):
+        (self.h / ".codex").mkdir()
+        (self.h / ".codex" / "AGENTS.md").write_bytes(b"\xff\xfe\x00bad")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, _ = self.go("--agents", "codex")
+        self.assertEqual(code, 2)
+        self.assertIn("error:", err.getvalue())
+
+    def test_install_cli_ignores_planted_cwd_binary_and_uses_neutral_cwd(self):
+        import subprocess
+        from unittest import mock
+        plant = self.h / "hostile"
+        plant.mkdir()
+        for n in ("pipx", "pipx.exe", "pipx.cmd"):
+            f = plant / n
+            f.write_text("echo planted\n", encoding="utf-8")
+            f.chmod(0o755)
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(plant)
+            code, out = run("--home", str(self.h), "--cli", "pipx", "--agents", "cursor",
+                            env={"PATH": os.pathsep.join([".", "", str(self.h / "empty")])})
+            self.assertEqual(code, 2)
+            self.assertIn("not found", out)
+            # When pipx is on an absolute PATH dir, subprocess.run receives the absolute path and a neutral cwd.
+            fake_bin = self.h / "bin"
+            fake_bin.mkdir()
+            exe = fake_bin / ("pipx.exe" if os.name == "nt" else "pipx")
+            exe.write_text("x", encoding="utf-8")
+            exe.chmod(0o755)
+            seen = {}
+            def fake_run(cmd, **kw):
+                seen["cmd"] = cmd
+                seen["cwd"] = kw.get("cwd")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            with mock.patch.object(INS.subprocess, "run", side_effect=fake_run):
+                code, _ = run("--home", str(self.h), "--cli", "pipx", "--agents", "cursor", env={"PATH": str(fake_bin)})
+            self.assertEqual(code, 0)
+            self.assertEqual(Path(seen["cmd"][0]).resolve(), exe.resolve())
+            self.assertTrue(seen["cwd"] and Path(seen["cwd"]).resolve() != plant.resolve())
+            # TimeoutExpired produces a clean non-zero exit (2), no traceback.
+            with mock.patch.object(INS.subprocess, "run", side_effect=subprocess.TimeoutExpired(["pipx"], 900)):
+                code, out = run("--home", str(self.h), "--cli", "pipx", "--agents", "cursor", env={"PATH": str(fake_bin)})
+            self.assertEqual(code, 2)
+            self.assertIn("timed out", out)
+        finally:
+            os.chdir(old_cwd)
+
 
 if __name__ == "__main__":
     unittest.main()

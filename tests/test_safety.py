@@ -299,6 +299,11 @@ def test_run_reports_a_missing_tool_as_127(aibf, tmp_path, monkeypatch):
     assert aibf.run(["aibf-planted-tool"], 10)[0] == 127
 
 
+def test_run_turns_timeout_into_nonzero_exit(aibf):
+    code, out, err = aibf.run([sys.executable, "-c", "import time; time.sleep(5)"], timeout=0.2)
+    assert code != 0 and out == "" and "timed out" in err and "\n" not in err
+
+
 # ------------------------------------------------------------------ links and junctions
 
 def _make_dir_link(link: Path, target: Path) -> bool:

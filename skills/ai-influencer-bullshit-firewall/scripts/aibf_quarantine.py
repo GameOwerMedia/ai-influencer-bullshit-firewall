@@ -390,6 +390,9 @@ def safe_extract_tar(archive: Path, dest: Path, limits: Limits | None = None) ->
             if m.size > limits.ratio_floor_bytes and m.size / compressed > limits.max_ratio:
                 raise QuarantineError(f"member {rel}: compression ratio over {limits.max_ratio:.0f}:1 (zip bomb check); stopped")
             target = _inside(dest, rel)
+            if target.is_file():
+                rep.skipped.append({"path": rel, "reason": "duplicate entry (conflict; kept first)"})
+                continue
             try:
                 target.parent.mkdir(parents=True, exist_ok=True)
             except OSError as e:  # a file "a" and then an entry "a/b": the parent exists as a file
@@ -400,7 +403,7 @@ def safe_extract_tar(archive: Path, dest: Path, limits: Limits | None = None) ->
                 continue
             written = 0
             try:
-                with src, open(target, "wb") as out:
+                with src, open(target, "xb") as out:
                     while True:
                         chunk = src.read(65536)
                         if not chunk:
@@ -563,26 +566,62 @@ def quarantine_dir(home: Path, src: dict) -> Path:
     return Path(home) / "quarantine" / quarantine_dirname(src)
 
 
+def _find_previous(q: Path, prev: Path, staging_root: Path) -> Path | None:
+    if prev.exists():
+        return prev
+    if staging_root.is_dir():
+        for d in sorted(staging_root.glob(f"{q.name}.*"), reverse=True):
+            cand = d / "previous"
+            if cand.exists():
+                return cand
+    return None
+
+
+def _restore(prev: Path, q: Path) -> bool:
+    if not prev.exists() or q.exists():
+        return False
+    with contextlib.suppress(OSError):
+        os.chmod(prev, 0o755)
+    try:
+        prev.replace(q)
+    except OSError:
+        return False
+    with contextlib.suppress(OSError):
+        os.chmod(q, 0o555)
+    return True
+
+
 def fetch_into_quarantine(src: dict, home: Path, refresh: bool = False, limits: Limits | None = None) -> dict:
     """FETCH + EXTRACT. Downloads the snapshot into a staging folder, extracts it safely, writes
     <name>.quarantine.json next to it, makes the tree read-only and moves it into place.
     On any refusal the staging folder is deleted, so no partial quarantine is left behind. An existing copy
-    (--refresh) is replaced only after the new one is complete: it is moved aside, the new tree is moved in,
-    and the old one is deleted last; if anything fails before that, the old copy and its metadata are untouched."""
+    (--refresh) is replaced only after the new one is complete: it is moved aside beside q (never inside
+    stage), the new tree is moved in, metadata is replaced atomically, and the old tree is deleted last;
+    if anything fails before that, the old copy and its metadata are kept."""
     limits = limits or Limits.from_env()
     q = quarantine_dir(home, src)
     meta_path = q.parent / f"{q.name}.quarantine.json"
-    if q.exists() and not refresh and meta_path.exists():
-        with contextlib.suppress(ValueError, OSError):
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            meta["cached"] = True
-            return meta
+    prev = q.parent / f"{q.name}.previous"
     staging_root = q.parent / ".staging"
+    if not q.exists():
+        orphan = _find_previous(q, prev, staging_root)
+        if orphan is not None:
+            _restore(orphan, q)
+    if q.exists() and not refresh and meta_path.exists() and not prev.exists():
+        with contextlib.suppress(ValueError, OSError):
+            if meta_path.stat().st_mtime_ns >= q.stat().st_mtime_ns:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                meta["cached"] = True
+                return meta
     staging_root.mkdir(parents=True, exist_ok=True)
     stage = staging_root / f"{q.name}.{os.getpid()}.{int(time.time() * 1000)}"
     tree = stage / "tree"
     tree.mkdir(parents=True)
     meta: dict = {"source": source_label(src), "method": None, "git_used": False}
+    have_prev = prev.exists()
+    swapped_new = False
+    committed = False
+    restore_attempted = False
     try:
         if src["host"] == "github":
             arc = stage / "source.tar.gz"
@@ -603,33 +642,68 @@ def fetch_into_quarantine(src: dict, home: Path, refresh: bool = False, limits: 
         # staging parent is ours and writable, so relax only the top of the tree for the move.
         with contextlib.suppress(OSError):
             os.chmod(tree, 0o755)
-        old = None
+        meta["path"] = q.as_posix()
+        meta["read_only"] = True
+        meta_tmp = stage / "quarantine.json"
+        try:
+            meta_tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError as e:
+            raise QuarantineError(f"could not write quarantine metadata: {e.strerror or e}") from None
         if q.exists():
-            old = stage / "previous"
             with contextlib.suppress(OSError):
                 os.chmod(q, 0o755)                  # a read-only folder cannot be moved to another parent on some systems
+            aside = (stage / "abandoned") if have_prev else prev
             try:
-                q.replace(old)
+                q.replace(aside)
             except OSError as e:
                 with contextlib.suppress(OSError):
                     os.chmod(q, 0o555)
                 raise QuarantineError(f"could not move the existing copy aside, nothing was changed: {e.strerror or e}") from None
+            if not have_prev:
+                have_prev = True
         try:
             tree.replace(q)
+            swapped_new = True
         except OSError as e:
-            if old is not None:
-                with contextlib.suppress(OSError):
-                    old.replace(q)                  # put the previous copy back
-                with contextlib.suppress(OSError):
-                    os.chmod(q, 0o555)
-            raise QuarantineError(f"could not move the new copy into place, the previous copy was kept: {e.strerror or e}") from None
+            restore_attempted = True
+            restored = _restore(prev, q) if have_prev else False
+            if not have_prev:
+                msg = f"could not move the new copy into place: {e.strerror or e}"
+            elif restored:
+                msg = f"could not move the new copy into place, the previous copy was kept: {e.strerror or e}"
+            else:
+                msg = f"could not move the new copy into place, previous copy remains at {prev}: {e.strerror or e}"
+            raise QuarantineError(msg) from None
+        try:
+            meta_tmp.replace(meta_path)
+        except OSError as e:
+            restore_attempted = True
+            with contextlib.suppress(OSError):
+                os.chmod(q, 0o755)
+                q.replace(stage / "rollback")
+                swapped_new = False
+            restored = _restore(prev, q) if have_prev else False
+            if not have_prev:
+                msg = f"could not update quarantine metadata: {e.strerror or e}"
+            elif restored:
+                msg = f"could not update quarantine metadata, the previous copy was kept: {e.strerror or e}"
+            else:
+                msg = f"could not update quarantine metadata, previous copy remains at {prev}: {e.strerror or e}"
+            raise QuarantineError(msg) from None
+        committed = True
         with contextlib.suppress(OSError):
             os.chmod(q, 0o555)
-        meta["path"] = q.as_posix()
-        meta["read_only"] = True
-        meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        if prev.exists():
+            remove_tree(prev)
         return meta
     finally:
+        if not committed and not restore_attempted:
+            if swapped_new and q.exists():
+                with contextlib.suppress(OSError):
+                    os.chmod(q, 0o755)
+                    q.replace(stage / "rollback")
+                    swapped_new = False
+            _restore(prev, q)
         remove_tree(stage)
         with contextlib.suppress(OSError):
             staging_root.rmdir()

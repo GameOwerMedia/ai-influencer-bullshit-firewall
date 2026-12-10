@@ -456,4 +456,115 @@ def test_a_successful_refresh_swaps_in_the_new_copy_and_drops_the_old(tmp_path, 
     assert (q / "README.md").read_text(encoding="utf-8") == "version two"
     staging = q.parent / ".staging"
     assert not staging.exists() or not any(staging.iterdir())
+    assert not (q.parent / f"{q.name}.previous").exists()
+    Q.remove_tree(q)
+
+
+def test_duplicate_regular_file_members_keep_first_and_record_conflict(tmp_path):
+    arc = make_tar(tmp_path / "dup.tar.gz", [
+        ("repo-1/README.md", "file", "first body"),
+        ("repo-1/README.md", "file", "second body"),
+    ])
+    dest = tmp_path / "q"
+    rep = Q.safe_extract_tar(arc, dest)
+    assert rep.files == 1
+    assert (dest / "README.md").read_text(encoding="utf-8") == "first body"
+    assert any(s["path"] == "README.md" and "conflict" in s["reason"] for s in rep.skipped)
+
+
+def test_refresh_preserves_previous_when_swap_and_restore_both_fail(tmp_path, monkeypatch):
+    src, home, q = _refresh_setup(tmp_path, monkeypatch)
+    prev = q.parent / f"{q.name}.previous"
+    v2 = make_tar(tmp_path / "v2.tar.gz", [("repo-2/b.py", "file", "y = 2\n")])
+    monkeypatch.setattr(Q, "_download_capped", _fake_download(v2))
+    real_replace = Path.replace
+
+    def flaky_replace(self, target):
+        if Path(target) == q:
+            raise OSError("locked")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", flaky_replace)
+    with pytest.raises(Q.QuarantineError) as ei:
+        Q.fetch_into_quarantine(src, home, refresh=True)
+    assert "was kept" not in str(ei.value)
+    assert not q.exists() and prev.exists() and (prev / "a.py").read_text(encoding="utf-8") == "x = 1\n"
+    # Recovery on the next run restores prev back to q.
+    monkeypatch.setattr(Path, "replace", real_replace)
+    recovered = Q.fetch_into_quarantine(src, home, refresh=False)
+    assert recovered.get("cached") is True and q.exists() and not prev.exists()
+    assert (q / "a.py").read_text(encoding="utf-8") == "x = 1\n"
+    Q.remove_tree(q)
+
+
+def test_refresh_restores_previous_on_keyboard_interrupt_during_swap(tmp_path, monkeypatch):
+    src, home, q = _refresh_setup(tmp_path, monkeypatch)
+    v2 = make_tar(tmp_path / "v2.tar.gz", [("repo-2/b.py", "file", "y = 2\n")])
+    monkeypatch.setattr(Q, "_download_capped", _fake_download(v2))
+    real_replace = Path.replace
+
+    def interrupt_on_tree(self, target):
+        if self.name == "tree" and Path(target) == q:
+            raise KeyboardInterrupt()
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", interrupt_on_tree)
+    with pytest.raises(KeyboardInterrupt):
+        Q.fetch_into_quarantine(src, home, refresh=True)
+    assert q.exists() and (q / "a.py").read_text(encoding="utf-8") == "x = 1\n"
+    assert not (q.parent / f"{q.name}.previous").exists()
+    Q.remove_tree(q)
+
+
+def test_refresh_restores_previous_when_meta_replace_fails(tmp_path, monkeypatch):
+    src, home, q = _refresh_setup(tmp_path, monkeypatch)
+    meta_file = q.parent / f"{q.name}.quarantine.json"
+    before_meta = meta_file.read_text(encoding="utf-8")
+    v2 = make_tar(tmp_path / "v2.tar.gz", [("repo-2/b.py", "file", "y = 2\n")])
+    monkeypatch.setattr(Q, "_download_capped", _fake_download(v2))
+    real_replace = Path.replace
+
+    def fail_meta(self, target):
+        if Path(target) == meta_file:
+            raise OSError("disk full")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", fail_meta)
+    with pytest.raises(Q.QuarantineError, match="previous copy was kept"):
+        Q.fetch_into_quarantine(src, home, refresh=True)
+    assert (q / "a.py").read_text(encoding="utf-8") == "x = 1\n" and not (q / "b.py").exists()
+    assert meta_file.read_text(encoding="utf-8") == before_meta
+    Q.remove_tree(q)
+
+
+def test_startup_recovers_orphaned_previous_in_staging(tmp_path, monkeypatch):
+    src, home, q = _refresh_setup(tmp_path, monkeypatch)
+    orphan = q.parent / ".staging" / f"{q.name}.1.1" / "previous"
+    orphan.parent.mkdir(parents=True)
+    os.chmod(q, 0o755)
+    q.replace(orphan)
+    assert not q.exists()
+    meta = Q.fetch_into_quarantine(src, home, refresh=False)
+    assert meta.get("cached") is True and q.exists() and (q / "a.py").exists()
+    Q.remove_tree(q)
+
+
+def test_stale_metadata_or_uncommitted_previous_is_not_a_cache_hit(tmp_path, monkeypatch):
+    src, home, q = _refresh_setup(tmp_path, monkeypatch)
+    meta_file = q.parent / f"{q.name}.quarantine.json"
+    v2 = make_tar(tmp_path / "v2.tar.gz", [("repo-2/b.py", "file", "y = 2\n")])
+    monkeypatch.setattr(Q, "_download_capped", _fake_download(v2))
+    # Metadata older than the tree: must not return cached: true.
+    q_mtime = q.stat().st_mtime
+    os.utime(meta_file, (q_mtime - 60, q_mtime - 60))
+    meta = Q.fetch_into_quarantine(src, home, refresh=False)
+    assert meta.get("cached") is not True and (q / "b.py").exists()
+    # Uncommitted previous sibling (kill after tree.replace and before meta replace): also not a cache hit.
+    prev = q.parent / f"{q.name}.previous"
+    prev.mkdir()
+    (prev / "old.py").write_text("old", encoding="utf-8")
+    v3 = make_tar(tmp_path / "v3.tar.gz", [("repo-3/c.py", "file", "z = 3\n")])
+    monkeypatch.setattr(Q, "_download_capped", _fake_download(v3))
+    meta3 = Q.fetch_into_quarantine(src, home, refresh=False)
+    assert meta3.get("cached") is not True and (q / "c.py").exists() and not prev.exists()
     Q.remove_tree(q)
