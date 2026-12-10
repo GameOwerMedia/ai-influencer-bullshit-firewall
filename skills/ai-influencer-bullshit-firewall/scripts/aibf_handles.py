@@ -969,7 +969,7 @@ def main(argv=None, *, http_get=None, env=None, stdout=None, stderr=None, now=No
             if len(args.name) != 1:
                 raise GuardrailRefusal("BAD_NAME", f"one name per call: --name was given {len(args.name)} times")
             if len(args.purpose) != 1:
-                raise GuardrailRefusal("BAD_PURPOSE", f"one purpose per call: --purpose was given {len(args.purpose)} times")
+                raise GuardrailRefusal("PURPOSE_REFUSED", f"one purpose per call: --purpose was given {len(args.purpose)} times")
             args.name, args.purpose = args.name[0], args.purpose[0]
         if args.cmd == "doctor":
             rep = doctor(env=env)

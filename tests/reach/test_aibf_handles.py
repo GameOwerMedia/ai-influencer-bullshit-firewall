@@ -747,7 +747,7 @@ def test_a_repeated_name_or_purpose_is_refused_before_any_request():
     for argv, code_word in (
             (base + ["--name", "github", "--name", "gitlab", "--purpose", PURPOSE], "BAD_NAME"),
             (base + ["--name=github", "--name=github", "--purpose", PURPOSE], "BAD_NAME"),
-            (base + ["--name", "github", "--purpose", PURPOSE, "--purpose", PURPOSE], "BAD_PURPOSE"),
+            (base + ["--name", "github", "--purpose", PURPOSE, "--purpose", PURPOSE], "PURPOSE_REFUSED"),
             (base + ["--na", "github", "--name", "gitlab", "--purpose", PURPOSE], "BAD_NAME")):
         net = FakeNet()
         code, out, err = cli(argv, net)

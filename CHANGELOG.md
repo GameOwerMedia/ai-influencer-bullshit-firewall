@@ -27,7 +27,7 @@ No tag or release has been made yet; 0.1.0 below was never tagged either.
 
 ### Fixed
 
-- `handle check --name github --name gitlab` checked only the last name; a repeated `--name` or `--purpose` is now refused (BAD_NAME, BAD_PURPOSE, exit 2) before any request.
+- `handle check --name github --name gitlab` checked only the last name; a repeated `--name` or `--purpose` is now refused (BAD_NAME for a repeated name, PURPOSE_REFUSED for a repeated purpose, exit 2) before any request.
 - robots.txt that cannot be read now has its own status, `ROBOTS_UNCHECKED` (`UPSTREAM_BROKEN` stays for other failed requests); it is read up to 512000 bytes and a rule cut in the middle of a line is dropped.
 - `check_post` over MCP read an existing local file path in `url` or `text` as a screenshot or clip; it now refuses it, so no MCP tool takes a path.
 - The README and SKILL.md say that the cited quote must contain the name the sentence uses.
