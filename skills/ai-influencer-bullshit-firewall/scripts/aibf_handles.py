@@ -939,9 +939,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check", help="check one name on the named sites (needs --acknowledge-opt-in)")
-    c.add_argument("--name", required=True, help="the one exact account name (no lists, wildcards, e-mail addresses or files)")
+    c.add_argument("--name", required=True, action="append", help="the one exact account name (no lists, wildcards, e-mail addresses or files); repeating it is refused")
     c.add_argument("--site", action="append", required=True, metavar="ID", help="site id; repeat for up to %d sites; see 'sites'" % MAX_SITES_PER_RUN)
-    c.add_argument("--purpose", required=True, help="the public claim this check is meant to verify (stored only in the report)")
+    c.add_argument("--purpose", required=True, action="append", help="the public claim this check is meant to verify (stored only in the report); give it once")
     c.add_argument("--acknowledge-opt-in", action="store_true", help="confirm that the user asked for this one-name check")
     c.add_argument("--format", choices=("json", "text"), default="json")
     s = sub.add_parser("sites", help="list the sites in the pinned rule file (offline)")
@@ -964,6 +964,13 @@ def main(argv=None, *, http_get=None, env=None, stdout=None, stderr=None, now=No
         return int(e.code) if isinstance(e.code, int) else 2
     emit = lambda obj: print(json.dumps(obj, indent=2, ensure_ascii=False), file=stdout)  # noqa: E731
     try:
+        if args.cmd == "check":
+            # argparse would silently keep the last of a repeated option; the one-name guard must see every one of them
+            if len(args.name) != 1:
+                raise GuardrailRefusal("BAD_NAME", f"one name per call: --name was given {len(args.name)} times")
+            if len(args.purpose) != 1:
+                raise GuardrailRefusal("BAD_PURPOSE", f"one purpose per call: --purpose was given {len(args.purpose)} times")
+            args.name, args.purpose = args.name[0], args.purpose[0]
         if args.cmd == "doctor":
             rep = doctor(env=env)
             if args.format == "json":

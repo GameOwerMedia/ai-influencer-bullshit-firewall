@@ -742,6 +742,22 @@ def test_cli_check_json_and_exit_codes():
     assert code == 0 and out.startswith("[EXISTS] An account named fixtureowl exists on GitHub at ")
 
 
+def test_a_repeated_name_or_purpose_is_refused_before_any_request():
+    base = ["check", "--site", "github", "--acknowledge-opt-in"]
+    for argv, code_word in (
+            (base + ["--name", "github", "--name", "gitlab", "--purpose", PURPOSE], "BAD_NAME"),
+            (base + ["--name=github", "--name=github", "--purpose", PURPOSE], "BAD_NAME"),
+            (base + ["--name", "github", "--purpose", PURPOSE, "--purpose", PURPOSE], "BAD_PURPOSE"),
+            (base + ["--na", "github", "--name", "gitlab", "--purpose", PURPOSE], "BAD_NAME")):
+        net = FakeNet()
+        code, out, err = cli(argv, net)
+        assert code == 2 and out == "" and code_word in err and "Traceback" not in err, (argv, err)
+        assert net.urls() == [], "no request may be made"
+    net = net_with(RULES["by_id"]["github"], 404, '{"message":"Not Found"}')
+    code, out, err = cli(base + ["--name", "fixtureowl", "--purpose", PURPOSE], net)
+    assert code == 0 and json.loads(out)["name"] == "fixtureowl"
+
+
 def test_cli_refusals_exit_2_with_a_clean_message():
     base = ["check", "--name", "fixtureowl", "--site", "github", "--purpose", PURPOSE]
     code, out, err = cli(base)                                      # no acknowledgement
