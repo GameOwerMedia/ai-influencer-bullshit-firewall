@@ -12,10 +12,10 @@ Input (`examples/sample-post.txt`):
 ```text
 Stop paying for animation tools. This free Claude skill turns a prompt into motion graphics.
 Comment "MOTION" and I'll send you the full guide in your DMs.
-Built on github.com/acme-fictional/motion-kit (fork of acme-fictional/motion-core)
-Install: npx -y motion-kit@latest init
+Built on github.com/acme-fictional/acme-motion-demo (fork of acme-fictional/motion-core)
+Install: npx -y acme-motion-demo@latest init
 Credit: @acme.studio #ClaudeCode #AItools
-More at https://example.com/blog/motion-kit?utm_source=ig
+More at https://example.com/blog/acme-motion-demo?utm_source=ig
 ```
 
 `python skills/ai-influencer-bullshit-firewall/scripts/aibf.py signals --file examples/sample-post.txt`
@@ -30,16 +30,16 @@ More at https://example.com/blog/motion-kit?utm_source=ig
     "in your DMs"
   ],
   "github": [
-    "acme-fictional/motion-kit"
+    "acme-fictional/acme-motion-demo"
   ],
   "owner_repo_candidates": [
     "acme-fictional/motion-core"
   ],
   "installs": [
-    "motion-kit@latest"
+    "acme-motion-demo@latest"
   ],
   "urls": [
-    "https://example.com/blog/motion-kit?utm_source=ig"
+    "https://example.com/blog/acme-motion-demo?utm_source=ig"
   ],
   "handles": [
     "acme.studio"

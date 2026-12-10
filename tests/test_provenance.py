@@ -97,7 +97,7 @@ def test_gh_api_caches_successful_answers_only(T, monkeypatch):
 def test_provenance_points_and_cap(T):
     today = dt.date(2026, 12, 9)
     facts = {"exists": True, "created": "2026-12-01", "pushed": "2026-12-08", "stars": 5000, "forks": 10, "license": None,
-             "fork": True, "parent": "someone/original", "contributors": 1,
+             "fork": True, "parent": "acme-someone/original", "contributors": 1,
              "owner": {"login": "fresh", "created": "2026-11-20"}}
     p = T.provenance(facts, {"trust_signals": [{"signal": "release binaries without source"}]}, today=today)
     names = {s["signal"] for s in p["signals"]}

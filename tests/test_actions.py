@@ -70,7 +70,7 @@ def test_pipeline_reports_action_separately_from_the_verdict(T, tmp_path):
 
 def test_we_have_it_rejects_without_touching_the_verdict(aibf, T, tmp_path):
     aibf.capabilities_file().write_text(json.dumps({"capabilities": [{"name": "prompt lib", "keywords": ["magic-prompt"]}]}), encoding="utf-8")
-    r = T.pipeline(["new tool github.com/example-dev/magic-prompt"], offline=True, out_dir=tmp_path / "o")
+    r = T.pipeline(["new tool github.com/acme-fictional-dev/magic-prompt"], offline=True, out_dir=tmp_path / "o")
     assert r["action"] == "REJECT" and r["action_detail"]["stamp"] == "WE HAVE IT"
     # offline nothing confirms that the linked repository exists, so the verdict is not LIKELY REAL
     assert r["verdict"] == "UNVERIFIABLE"

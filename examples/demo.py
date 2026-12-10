@@ -37,7 +37,7 @@ def render() -> str:
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         env = {**os.environ, "AIBF_HOME": str(tmp / "state"), "PYTHONUTF8": "1"}
-        fixture = build_fixture(tmp / "motion-kit")
+        fixture = build_fixture(tmp / "acme-motion-demo")
         sig = engine(["signals", "--file", str(HERE / "sample-post.txt")], env)
         audit = engine(["audit", str(fixture)], env)
         audit = audit.replace(fixture.as_posix(), "<fixture>")

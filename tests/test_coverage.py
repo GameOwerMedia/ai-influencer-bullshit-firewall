@@ -17,7 +17,7 @@ def test_coverage_have_partial_new(aibf):
     assert aibf.coverage(["magic-prompt"])["status"] == "NEW"
     caps(aibf, [{"name": "prompt library", "keywords": ["magic-prompt"], "where": "skill:prompts"},
                 {"name": "video OCR", "keywords": ["rapidocr"], "coverage": "partial"}])
-    have = aibf.coverage(["example-dev/magic-prompt"])
+    have = aibf.coverage(["acme-fictional-dev/magic-prompt"])
     assert have["status"] == "HAVE" and have["matches"][0]["capability"] == "prompt library"
     assert have["source"] == "capabilities.json"
     assert aibf.coverage(["rapidocr-onnx", "nothing"])["status"] == "NEW"   # whole names only
@@ -32,16 +32,16 @@ def test_bad_capabilities_file_is_ignored(aibf, capsys):
 
 
 def test_auto_keywords_skip_handles(aibf):
-    report = {"match": {"candidates": [{"id": "example-dev/magic-prompt"}], "terms": ["somebody"]},
+    report = {"match": {"candidates": [{"id": "acme-fictional-dev/magic-prompt"}], "terms": ["somebody"]},
               "clues": [{"kind": "handle_search_term", "value": "@somebody"}, {"kind": "npm_install", "value": "magic-cli"},
-                        {"kind": "github_repo", "value": "example-dev/magic-prompt"}]}
+                        {"kind": "github_repo", "value": "acme-fictional-dev/magic-prompt"}]}
     assert aibf.auto_keywords(report) == ["magic-prompt", "magic-cli"]
 
 
 def test_have_auto_reads_the_latest_check(aibf, capsys):
     d = aibf.home() / "checks" / "20261209_x"
     d.mkdir(parents=True)
-    (d / "report.json").write_text(json.dumps({"match": {"candidates": [{"id": "example-dev/magic-prompt"}]}, "clues": []}), encoding="utf-8")
+    (d / "report.json").write_text(json.dumps({"match": {"candidates": [{"id": "acme-fictional-dev/magic-prompt"}]}, "clues": []}), encoding="utf-8")
     caps(aibf, [{"name": "prompt library", "keywords": ["magic-prompt"]}])
     aibf.main(["have", "--auto"])
     out = json.loads(capsys.readouterr().out)
@@ -56,9 +56,9 @@ def test_pipeline_records_coverage_and_dup_of_have(aibf, tmp_path):
     sys.modules["aibf_trace"] = T
     spec.loader.exec_module(T)
     caps(aibf, [{"name": "prompt library", "keywords": ["magic-prompt"]}])
-    r = T.pipeline(["Comment AI and I'll DM you the link. github.com/example-dev/magic-prompt"], offline=True, out_dir=tmp_path / "o")
+    r = T.pipeline(["Comment AI and I'll DM you the link. github.com/acme-fictional-dev/magic-prompt"], offline=True, out_dir=tmp_path / "o")
     assert r["coverage"]["status"] == "HAVE" and r["dup_of_have"] is True
-    r2 = T.pipeline(["github.com/example-dev/other-thing"], offline=True, out_dir=tmp_path / "p")
+    r2 = T.pipeline(["github.com/acme-fictional-dev/other-thing"], offline=True, out_dir=tmp_path / "p")
     assert r2["coverage"]["status"] == "NEW" and r2["dup_of_have"] is False
 
 

@@ -13,8 +13,8 @@ META = {
     "comments": [
         {"author": "fan", "author_id": "999", "like_count": 50, "text": "is it acme-fictional/motion-core?"},
         {"author": "acme.studio", "author_id": "1234567", "like_count": 1,
-         "text": "here: https://github.com/acme-fictional/motion-kit"},
-        {"author": "other", "author_id": "555", "like_count": 2, "text": "npx -y motion-kit@latest"},
+         "text": "here: https://github.com/acme-fictional/acme-motion-demo"},
+        {"author": "other", "author_id": "555", "like_count": 2, "text": "npx -y acme-motion-demo@latest"},
     ],
     "entries": [
         {"thumbnails": [{"url": "https://example.com/s1-small.jpg", "width": 10, "height": 10},
@@ -62,9 +62,9 @@ def test_carousel_item(aibf, offline):
     assert comments[0].startswith("[AUTHOR] acme.studio")   # author replies first, then by likes
     assert comments[1].startswith("fan (50)")
     sg = s["signals"]
-    assert sg["github"] == ["acme-fictional/motion-kit"]
+    assert sg["github"] == ["acme-fictional/acme-motion-demo"]
     assert sg["owner_repo_candidates"] == ["acme-fictional/motion-core"]
-    assert sg["installs"] == ["motion-kit@latest"]
+    assert sg["installs"] == ["acme-motion-demo@latest"]
     assert 'Comment "MOTION' in sg["bait"]
     assert json.loads((d / "summary.json").read_text(encoding="utf-8"))["id"] == "instagram-AAA111"
 
@@ -120,5 +120,5 @@ def test_batch_markdown(aibf, offline):
     assert "## 1. instagram-AAA111 (instagram, carousel) @acme.studio" in md
     assert "(focus slide 2)" in md
     assert "- account history: BULLSHIT 1" in md
-    assert "- github: acme-fictional/motion-kit" in md
+    assert "- github: acme-fictional/acme-motion-demo" in md
     assert "## 2. ERROR https://example.com/x" in md

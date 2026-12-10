@@ -28,7 +28,7 @@ def T(tmp_path, monkeypatch):
 
 
 POST = ("<html><head><meta property='og:description' content='Comment AI and I will DM you the link. "
-        "Repo: github.com/example-dev/magic-prompt'></head><body><p>This changes everything</p></body></html>")
+        "Repo: github.com/acme-fictional-dev/magic-prompt'></head><body><p>This changes everything</p></body></html>")
 
 
 def test_rewrite_bare_url():
@@ -66,7 +66,7 @@ def test_backend_fallback_order(T, monkeypatch):
     monkeypatch.setattr(T, "backend_available", lambda n: True)
     monkeypatch.setitem(T.FETCHERS, "peektopus", mk("peektopus", {"ok": False, "error": "boom"}))
     monkeypatch.setitem(T.FETCHERS, "lightpanda", mk("lightpanda", {"ok": True, "text": "Please verify you are human to continue reading this page"}))
-    monkeypatch.setitem(T.FETCHERS, "scrapling", mk("scrapling", {"ok": True, "text": "Comment AI and I will DM you the link. github.com/example-dev/magic-prompt"}))
+    monkeypatch.setitem(T.FETCHERS, "scrapling", mk("scrapling", {"ok": True, "text": "Comment AI and I will DM you the link. github.com/acme-fictional-dev/magic-prompt"}))
     monkeypatch.setitem(T.FETCHERS, "http", mk("http", {"ok": True, "text": "never reached, long enough text here"}))
     r = T.fetch_page("https://social.example/p/1")
     assert r["backend"] == "scrapling"
@@ -189,7 +189,7 @@ def test_stealth_fetcher_call_is_plain_scrapling_api(T, monkeypatch):
 
     class FakePage:
         status = 200
-        html_content = "<html><head><meta property='og:description' content='github.com/example-dev/magic-prompt'></head><body><p>hello world</p></body></html>"
+        html_content = "<html><head><meta property='og:description' content='github.com/acme-fictional-dev/magic-prompt'></head><body><p>hello world</p></body></html>"
 
     class StealthyFetcher:
         @staticmethod
@@ -210,10 +210,10 @@ def test_stealth_fetcher_call_is_plain_scrapling_api(T, monkeypatch):
 
 
 def test_clues(T):
-    clues = T.extract_clues({"caption": "Comment AI and I'll DM you the link. github.com/example-dev/magic-prompt pip install magicprompt "
+    clues = T.extract_clues({"caption": "Comment AI and I'll DM you the link. github.com/acme-fictional-dev/magic-prompt pip install magicprompt "
                                         "npx @scope/tool and/or huggingface.co/spaces/demo/cool-space ask @someguy"})
     kinds = {(c["kind"], c["value"]) for c in clues}
-    assert ("github_repo", "example-dev/magic-prompt") in kinds
+    assert ("github_repo", "acme-fictional-dev/magic-prompt") in kinds
     assert ("pip_install", "magicprompt") in kinds
     assert ("npm_install", "@scope/tool") in kinds
     assert ("huggingface", "spaces/demo/cool-space") in kinds
@@ -222,13 +222,13 @@ def test_clues(T):
 
 
 def test_rank_direct_link_wins(T):
-    clues = T.extract_clues({"caption": "github.com/example-dev/magic-prompt"})
+    clues = T.extract_clues({"caption": "github.com/acme-fictional-dev/magic-prompt"})
     res = {"magic-prompt": [
         {"source": "github", "id": "other/magic-prompt-clone", "url": "https://github.com/other/magic-prompt-clone"},
-        {"source": "github", "id": "example-dev/magic-prompt", "url": "https://github.com/example-dev/magic-prompt"},
+        {"source": "github", "id": "acme-fictional-dev/magic-prompt", "url": "https://github.com/acme-fictional-dev/magic-prompt"},
     ]}
     ranked = T.rank_candidates(clues, res)
-    assert ranked[0]["id"] == "example-dev/magic-prompt"
+    assert ranked[0]["id"] == "acme-fictional-dev/magic-prompt"
     assert ranked[0]["confidence"] >= 0.6
 
 
@@ -300,13 +300,13 @@ def test_pipeline_blocked_with_caption_fallback(T, tmp_path, monkeypatch):
     monkeypatch.setattr(T, "fetch_page", lambda url, browser="auto": {"ok": False, "tried": [], "blocked": "login required"})
     monkeypatch.setattr(T, "clip", lambda *a, **k: {"status": "BLOCKED_BY_SITE"})
     monkeypatch.setattr(T, "match", lambda clues, offline=False, limit_terms=4: {"terms": [], "candidates": [], "web_provider": None, "skipped": []})
-    r = T.pipeline(["https://social.example/p/1"], caption="Comment AI and I'll DM you the link. github.com/example-dev/magic-prompt", out_dir=tmp_path / "o")
+    r = T.pipeline(["https://social.example/p/1"], caption="Comment AI and I'll DM you the link. github.com/acme-fictional-dev/magic-prompt", out_dir=tmp_path / "o")
     assert r["status"] == "OK"
     assert any(c["kind"] == "github_repo" for c in r["clues"])
 
 
 def test_pipeline_page_text_and_screenshot(T, tmp_path, monkeypatch):
-    monkeypatch.setattr(T, "fetch_page", lambda url, browser="auto": {"ok": True, "backend": "http", "text": "new tool", "meta": {"og:description": "github.com/example-dev/magic-prompt"}, "tried": []})
+    monkeypatch.setattr(T, "fetch_page", lambda url, browser="auto": {"ok": True, "backend": "http", "text": "new tool", "meta": {"og:description": "github.com/acme-fictional-dev/magic-prompt"}, "tried": []})
     monkeypatch.setattr(T, "clip", lambda *a, **k: {"status": "NO_VIDEO"})
     monkeypatch.setattr(T, "match", lambda clues, offline=False, limit_terms=4: {"terms": [], "candidates": T.rank_candidates(clues, {}), "web_provider": None, "skipped": []})
     shot = tmp_path / "shot.png"
@@ -315,7 +315,7 @@ def test_pipeline_page_text_and_screenshot(T, tmp_path, monkeypatch):
     r = T.pipeline(["https://social.example/p/1", str(shot)], out_dir=tmp_path / "o")
     kinds = {c["kind"] for c in r["clues"]}
     assert "github_repo" in kinds and "npm_install" in kinds
-    assert r["match"]["candidates"][0]["id"] == "example-dev/magic-prompt"
+    assert r["match"]["candidates"][0]["id"] == "acme-fictional-dev/magic-prompt"
 
 
 def test_clip_local_non_video(T, tmp_path):
@@ -542,7 +542,7 @@ def test_pipeline_falls_back_to_screenshots_and_feeds_ocr(T, tmp_path, monkeypat
     monkeypatch.setattr(T, "clip", lambda *a, **k: {"status": "BLOCKED_BY_SITE", "detail": "login required"})
     got = {}
     monkeypatch.setattr(T, "capture_shots", lambda url, d, i=2.0, m=60.0, b="auto", s=False: got.update(url=url) or _shots_result(tmp_path))
-    texts = iter(["github.com/example-dev/magic-prompt", "", "npx magic-prompt"])
+    texts = iter(["github.com/acme-fictional-dev/magic-prompt", "", "npx magic-prompt"])
     monkeypatch.setattr(T, "ocr_file", lambda f: next(texts))
     monkeypatch.setattr(T, "ocr_engine_name", lambda: "fake-ocr")
     monkeypatch.setattr(T, "match", lambda clues, offline=False, limit_terms=4: {"terms": [], "candidates": T.rank_candidates(clues, {}), "web_provider": None, "skipped": []})

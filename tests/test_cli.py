@@ -27,7 +27,7 @@ def test_doctor_reports_state_location(clean_env, tmp_path):
 
 def test_signals_on_sample_post(clean_env):
     data = json.loads(run(["signals", "--file", str(EXAMPLES / "sample-post.txt")], clean_env))
-    assert data["github"] == ["acme-fictional/motion-kit"]
+    assert data["github"] == ["acme-fictional/acme-motion-demo"]
 
 
 def test_fetch_without_links(clean_env):

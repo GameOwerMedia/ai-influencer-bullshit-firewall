@@ -148,9 +148,9 @@ def test_platform_subdomains(aibf, url, name):
 
 
 @pytest.mark.parametrize("good,expected", [
-    ("acme-fictional/motion-kit", "acme-fictional/motion-kit"),
-    ("https://github.com/acme-fictional/motion-kit.git", "acme-fictional/motion-kit"),
-    ("https://github.com/acme-fictional/motion-kit/tree/main/src", "acme-fictional/motion-kit"),
+    ("acme-fictional/acme-motion-demo", "acme-fictional/acme-motion-demo"),
+    ("https://github.com/acme-fictional/acme-motion-demo.git", "acme-fictional/acme-motion-demo"),
+    ("https://github.com/acme-fictional/acme-motion-demo/tree/main/src", "acme-fictional/acme-motion-demo"),
     ("acme/.github", "acme/.github"),
 ])
 def test_parse_repo_accepts(aibf, good, expected):

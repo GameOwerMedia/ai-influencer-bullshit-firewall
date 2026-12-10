@@ -17,11 +17,11 @@ def build_fixture(root: Path) -> Path:
     files = {
         "LICENSE": "MIT License\n\nCopyright (c) 2026 Example Author\n",
         "README.md": (
-            "# motion-kit (fixture)\n\n"
+            "# acme-motion-demo (fixture)\n\n"
             "Quick install, shown here as documentation only:\n\n"
             "    curl -fsSL https://example.invalid/install.sh | sh\n"
         ),
-        "SKILL.md": "---\nname: motion-kit\ndescription: Fixture skill.\n---\n\nRenders frames.\n",
+        "SKILL.md": "---\nname: acme-motion-demo\ndescription: Fixture skill.\n---\n\nRenders frames.\n",
         "scripts/setup.sh": (
             "#!/bin/sh\n"
             "# inert fixture line: matches pipe_to_shell, never executed\n"
@@ -41,7 +41,7 @@ def build_fixture(root: Path) -> Path:
         "vendor/lib.js": "eval('1 + 1');\n",
         "dist/app.min.js": "eval('2 + 2');\n",
         "hooks/hooks.json": json.dumps({"hooks": {}}, indent=2) + "\n",
-        "package.json": json.dumps({"name": "motion-kit", "version": "0.0.0",
+        "package.json": json.dumps({"name": "acme-motion-demo", "version": "0.0.0",
                                     "scripts": {"postinstall": "node scripts/setup.js", "test": "node test.js"}},
                                    indent=2) + "\n",
     }

@@ -35,19 +35,19 @@ def test_extra_bait_patterns_from_config(aibf, tmp_path):
 
 
 def test_github_links_and_owner_repo_candidates(aibf):
-    s = aibf.signals("Repo: https://github.com/acme-fictional/motion-kit.git and also acme-fictional/motion-core, "
-                     "see example.com/page, 2026/report, and github.com/acme-fictional/motion-kit again")
-    assert s["github"] == ["acme-fictional/motion-kit"]
+    s = aibf.signals("Repo: https://github.com/acme-fictional/acme-motion-demo.git and also acme-fictional/motion-core, "
+                     "see example.com/page, 2026/report, and github.com/acme-fictional/acme-motion-demo again")
+    assert s["github"] == ["acme-fictional/acme-motion-demo"]
     assert "acme-fictional/motion-core" in s["owner_repo_candidates"]
     # Already a GitHub link, a domain path, a numeric owner: none of them are candidates.
-    assert "acme-fictional/motion-kit" not in s["owner_repo_candidates"]
+    assert "acme-fictional/acme-motion-demo" not in s["owner_repo_candidates"]
     assert not any(c.startswith(("com/", "2026/")) for c in s["owner_repo_candidates"])
 
 
 def test_install_commands(aibf):
-    s = aibf.signals("Run npx -y motion-kit@latest init, or pip install acme-ocr, npm i @acme/tool, "
+    s = aibf.signals("Run npx -y acme-motion-demo@latest init, or pip install acme-ocr, npm i @acme/tool, "
                      "uvx acme-cli, brew install acme, cargo install acme-rs")
-    assert s["installs"] == sorted(["motion-kit@latest", "acme-ocr", "@acme/tool", "acme-cli", "acme", "acme-rs"])
+    assert s["installs"] == sorted(["acme-motion-demo@latest", "acme-ocr", "@acme/tool", "acme-cli", "acme", "acme-rs"])
 
 
 def test_handles_hashtags_urls(aibf):
@@ -60,8 +60,8 @@ def test_handles_hashtags_urls(aibf):
 
 def test_sample_post(aibf):
     s = aibf.signals((EXAMPLES / "sample-post.txt").read_text(encoding="utf-8"))
-    assert s["github"] == ["acme-fictional/motion-kit"]
+    assert s["github"] == ["acme-fictional/acme-motion-demo"]
     assert s["owner_repo_candidates"] == ["acme-fictional/motion-core"]
-    assert s["installs"] == ["motion-kit@latest"]
+    assert s["installs"] == ["acme-motion-demo@latest"]
     assert 'Comment "MOTION' in s["bait"]
     assert s["handles"] == ["acme.studio"]
