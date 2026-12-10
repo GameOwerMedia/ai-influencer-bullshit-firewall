@@ -1,6 +1,6 @@
 # Trademarks
 
-"AI Influencer Bullshit Firewall", "AIBF", the AIBF logo and the @bullshit.ai branding (the "Marks") are trademarks of the author.
+"AI Influencer Bullshit Firewall", "AIBF" and the AIBF logo (the "Marks") are trademarks of the author. The handle `@bullshit.ai` that appears in the demo media is a fictional account and is not claimed as a trademark.
 
 The code in this repository is licensed under the [Apache License 2.0](LICENSE). That license covers the code, not the Marks: section 6 of Apache-2.0 expressly grants no permission to use the trade names, trademarks, service marks or product names of the licensor. Nothing in this repository grants any right in the Marks.
 

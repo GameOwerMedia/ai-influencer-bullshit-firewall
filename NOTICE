@@ -1,8 +1,9 @@
 AI Influencer Bullshit Firewall (AIBF)
 Copyright (c) 2026 OverJK
 
-The name "AI Influencer Bullshit Firewall", "AIBF", the logo and the @bullshit.ai branding are
-trademarks of the author; see TRADEMARKS.md.
+The name "AI Influencer Bullshit Firewall", "AIBF" and the logo are trademarks of the author; see
+TRADEMARKS.md. The handle @bullshit.ai appears in the media only as a fictional account and is not claimed
+as a trademark.
 
 Media
 -----
@@ -17,3 +18,16 @@ Font subsets embedded in the SVG files under assets/ (and the full license texts
   - JetBrains Mono, Copyright 2020 The JetBrains Mono Project Authors, SIL Open Font License 1.1 (assets/fonts/OFL-JetBrainsMono.txt)
   - Space Grotesk, Copyright 2020 The Space Grotesk Project Authors, SIL Open Font License 1.1 (assets/fonts/OFL-SpaceGrotesk.txt)
 The fonts are used under the OFL, which allows embedding and redistribution with these notices; they are not sold on their own.
+
+Ideas credited, no code or data copied
+--------------------------------------
+Two projects inspired features of this repository. They are credited as ideas only. No code, data file, rule
+or text of either project was copied, translated or adapted; the code here was written from scratch, and the
+site rules for the account check were written from our own observation of each site.
+  - sherlock-project/sherlock (MIT License, Copyright (c) 2019 Sherlock Project): the idea of checking whether
+    one account name exists on a public site (`aibf handle`). Here the check is limited to one name, a few
+    named sites, an explicit request and a stated purpose, and it reports evidence about a name on a site,
+    never an identity.
+  - Panniantong/Agent-Reach (MIT License): the idea of one set of readers for public content so an agent does
+    not need a different tool per site (`aibf read`). The readers here are written against the public
+    documentation of each service.
