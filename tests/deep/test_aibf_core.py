@@ -1266,6 +1266,74 @@ class Hooks(unittest.TestCase):
         out = aibf_gate.run_gate(FX.store, FX.cite(self.SENT), verdicts={"s1": {"g8": "NOT"}})
         self.assertEqual(out["sentences"][0]["gate"], "G8")
 
+    SENT2 = "The bridge cost 310 million dollars to build. [@p01:cost] [@p02:cost]"
+
+    def two_sentences(self):
+        return FX.cite(self.SENT + "\n\n" + self.SENT2)
+
+    def test_header_says_partially_checked_when_only_some_sentences_were_answered(self):
+        out = aibf_gate.run_gate(FX.store, self.two_sentences(), verdicts={"s1": {"g8": "SUPPORTED"}})
+        want = "partially checked by the supplied judges (G8/G9): 1 of 2 sentences checked, 1 not checked"
+        self.assertEqual(out["header"]["entailment"], want)
+        self.assertIn(want.capitalize(), out["gated_report"])
+        self.assertEqual([s["entailment"] for s in out["sentences"]], ["SUPPORTED", "not checked"])
+
+    def test_header_says_checked_only_when_every_eligible_sentence_was_answered(self):
+        full = aibf_gate.run_gate(FX.store, self.two_sentences(), verdicts={"s1": {"g8": "SUPPORTED"}, "s2": {"g9": ["SUPPORTED", "PARTIAL"]}})
+        self.assertEqual(full["header"]["entailment"], "checked by the supplied judges (G8/G9)")
+        hooked = aibf_gate.run_gate(FX.store, self.two_sentences(), entailment_hook=lambda s, p: "SUPPORTED")
+        self.assertEqual(hooked["header"]["entailment"], "checked by the supplied judges (G8/G9)")
+
+    def test_header_says_not_checked_when_no_eligible_sentence_was_answered(self):
+        failing = FX.cite("Marlowe Bay has 15 districts. [@p09:pop]")
+        out = aibf_gate.run_gate(FX.store, failing, verdicts={"s1": {"g8": "SUPPORTED"}})
+        self.assertEqual(out["sentences"][0]["label"], "UNSUPPORTED")
+        self.assertEqual(out["header"]["entailment"], "entailment not checked")
+        # a judge that is configured but a report in which no sentence reached G8/G9
+        out = aibf_gate.run_gate(FX.store, failing, entailment_hook=lambda s, p: "SUPPORTED")
+        self.assertEqual(out["header"]["entailment"], "entailment not checked")
+        # a one-judge hook list answers nothing for G9: still not checked
+        out = aibf_gate.run_gate(FX.store, FX.cite(self.SENT), crossexam_hooks=[lambda s, p: "SUPPORTED"])
+        self.assertEqual(out["header"]["entailment"], "entailment not checked")
+
+    BAD_VERDICTS = [
+        ({"s1": {"g8": "SUPPORTED", "extra": 1}}, "unknown key"),
+        ({"s1": "SUPPORTED"}, "must be an object"),
+        ({"s1": ["SUPPORTED"]}, "must be an object"),
+        ({"s1": {"g9": ["SUPPORTED"]}}, "exactly two"),
+        ({"s1": {"g9": ["SUPPORTED", "NOT", "NOT"]}}, "exactly two"),
+        ({"s1": {"g9": "SUPPORTED"}}, "exactly two"),
+        ({"s1": {"g8": "MAYBE"}}, "g8 must be one of"),
+        ({"s1": {"g8": "supported"}}, "g8 must be one of"),
+        ({"s1": {"g9": ["SUPPORTED", "YES"]}}, "g9 answers"),
+        ({"s1": {}}, "is empty"),
+        ({"x": {"g8": "NOT"}}, "not a sentence id"),
+        ({"s9": {"g8": "NOT"}}, "does not exist"),
+    ]
+
+    def test_bad_verdicts_are_a_clean_error_and_never_support(self):
+        for bad, why in self.BAD_VERDICTS:
+            with self.assertRaises(aibf_gate.GateError, msg=str(bad)) as ei:
+                aibf_gate.run_gate(FX.store, FX.cite(self.SENT), verdicts=bad)
+            self.assertIn(why, str(ei.exception), bad)
+        with self.assertRaises(aibf_gate.GateError):
+            aibf_gate.run_gate(FX.store, FX.cite(self.SENT), verdicts=["s1"])
+
+    def test_both_command_lines_refuse_a_bad_verdicts_file_with_exit_2(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            run = str(t / "run")
+            self.assertEqual(cr.main(["init", "--run", run, "--question", "q?"]), 0)
+            (t / "r.md").write_text("The bridge is about 1.24 kilometres long. [S1:e1]\n", encoding="utf-8")
+            for i, (bad, why) in enumerate(self.BAD_VERDICTS):
+                (t / f"v{i}.json").write_text(json.dumps(bad), encoding="utf-8")
+                for argv in ([PY, "-I", str(ROOT / "aibf_gate.py"), "check"], [PY, "-I", str(ROOT / "aibf.py"), "gate", "check"]):
+                    p = subprocess.run([*argv, "--run", run, "--report", str(t / "r.md"), "--verdicts", str(t / f"v{i}.json")],
+                                       capture_output=True, text=True, timeout=120)
+                    self.assertNotIn("Traceback", p.stderr, bad)
+                    self.assertNotEqual(p.returncode, 0, bad)
+                    self.assertIn(p.returncode, (2,), (bad, p.stderr))
+
 
 class CommandLine(unittest.TestCase):
     def run_cli(self, script, *args, expect=0):

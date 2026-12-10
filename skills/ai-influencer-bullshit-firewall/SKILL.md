@@ -195,7 +195,8 @@ post, or before you show any written note or verdict that states facts. Everythi
    with its header (counts per label) unchanged. Never keep an UNSUPPORTED sentence silently and never rewrite one to look supported.
    Say "entailment not checked" unless `--cross-exam` ran the two judges (G8/G9); the gate shows that a quote exists and matches the sentence's
    numbers, dates and names, not that the sources are right and not what the sentence means: without the two judges a sentence that keeps the
-   same numbers, dates and names but changes the meaning can pass as SINGLE-SOURCE. `12/03/2024` is read month first in English, day first in Polish.
+   same numbers, dates and names but changes the meaning can pass as SINGLE-SOURCE. `12/03/2024` is read month first in English, day first in Polish. If you pass judge answers (`--verdicts`), the header says how many
+   of the sentences were checked; say "partially checked" when it does, and a verdicts file with a wrong shape is refused, not guessed at.
 
 `read` fetches public content as one JSON envelope with the attempts it made and `completeness_verified: false`: an empty result is not proof of
 absence. `read sources` lists the readers and their verified dates. The opt-in third-party reader sends the URL to that third

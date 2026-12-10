@@ -1147,6 +1147,40 @@ def evaluate_sentence(ctx: Context, unit: dict, idx: int, lang: str, strict_unta
     return res
 
 
+VERDICT_WORDS = ("SUPPORTED", "PARTIAL", "NOT")
+
+
+def check_verdicts(verdicts, n_sentences: int | None = None) -> dict:
+    """Validate judge verdicts supplied from outside ({"s3": {"g8": "SUPPORTED", "g9": ["PARTIAL", "NOT"]}}) before any
+    of them is used. Anything else is a GateError (a clean exit 2), never counted as support: a value that is not an
+    object, a key other than g8 and g9, an unknown verdict word, a g9 list that is not exactly two answers (a one-judge
+    file), or a sentence id that does not exist in the report."""
+    if not isinstance(verdicts, dict):
+        raise GateError("the verdicts must be a JSON object keyed by sentence id")
+    for sid, v in verdicts.items():
+        if not isinstance(sid, str) or not re.fullmatch(r"s[1-9]\d{0,5}", sid):
+            raise GateError(f"verdicts: {str(sid)[:40]!r} is not a sentence id (s1, s2, ...)")
+        if n_sentences is not None and int(sid[1:]) > n_sentences:
+            raise GateError(f"verdicts: {sid} does not exist, the report has {n_sentences} sentences")
+        if not isinstance(v, dict):
+            raise GateError(f'verdicts: {sid} must be an object like {{"g8": "SUPPORTED", "g9": ["PARTIAL", "NOT"]}}, '
+                            f"not {type(v).__name__}")
+        extra = sorted(str(k)[:20] for k in v if k not in ("g8", "g9"))
+        if extra:
+            raise GateError(f"verdicts: {sid} has unknown key(s) {', '.join(extra[:3])}; only g8 and g9 are read")
+        if not v:
+            raise GateError(f"verdicts: {sid} is empty; give g8, g9 or both")
+        if "g8" in v and v["g8"] not in VERDICT_WORDS:
+            raise GateError(f"verdicts: {sid} g8 must be one of {', '.join(VERDICT_WORDS)}")
+        if "g9" in v:
+            g9 = v["g9"]
+            if not isinstance(g9, list) or len(g9) != 2:
+                raise GateError(f"verdicts: {sid} g9 must be a list of exactly two answers, one per judge (a one-judge file is not accepted)")
+            if any(x not in VERDICT_WORDS for x in g9):
+                raise GateError(f"verdicts: {sid} g9 answers must each be one of {', '.join(VERDICT_WORDS)}")
+    return verdicts
+
+
 def apply_entailment(res: dict, verdicts) -> None:
     """Fold G8 / G9 verdicts into a result. verdicts: {"g8": "SUPPORTED"|"PARTIAL"|"NOT", "g9": [v1, v2]}."""
     if not verdicts:
@@ -1196,13 +1230,17 @@ def run_gate(store: RunStore, report: str, mode: str = "remove", strict_untagged
     units = split_report(report)
     if len(units) > MAX_SENTENCES:
         raise GateError(f"more than {MAX_SENTENCES} sentences; split the report")
+    if verdicts is not None:
+        check_verdicts(verdicts, len(units))
     results = []
+    eligible = checked = 0
     for i, u in enumerate(units, 1):
         r = evaluate_sentence(ctx, u, i, lang, strict_untagged, fresh_policy, min_overlap)
         spans = r.pop("_spans", None)
         r.pop("_span_refs", None)
         v = (verdicts or {}).get(r["id"])
         if spans and r["label"] in ("SUPPORTED-BY-SPAN", "SINGLE-SOURCE"):
+            eligible += 1
             if entailment_hook is not None or crossexam_hooks:
                 v = dict(v or {})
                 if entailment_hook is not None:
@@ -1210,8 +1248,11 @@ def run_gate(store: RunStore, report: str, mode: str = "remove", strict_untagged
                 if crossexam_hooks:
                     v["g9"] = [_hook_verdict(h, analysis_text(r["text"]), spans) for h in crossexam_hooks][:2]
             apply_entailment(r, v)
+            if r["entailment"] != "not checked":
+                checked += 1
         results.append(r)
-    header = build_header(ctx, results, mode, header_lang, hooks_used=bool(entailment_hook or crossexam_hooks or verdicts))
+    header = build_header(ctx, results, mode, header_lang, hooks_used=bool(entailment_hook or crossexam_hooks or verdicts),
+                          eligible=eligible, checked=checked)
     gated = build_gated(report, results, header, mode, annotate)
     return {"header": header, "sentences": results, "gated_report": gated}
 
@@ -1241,7 +1282,8 @@ def judge_pack(store: RunStore, report: str, **kw) -> list[dict]:
     return out
 
 
-def build_header(ctx: Context, results: list[dict], mode: str, lang: str, hooks_used: bool) -> dict:
+def build_header(ctx: Context, results: list[dict], mode: str, lang: str, hooks_used: bool,
+                 eligible: int | None = None, checked: int | None = None) -> dict:
     labels = {k: 0 for k in LABELS}
     first = {g: 0 for g in GATES}
     hits = {g: 0 for g in GATES}
@@ -1263,10 +1305,17 @@ def build_header(ctx: Context, results: list[dict], mode: str, lang: str, hooks_
     for s in ctx.store.source_ids():
         o = ctx.source_meta(s).get("origin", "engine-fetch")
         origins[o] = origins.get(o, 0) + 1
+    if not hooks_used or not eligible or not checked:
+        entailment = "entailment not checked"            # no judge, no sentence that reached G8/G9, or none of them answered
+    elif checked < eligible:
+        entailment = (f"partially checked by the supplied judges (G8/G9): {checked} of {eligible} sentences checked, "
+                      f"{eligible - checked} not checked")
+    else:
+        entailment = "checked by the supplied judges (G8/G9)"
     return {"sentences": len(results), "factual": len(results) - labels["NON-FACTUAL"], "labels": labels,
             "first_failing_gate": first, "any_failing_gate": hits, "removed": removed, "marked": marked,
             "abstentions": abstain, "language": lang, "source_origins": origins,
-            "entailment": "checked by the supplied judges (G8/G9)" if hooks_used else "entailment not checked",
+            "entailment": entailment,
             "notice": "This gate reduces unsupported sentences and reports how many it removed or marked. It does not "
                       "prove that the sources are right, that the reasoning between them is sound, or that no contrary "
                       "evidence exists."}
