@@ -74,9 +74,9 @@ A 45-second explainer of the skill, with sound. Click the animation to open the 
 
 - [Landscape, 1280x720, 60 fps (MP4, 27 MB)](assets/video/aibf-explainer-720p.mp4)
 - [Vertical 9:16 for Reels, TikTok and Shorts, 1080x1920, 60 fps (MP4, 33 MB; text kept clear of the platform interface zones and of other elements)](assets/video/aibf-explainer-vertical.mp4)
-- [Poster frame](assets/video/poster.png)
+- [Poster frame](assets/video/poster.png) (the end card)
 
-GitHub plays a video inline only when it is uploaded through the web editor, so the README shows an animated preview that links to the file instead. Both cuts end on the open-source (Apache 2.0) card.
+GitHub plays a video inline only when it is uploaded through the web editor, so the README shows an animated preview that links to the file instead. Both cuts end on the open-source (Apache 2.0) card. Known flaw: in the landscape cut the "'EM ALL!" title and the BLOCKED stamps overlap the six cards in the "Block 'em all" scene (about 0:31 to 0:37); the vertical cut is laid out without overlaps.
 
 **Media.** The people in the explainer video and in the images are AI-generated; they are not real persons and do not depict any real person. The accounts shown (including the handle `@bullshit.ai`), the posts, the repositories and the commands in them are fictional.
 
