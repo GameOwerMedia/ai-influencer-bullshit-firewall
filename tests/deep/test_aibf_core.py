@@ -308,7 +308,11 @@ class GuardedFetcherOnLoopback(unittest.TestCase):
 
             def do_GET(self):
                 path = self.path
-                if path == "/ok":
+                if path == "/headers":
+                    body = json.dumps({k.lower(): v for k, v in self.headers.items()}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                elif path == "/ok":
                     body = b"<html><body><p>Hello from the fixture server, with enough words to count.</p></body></html>"
                     self.send_response(200)
                     self.send_header("Content-Type", "text/html")
@@ -373,6 +377,14 @@ class GuardedFetcherOnLoopback(unittest.TestCase):
         r = cr.guarded_get(self.url("/redir"))
         self.assertEqual((r.status, r.url), (200, self.url("/ok")))
         self.assertEqual(cr.guarded_get(self.url("/missing")).status, 404)
+
+    def test_every_page_fetch_sends_the_user_agent(self):
+        """The header on the wire: a request without a User-Agent is refused by several sites (HTTP 403)."""
+        sent = json.loads(cr.guarded_get(self.url("/headers")).body)
+        self.assertEqual(sent["user-agent"], cr.UA)
+        self.assertIn("text/html", sent["accept"])
+        self.assertNotIn("cookie", sent)
+        self.assertNotIn("authorization", sent)
 
     def test_redirect_to_private_address_is_refused(self):
         with self.assertRaises(cr.FetchRefused):

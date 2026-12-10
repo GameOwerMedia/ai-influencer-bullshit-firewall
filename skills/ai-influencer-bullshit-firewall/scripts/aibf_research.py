@@ -171,6 +171,11 @@ def _netfetch():
     return mod
 
 
+# Sent with every page fetch of the engine. A site that refuses a request without a User-Agent (several do) answers 403.
+FETCH_HEADERS = {"User-Agent": UA, "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.2",
+                 "Accept-Language": "en;q=0.8,pl;q=0.8,*;q=0.4"}
+
+
 def guarded_get(url: str, timeout: float = 20, max_bytes: int = MAX_RAW_BYTES, max_redirects: int = 5,
                 deadline: float = 60) -> HttpResponse:
     """The default fetcher: aibf_netfetch.make_fetcher, i.e. the same address policy as every other command of
@@ -179,7 +184,7 @@ def guarded_get(url: str, timeout: float = 20, max_bytes: int = MAX_RAW_BYTES, m
     callers of the older signature; the per-socket timeout bounds each step."""
     nf = _netfetch()
     try:
-        r = nf.make_fetcher(timeout=timeout, max_bytes=max_bytes, max_redirects=max_redirects)(url)
+        r = nf.make_fetcher(timeout=timeout, max_bytes=max_bytes, max_redirects=max_redirects)(url, "GET", FETCH_HEADERS)
     except nf.Refused as exc:
         raise FetchRefused(str(exc)) from None
     except nf.FetchError as exc:
