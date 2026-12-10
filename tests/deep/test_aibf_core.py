@@ -392,6 +392,12 @@ class GuardedFetcherOnLoopback(unittest.TestCase):
         self.assertNotIn("cookie", sent)
         self.assertNotIn("authorization", sent)
 
+    def test_the_contract_fetcher_sends_a_user_agent_even_when_the_caller_passes_none(self):
+        nf = cr._netfetch()
+        raw = nf.make_fetcher()(self.url("/headers"))
+        sent = json.loads(raw.body)
+        self.assertEqual(sent["user-agent"], nf.DEFAULT_USER_AGENT)
+
     def test_redirect_to_private_address_is_refused(self):
         with self.assertRaises(cr.FetchRefused):
             cr.guarded_get(self.url("/redir-private"))

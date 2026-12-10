@@ -140,6 +140,24 @@ def test_https_to_http_redirect_downgrade_is_refused():
     assert len(log) == 1
 
 
+def test_the_downgrade_refusal_keeps_its_type_and_message():
+    f, log = fetcher([FakeResponse(302, [("Location", "http://example.com/x")], b"")])
+    with pytest.raises(nf.Refused) as ei:
+        f("https://example.com/x", "GET", {})
+    assert type(ei.value) is nf.Refused and ei.value.code == "REFUSED_BY_GUARD"
+    assert str(ei.value) == "refusing https-to-http redirect downgrade"
+
+
+def test_a_default_user_agent_is_sent_when_the_caller_passes_none():
+    for hdrs in (None, {}, {"Accept": "x"}):
+        f, log = fetcher([FakeResponse(200, [], b"x")])
+        f("https://example.com/", "GET", hdrs)
+        assert log[0]["headers"]["User-Agent"] == nf.DEFAULT_USER_AGENT and "aibf" in nf.DEFAULT_USER_AGENT.lower()
+    f, log = fetcher([FakeResponse(200, [], b"x")])
+    f("https://example.com/", "GET", {"user-agent": "mine/1"})
+    assert [v for k, v in log[0]["headers"].items() if k.lower() == "user-agent"] == ["mine/1"]
+
+
 def test_redirect_chain_is_followed_and_reported():
     f, log = fetcher([FakeResponse(301, [("Location", "/b")], b""), FakeResponse(302, [("Location", "https://other.example.org/c")], b""), FakeResponse(200, [], b"end")])
     r = f("https://example.com/a", "GET", {})

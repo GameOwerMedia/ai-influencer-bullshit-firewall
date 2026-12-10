@@ -47,6 +47,7 @@ DEFAULT_TIMEOUT = 20.0
 DEFAULT_MAX_BYTES = 2_000_000
 DEFAULT_MAX_REDIRECTS = 5
 ALLOWED_METHODS = ("GET", "HEAD")
+DEFAULT_USER_AGENT = "aibf-netfetch (read-only fetcher of public pages; AIBF, ai-influencer-bullshit-firewall)"
 DROPPED_HEADERS = ("cookie", "authorization", "proxy-authorization", "host", "content-length")
 
 
@@ -157,6 +158,8 @@ def make_fetcher(*, timeout: float = DEFAULT_TIMEOUT, max_bytes: int = DEFAULT_M
         if method not in ALLOWED_METHODS:
             raise Refused(f"method {method} is not allowed (GET and HEAD only)")
         hdrs = {k: str(v) for k, v in (headers or {}).items() if k.lower() not in DROPPED_HEADERS}
+        if not any(k.lower() == "user-agent" for k in hdrs):
+            hdrs["User-Agent"] = DEFAULT_USER_AGENT          # no caller can forget it: some sites refuse a request without one
         hdrs.setdefault("Accept-Encoding", "gzip")
         hdrs.setdefault("Connection", "close")
         current, chain = url, []
@@ -215,6 +218,8 @@ def make_fetcher(*, timeout: float = DEFAULT_TIMEOUT, max_bytes: int = DEFAULT_M
                     current = nxt
                     continue
                 raw = b"" if method == "HEAD" else resp.read(max_bytes + 1)
+            except FetchError:
+                raise                                 # a refusal (for example the https-to-http downgrade) keeps its type and message
             except socket.timeout:
                 raise FetchError(f"timeout reading {host}", "TIMEOUT") from None
             except (OSError, http.client.HTTPException) as exc:
