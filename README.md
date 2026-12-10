@@ -7,8 +7,8 @@
   <img alt="Skill for any AI agent" src="https://img.shields.io/badge/skill-any%20AI%20agent-d97757">
   <img alt="MCP server" src="https://img.shields.io/badge/MCP-stdio%20server-444">
   <img alt="Python 3.11 or newer" src="https://img.shields.io/badge/python-3.11%2B-3776ab">
-  <img alt="Windows, macOS, Linux" src="https://img.shields.io/badge/os-Windows%20%7C%20macOS%20%7C%20Linux-555">
-  <a href="https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/GameOwerMedia/ai-influencer-bullshit-firewall?style=flat"></a>
+  <img alt="Tested on Windows and Linux in CI" src="https://img.shields.io/badge/CI%20os-Windows%20%7C%20Linux-555">
+  <a href="https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall"><img alt="GitHub stars" src="https://img.shields.io/github/stars/GameOwerMedia/ai-influencer-bullshit-firewall?style=flat"></a>
 </p>
 
 <p align="center">
@@ -30,8 +30,12 @@
 
 ```bash
 git clone https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall
-alias aibf='python ai-influencer-bullshit-firewall/skills/ai-influencer-bullshit-firewall/scripts/aibf.py'
+cd ai-influencer-bullshit-firewall
+pip install .                    # puts the `aibf` command on your PATH (any shell, also for agents)
 aibf https://social.example/p/123
+
+# or, without installing anything:
+python skills/ai-influencer-bullshit-firewall/scripts/aibf.py https://social.example/p/123
 ```
 
 Or in Claude Code, after installing the plugin (see [Install](#install)): paste the link and write `check this post: <url>`.
@@ -72,7 +76,9 @@ A 45-second explainer of the skill, with sound. Click the animation to open the 
 - [Vertical 9:16 for Reels, TikTok and Shorts, 1080x1920, 60 fps (MP4, 33 MB; text kept clear of the platform interface zones and of other elements)](assets/video/aibf-explainer-vertical.mp4)
 - [Poster frame](assets/video/poster.png)
 
-GitHub plays a video inline only when it is uploaded through the web editor, so the README shows an animated preview that links to the file instead. Both cuts end on the open-source (Apache 2.0) card. The video uses fictional data and the demo handle `@bullshit.ai`.
+GitHub plays a video inline only when it is uploaded through the web editor, so the README shows an animated preview that links to the file instead. Both cuts end on the open-source (Apache 2.0) card.
+
+**Media.** The people in the explainer video and in the images are AI-generated; they are not real persons and do not depict any real person. The accounts shown (including the handle `@bullshit.ai`), the posts, the repositories and the commands in them are fictional.
 
 ## Problem statement
 
@@ -148,19 +154,19 @@ All media tools in one go: `pip install -r requirements-media.txt` (plus FFmpeg 
 
 ## Install for your agent
 
-AIBF is a skill for any AI agent: the workflow is plain markdown (`SKILL.md` follows the open [Agent Skills](https://agentskills.io/specification) format, and [`AGENTS.md`](AGENTS.md) says the same for agents that read `AGENTS.md`), and all mechanical work is a Python CLI. Pick the row for your agent. "Verified" means the location or config format was checked against that tool's current official documentation; "untested" means we could not confirm it end to end.
+AIBF is a skill for any AI agent: the workflow is plain markdown (`SKILL.md` follows the open [Agent Skills](https://agentskills.io/specification) format, and [`AGENTS.md`](AGENTS.md) says the same for agents that read `AGENTS.md`), and all mechanical work is a Python CLI. Pick the row for your agent. Status words: "tested" means a test in this repository exercises it (and CI runs that test); "documented" means the location or config format was read in that tool's official documentation and no test here starts the tool itself; "untested" means we could not confirm it end to end. There is also a one-line installer that copies the skill and writes the MCP entries for the agents it finds: `sh install.sh` (Linux, macOS, WSL) or `.\install.ps1` (Windows), with `--dry-run` to see what it would change and `--uninstall` to take it out again.
 
 | Agent | How to install | Status |
 |---|---|---|
-| Any agent with a shell | run `python <skill-folder>/scripts/aibf.py "<url>"` or, after `pip install .` in a clone, `aibf "<url>"` | verified (plain CLI) |
-| Claude Code (skill) | copy `skills/ai-influencer-bullshit-firewall` to `~/.claude/skills/` | verified |
-| Claude Code (plugin) | `/plugin marketplace add GameOwerMedia/ai-influencer-bullshit-firewall`, then `/plugin install aibf@ai-influencer-bullshit-firewall` | verified |
-| OpenAI Codex CLI | copy the skill folder to `$HOME/.agents/skills/` (user) or `.agents/skills/` (repository); Codex also reads `AGENTS.md` | verified (skill location) |
-| Cursor | copy the skill folder to `.agents/skills/` or `.cursor/skills/`, or keep `AGENTS.md`; or add the MCP server (below) | verified (skill location) |
-| Gemini CLI | copy the skill folder to `~/.gemini/skills/` or `~/.agents/skills/`; or add the MCP server to `settings.json` | verified (skill location) |
-| GitHub Copilot | copy the skill folder to `.github/skills/`, `.claude/skills/` or `.agents/skills/` (personal: `~/.copilot/skills`); MCP through `.vscode/mcp.json` in VS Code | verified (skill location) |
-| Devin (CLI) | copy the skill folder to `~/.config/devin/skills/` (user) or `.devin/skills/` or `.agents/skills/` (project); Devin also reads `AGENTS.md`; MCP server in `.devin/mcp_config.json` (the Devin app: Customize, MCPs) | verified (skill location, MCP config format) |
-| Claude Desktop | MCP server in `claude_desktop_config.json` | verified (config format) |
+| Any agent with a shell | run `python <skill-folder>/scripts/aibf.py "<url>"` or, after `pip install .` in a clone, `aibf "<url>"` | tested (CI runs the installed command on Linux and Windows) |
+| Claude Code (skill) | copy `skills/ai-influencer-bullshit-firewall` to `~/.claude/skills/`, or run the installer (`install.sh`, `install.ps1`) | the installer's copy is tested (`tests/test_install.py`); the skill location is documented |
+| Claude Code (plugin) | `/plugin marketplace add GameOwerMedia/ai-influencer-bullshit-firewall`, then `/plugin install aibf@ai-influencer-bullshit-firewall`; the plugin's `.mcp.json` starts the MCP server | documented; the server command in `.mcp.json` is started in `tests/test_integrations.py`, the plugin loader itself is not |
+| OpenAI Codex CLI | copy the skill folder to `$HOME/.agents/skills/` (user) or `.agents/skills/` (repository), or run the installer (it writes the `config.toml` entry); Codex also reads `AGENTS.md` | the installer is tested; the skill location is documented |
+| Cursor | the project rule `.cursor/rules/aibf.mdc` ships in this repository; or copy the skill folder to `.agents/skills/` or `.cursor/skills/`; or add the MCP server (below); the installer writes `.cursor/mcp.json` | the installer and the rule file are tested; the locations are documented |
+| Gemini CLI | `GEMINI.md` at the repository root imports `AGENTS.md`; or copy the skill folder to `~/.gemini/skills/` or `~/.agents/skills/`; or add the MCP server to `settings.json` (the installer does) | the installer and `GEMINI.md` are tested; the locations are documented |
+| GitHub Copilot | `.github/copilot-instructions.md` ships in this repository; or copy the skill folder to `.github/skills/`, `.claude/skills/` or `.agents/skills/` (personal: `~/.copilot/skills`); MCP through `.vscode/mcp.json` in VS Code | the instructions file is checked for existence and content only; the locations are documented |
+| Devin (CLI) | copy the skill folder to `~/.config/devin/skills/` (user) or `.devin/skills/` or `.agents/skills/` (project); Devin also reads `AGENTS.md`; MCP server in `.devin/mcp_config.json` (the Devin app: Customize, MCPs) | documented |
+| Claude Desktop | MCP server in `claude_desktop_config.json` (the installer writes it) | the installer is tested; the config format is documented |
 | ChatGPT | custom MCP servers need a public HTTPS endpoint or a Secure MCP Tunnel; the local stdio server cannot be added directly | untested |
 
 ### Claude Code
@@ -625,7 +631,7 @@ This section states what the repository tests, how to reproduce it, and what is 
 | MCP server: one tool `check_post`, JSON and markdown result, input validation | in-process; needs the optional `mcp` package, otherwise skipped | `python -m pytest tests/test_mcp.py` |
 | Demo output matches the engine | regenerate and compare | `python examples/demo.py --check` |
 
-**Reproduction.** Run everything with `python -m pip install -r requirements-dev.txt && python -m pytest`. Continuous integration (`.github/workflows/ci.yml`) runs on `ubuntu-latest` with Python 3.12: the full suite, an offline smoke run (`--version`, `doctor`, `bans`, `aibf_verify.py selftest`, `signals`, `examples/demo.py --check`), and `tests/test_urls.py` once more against the current yt-dlp. The maintainer also runs the suite on Windows. Other operating systems and Python 3.11 are supported by design (`requires-python = ">=3.11"`) but are not exercised by CI.
+**Reproduction.** Run everything with `python -m pip install -r requirements-dev.txt && python -m pytest`. Continuous integration (`.github/workflows/ci.yml`) runs on `ubuntu-latest` (Python 3.11 and 3.13) and `windows-latest` (Python 3.13): the full suite including the MCP server tests, an install from the clone (`pip install ".[mcp]"`, then the installed `aibf` command is run), and an offline smoke run that checks its output (`--version`, `doctor`, `bans`, `aibf_verify.py selftest`, `signals`, `examples/demo.py --check`). A separate job, which does not gate the build, runs `tests/test_urls.py` against the newest yt-dlp. macOS is not exercised by CI; the code uses no macOS-specific calls, but it is untested there.
 
 **Not measured:**
 

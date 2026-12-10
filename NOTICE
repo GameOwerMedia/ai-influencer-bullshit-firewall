@@ -3,3 +3,17 @@ Copyright (c) 2026 OverJK
 
 The name "AI Influencer Bullshit Firewall", "AIBF", the logo and the @bullshit.ai branding are
 trademarks of the author; see TRADEMARKS.md.
+
+Media
+-----
+The people in the explainer video (assets/video) and in the images (assets) are AI-generated; they are
+not real persons and do not depict any real person. The accounts shown, including the handle
+@bullshit.ai, and the posts, repositories and commands in them are fictional.
+
+Third-party components
+----------------------
+Font subsets embedded in the SVG files under assets/ (and the full license texts in assets/fonts/):
+  - Archivo, Copyright 2020 The Archivo Project Authors, SIL Open Font License 1.1 (assets/fonts/OFL-Archivo.txt)
+  - JetBrains Mono, Copyright 2020 The JetBrains Mono Project Authors, SIL Open Font License 1.1 (assets/fonts/OFL-JetBrainsMono.txt)
+  - Space Grotesk, Copyright 2020 The Space Grotesk Project Authors, SIL Open Font License 1.1 (assets/fonts/OFL-SpaceGrotesk.txt)
+The fonts are used under the OFL, which allows embedding and redistribution with these notices; they are not sold on their own.

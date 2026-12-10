@@ -10,28 +10,62 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    name: test (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.11" }
+          - { os: ubuntu-latest, python: "3.13" }
+          - { os: windows-latest, python: "3.13" }
+    defaults:
+      run:
+        shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      # Actions are pinned to a commit; the comment names the tag it was taken from.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
       - name: Install test dependencies
         run: python -m pip install -r requirements-dev.txt
       - name: Test
         run: python -m pytest -ra
-      - name: Smoke run (offline)
+      - name: Install from a clone and run the installed command
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          if [ -d "$RUNNER_TEMP/venv/Scripts" ]; then BIN="$RUNNER_TEMP/venv/Scripts"; else BIN="$RUNNER_TEMP/venv/bin"; fi
+          "$BIN/python" -m pip install ".[mcp]"
+          export AIBF_HOME="$RUNNER_TEMP/aibf-installed"
+          cd "$RUNNER_TEMP"
+          "$BIN/aibf" --version | grep -q '^aibf '
+          "$BIN/aibf" doctor | grep -q '"aibf.yar": true'
+          "$BIN/aibf" doctor | grep -q '"popular.txt": true'
+      - name: Smoke run (offline, asserts its output)
         run: |
           export AIBF_HOME="$RUNNER_TEMP/aibf-home"
           A=skills/ai-influencer-bullshit-firewall/scripts/aibf.py
-          python $A --version
-          python $A doctor
-          python $A bans
+          python $A --version | grep -q '^aibf '
+          python $A doctor | grep -q '"aibf.yar": true'
+          python $A bans | grep -q '"repos"'
           python skills/ai-influencer-bullshit-firewall/scripts/aibf_verify.py selftest
-          python $A signals --file examples/sample-post.txt
+          python $A signals --file examples/sample-post.txt | grep -q 'acme-fictional/acme-motion-demo'
           python examples/demo.py --check
+
+  # Tracks the newest yt-dlp on purpose, so a change upstream shows up here. It can go red without any change in
+  # this repository, so it does not gate the build.
+  yt-dlp-latest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.13"
       - name: URL patterns against the current yt-dlp
         run: |
-          python -m pip install yt-dlp
+          python -m pip install -r requirements-dev.txt yt-dlp
           python -m pytest -ra tests/test_urls.py

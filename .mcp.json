@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "aibf": {
+      "command": "${AIBF_PYTHON:-python3}",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/skills/ai-influencer-bullshit-firewall/scripts/aibf.py",
+        "mcp"
+      ]
+    }
+  }
+}
