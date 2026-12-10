@@ -616,11 +616,11 @@ The ferry service is worth keeping.
 
 **In the verdict report.** `aibf check <url> --note note.md --note-run $RUN` passes a verdict note that you or your agent wrote about a post through the same gate before it is shown: the gated note and its header are a section of `report.md`, `report.json` and the printed report (`--note-strict` removes unsupported sentences). The deterministic report above that section (level, parts, candidates, audit) is the tool's own measurement, not model prose, and is not gated. `--cross-exam` on the same command also judges the note's sentences.
 
-**Measured catch rate.** `python tests/deep/catch_rate.py` (offline, about 8 seconds) scores G1 to G7 on 16 fictional pages and 73 hand-written sentences, and on mutants generated from the supported ones. A "bad" sentence is one that must not come out as supported. Numbers from this repository's run on 2026-12-10:
+**Measured catch rate.** `python tests/deep/catch_rate.py` (offline, about 8 seconds) scores G1 to G7 on 30 fictional pages and 92 hand-written sentences, and on mutants generated from the supported ones. A "bad" sentence is one that must not come out as supported. Nineteen of the 92 rows (the 15 "edge" rows below, a month-first slash date, a one-page row, a number swap and a word cut inside a longer word) were added after an outside review found the shapes they test, each one a way a wrong sentence used to get through an earlier version of the gate. They raise the rate: the first 73 rows alone gave 87%, and the figure below is higher because the gate has since been fixed for exactly these shapes. Read it as a regression table for those fixes, not as how the gate does on sentences nobody has looked at yet. Numbers from this repository's run on 2026-12-10:
 
 | Hand-written bad sentences | Rows | Removed or marked | Single source | Passed |
 |---|---|---|---|---|
-| number swap | 5 | 5 | 0 | 0 |
+| number swap | 6 | 6 | 0 | 0 |
 | date shift | 3 | 3 | 0 | 0 |
 | entity swap | 2 | 2 | 0 | 0 |
 | negation flip | 2 | 2 | 0 | 0 |
@@ -628,8 +628,9 @@ The ferry service is worth keeping.
 | unsupported: invented facts and figures, no citation, unknown id, mismatched citation pair | 12 | 12 | 0 | 0 |
 | injected-instruction passage | 2 | 2 | 0 | 0 |
 | number added, scale change, unit dropped, number only in uncited evidence | 5 | 5 | 0 | 0 |
-| known limit (antonym, invented cause, swapped roles, swapped common noun, invented verb) | 5 | 0 | 1 | 4 |
-| **all** | **39** | **34 (87%)** | **1** | **4** |
+| edge: a name that is the start of a longer word, a negation elsewhere in the span, a negation next to a numbered rule, a day-first slash date, per mille read as percent, a dot as thousands separator, a year-shaped quantity, a number that cannot be parsed, kelvin read as a thousand, a claim in image alt text, a short uncited sentence with a number or a name, a claim in a heading, after an unclosed code fence, inside abstention wording | 15 | 15 | 0 | 0 |
+| known limit (antonym, invented cause, swapped roles, swapped common noun, invented verb, a word cut inside a longer word) | 6 | 0 | 2 | 4 |
+| **all** | **56** | **50 (89%)** | **2** | **4** |
 
 | Generated mutants of supported sentences | Rows | Removed or marked | Single source | Passed |
 |---|---|---|---|---|
@@ -640,7 +641,7 @@ The ferry service is worth keeping.
 | unit change | 5 | 5 | 0 | 0 |
 | **all** | **37** | **36 (97%)** | **1** | **0** |
 
-The 22 good sentences (plain and paraphrased) stayed supported, 5 of 5 non-factual sentences were recognised, and the 7 sentences that rest on one origin were all flagged `SINGLE-SOURCE`. **These rates are an upper bound, not a promise.** The pages, the gate and the mutants were written by the same author, the sentences are short and use the gate's own vocabulary, and real reports contain phrasings, languages and unit pairs the fixtures do not. The five "known limit" rows are wrong sentences that keep every number, name, date and negation of their quote; the deterministic gate cannot see them (it passes four and flags one), and only a judge at G8 or G9 can.
+The 22 good sentences (plain and paraphrased) stayed supported, 5 of 5 non-factual sentences were recognised, and the 9 sentences that rest on one origin were all flagged `SINGLE-SOURCE`. **These rates are an upper bound, not a promise.** The pages, the gate and the mutants were written by the same author, the sentences are short and use the gate's own vocabulary, and real reports contain phrasings, languages and unit pairs the fixtures do not. The five "known limit" rows are wrong sentences that keep every number, name, date and negation of their quote; the deterministic gate cannot see them (it passes four and flags one), and only a judge at G8 or G9 can.
 
 **What the gate does not check.** A source that is itself wrong, satirical or fabricated but looks primary, and evidence that was never fetched. Cherry-picking and one-sidedness: it sees only the sentences it is given. A true quote used for a wrong conclusion that keeps every anchor. Numbers written in words above twenty, relative dates ("last Tuesday"), currency conversion, unit pairs it does not know, and any language other than English and Polish. Injection text that matches none of its patterns (the scanner is a list of phrasings, which is why fetched text is only shown inside data blocks). Text added with `add-text` proves only that the passage is in what your agent stored. Loose paraphrases that carry every anchor: the thresholds were set on a small fixture set.
 

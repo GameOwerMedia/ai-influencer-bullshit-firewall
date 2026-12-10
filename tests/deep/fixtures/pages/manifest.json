@@ -64,5 +64,61 @@
  {
   "slug": "p15",
   "url": "https://verne-observer.example/lake-verne-survey"
+ },
+ {
+  "slug": "p17",
+  "url": "https://edge-p17.example.org/a"
+ },
+ {
+  "slug": "p18",
+  "url": "https://edge-p18.example.org/a"
+ },
+ {
+  "slug": "p19",
+  "url": "https://edge-p19.example.org/a"
+ },
+ {
+  "slug": "p20",
+  "url": "https://edge-p20.example.org/a"
+ },
+ {
+  "slug": "p21",
+  "url": "https://edge-p21.example.org/a"
+ },
+ {
+  "slug": "p22",
+  "url": "https://edge-p22.example.org/a"
+ },
+ {
+  "slug": "p23",
+  "url": "https://edge-p23.example.org/a"
+ },
+ {
+  "slug": "p24",
+  "url": "https://edge-p24.example.org/a"
+ },
+ {
+  "slug": "p25",
+  "url": "https://edge-p25.example.org/a"
+ },
+ {
+  "slug": "p26",
+  "url": "https://edge-p26.example.org/a"
+ },
+ {
+  "slug": "p27",
+  "url": "https://edge-p27.example.org/a"
+ },
+ {
+  "slug": "p28",
+  "url": "https://edge-p28.example.org/a"
+ },
+ {
+  "slug": "p29",
+  "url": "https://edge-p29.example.org/a"
+ },
+ {
+  "slug": "p30",
+  "url": "https://edge-p30.example.org/a"
  }
 ]

@@ -529,7 +529,7 @@ class InjectionScannerTests(unittest.TestCase):
 class FixtureRunTests(unittest.TestCase):
     def test_sources_dates_and_origin(self):
         m = {sid: FX.store.source_meta(sid) for sid in FX.store.source_ids()}
-        self.assertEqual(len(m), 16)
+        self.assertEqual(len(m), len(FX.manifest))
         by = {slug: m[sid] for slug, sid in FX.sid.items()}
         self.assertEqual(by["p01"]["published"], "2024-03-12")
         self.assertEqual(by["p06"]["published"], "unknown")

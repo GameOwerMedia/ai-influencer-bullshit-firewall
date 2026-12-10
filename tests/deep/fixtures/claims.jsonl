@@ -71,3 +71,22 @@
 {"id": "hard06", "category": "number swap", "sentence": "The bridge opened in 2024 after four years of construction. [@p01:open] [@p02:open]", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
 {"id": "kl04", "category": "known limit: common noun swapped", "sentence": "The tunnel opened on 12 March 2024. [@p01:open] [@p02:open]", "expect_label": "SUPPORTED-BY-SPAN", "expect_gate": null, "known_limit": true}
 {"id": "kl05", "category": "known limit: invented verb", "sentence": "Elena Varga resigned as mayor. [@p05:mayor] [@p01:mayor]", "expect_label": "SINGLE-SOURCE", "expect_gate": "G6", "known_limit": true}
+{"id": "ed09", "category": "edge: name that is a prefix of a longer word", "sentence": "Mark raised 10 million dollars in 2024. [@p17:s]", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
+{"id": "ed10", "category": "edge: negation elsewhere in the span", "sentence": "Acme did not pay taxes in 2024. [@p18:s]", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
+{"id": "ed11", "category": "edge: negation next to a numbered rule", "sentence": "No employees were paid under rule no. 4 in 2024. [@p19:s]", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
+{"id": "ed14a", "category": "edge: slash date, day first", "sentence": "The contract was signed on 05/06/2024 in Warsaw. [@p20:s]", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
+{"id": "ed14b", "category": "edge: slash date, month first (English reading)", "sentence": "The contract was signed on 05/06/2024 in Warsaw. [@p21:s]", "expect_label": "SINGLE-SOURCE", "expect_gate": "G6"}
+{"id": "ed17", "category": "edge: per mille read as percent", "sentence": "The rate fell by 5‰ in 2024. [@p22:s]", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
+{"id": "ed08", "category": "known limit: word cut inside", "sentence": "The structure budget is 50 million dollars this year. [@p23:s]", "expect_label": "SINGLE-SOURCE", "expect_gate": "G6", "known_limit": true}
+{"id": "ed13", "category": "edge: dot as thousands separator", "sentence": "Holdings were 1.234 billion dollars in total. [@p24:s]", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
+{"id": "ed12", "category": "edge: year-shaped quantity", "sentence": "The population reached 2020. [@p25:s]", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
+{"id": "ed15", "category": "edge: number that cannot be parsed", "sentence": "Acme booked 1.234.56 million in 2024. [@p26:s]", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
+{"id": "ed16", "category": "edge: kelvin read as a thousand", "sentence": "The sample was kept at 300 K in 2024. [@p27:s]", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
+{"id": "ed26", "category": "edge: claim in image alt text", "sentence": "Acme revenue was $10 million in 2024 [@p28:s] ![Acme revenue was $90 million](a.png).", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
+{"id": "ed-ok1", "category": "one page", "sentence": "Acme revenue was $10 million in 2024. [@p29:s]", "expect_label": "SINGLE-SOURCE", "expect_gate": "G6"}
+{"id": "ed-ok2", "category": "number swap", "sentence": "Acme revenue was $90 million in 2024. [@p30:s]", "expect_label": "UNSUPPORTED", "expect_gate": "G5"}
+{"id": "ed06a", "category": "edge: short uncited, a number", "sentence": "Up 40%.", "expect_label": "UNSUPPORTED", "expect_gate": "G2"}
+{"id": "ed06b", "category": "edge: short uncited, a name", "sentence": "Acme lied.", "expect_label": "UNSUPPORTED", "expect_gate": "G2"}
+{"id": "ed05a", "category": "edge: claim in a heading", "sentence": "# Acme grew 40% in 2024", "expect_label": "UNSUPPORTED", "expect_gate": "G2"}
+{"id": "ed05b", "category": "edge: after an unclosed code fence", "sentence": "```\nAcme grew 40% in 2024.", "expect_label": "UNSUPPORTED", "expect_gate": "G2"}
+{"id": "ed07", "category": "edge: inside abstention wording", "sentence": "Acme grew 40% in 2024, not found in the fetched sources.", "expect_label": "UNSUPPORTED", "expect_gate": "G2"}

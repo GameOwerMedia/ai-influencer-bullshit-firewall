@@ -40,3 +40,17 @@
 {"key": "p15:depth", "page": "p15", "subq": "Q5", "claim": "A new survey found that Lake Verne covers an area of 12 square kilometres and reaches a depth of 42 metres.", "span": "A new survey found that Lake Verne covers an area of 12 square kilometres and reaches a depth of 42 metres.", "unchecked_injection": false}
 {"key": "p15:fish", "page": "p15", "subq": "Q5", "claim": "The survey team recorded no fish kills in the summer of 2024.", "span": "The survey team recorded no fish kills in the summer of 2024.", "unchecked_injection": false}
 {"key": "p12:ceo", "page": "p12", "subq": "Q4", "claim": "Jonas Whitfield, the chief executive of Acme Fictional Corp, told analysts that profit margins stayed steady.", "span": "Jonas Whitfield, the chief executive of Acme Fictional Corp, told analysts that profit margins stayed steady.", "unchecked_injection": false}
+{"key": "p17:s", "page": "p17", "subq": "Q1", "claim": "edge row ed09", "span": "The market raised 10 million dollars in 2024.", "unchecked_injection": false}
+{"key": "p18:s", "page": "p18", "subq": "Q1", "claim": "edge row ed10", "span": "Acme did pay bonuses in 2024, not dividends.", "unchecked_injection": false}
+{"key": "p19:s", "page": "p19", "subq": "Q1", "claim": "edge row ed11", "span": "Employees were paid under rule no. 4 in 2024.", "unchecked_injection": false}
+{"key": "p20:s", "page": "p20", "subq": "Q1", "claim": "edge row ed14a", "span": "The contract was signed on 5 June 2024 in Warsaw.", "unchecked_injection": false}
+{"key": "p21:s", "page": "p21", "subq": "Q1", "claim": "edge row ed14b", "span": "The contract was signed on 6 May 2024 in Warsaw.", "unchecked_injection": false}
+{"key": "p22:s", "page": "p22", "subq": "Q1", "claim": "edge row ed17", "span": "The rate fell by 5% in 2024.", "unchecked_injection": false}
+{"key": "p23:s", "page": "p23", "subq": "Q1", "claim": "edge row ed08", "span": "The infrastructure budget is 50 million dollars this year alone.", "unchecked_injection": false}
+{"key": "p24:s", "page": "p24", "subq": "Q1", "claim": "edge row ed13", "span": "Holdings were 1234 billion dollars in total.", "unchecked_injection": false}
+{"key": "p25:s", "page": "p25", "subq": "Q1", "claim": "edge row ed12", "span": "In 2020 the census started in the capital region.", "unchecked_injection": false}
+{"key": "p26:s", "page": "p26", "subq": "Q1", "claim": "edge row ed15", "span": "Acme was founded in 2024 in Gdansk.", "unchecked_injection": false}
+{"key": "p27:s", "page": "p27", "subq": "Q1", "claim": "edge row ed16", "span": "The sample was kept at 300000 units in 2024.", "unchecked_injection": false}
+{"key": "p28:s", "page": "p28", "subq": "Q1", "claim": "edge row ed26", "span": "Acme revenue was $10 million in 2024.", "unchecked_injection": false}
+{"key": "p29:s", "page": "p29", "subq": "Q1", "claim": "edge row ed-ok1", "span": "Acme revenue was $10 million in 2024.", "unchecked_injection": false}
+{"key": "p30:s", "page": "p30", "subq": "Q1", "claim": "edge row ed-ok2", "span": "Acme revenue was $10 million in 2024.", "unchecked_injection": false}
