@@ -193,3 +193,25 @@ def test_read_public_refuses_other_kinds_and_option_lookalikes(aibf):
     assert "error" in M.read_public("github", "psf/requests", action="delete")
     assert "error" in M.research_step("fetch", "g-run2", urls=["file:///etc/passwd"])
     assert "error" in M.research_step("init", "g-run3", question="--run=/tmp/x")
+
+
+def test_research_fetch_over_mcp_has_no_switch_to_skip_robots_txt(aibf, monkeypatch):
+    from mcp.client import Client
+
+    async def schema():
+        async with Client(M.build_server()) as c:
+            tools = await c.list_tools()
+            return next(t for t in tools.tools if t.name == "research_fetch").input_schema
+
+    props = set(asyncio.run(schema())["properties"])
+    assert props == {"run", "urls", "subq", "kind"}, props
+
+    seen = []
+    monkeypatch.setattr(M, "_command", lambda argv: seen.append(list(argv)) or {"exit_code": 0, "result": {}, "error": ""})
+    M.research_step("fetch", "r-run", urls=["https://a.example/x"], subq="--ignore-robots", ignore_robots=True, respect_robots=False)
+    argv = seen[0]
+    assert "--ignore-robots" not in argv and not any(a.startswith("--ignore") for a in argv)
+    assert "--subq=--ignore-robots" in argv                  # a value that looks like the switch is one argument of --subq
+    from aibf_research import build_parser
+    ns = build_parser().parse_args(argv[1:])
+    assert ns.ignore_robots is False

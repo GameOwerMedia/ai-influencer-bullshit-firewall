@@ -1,4 +1,5 @@
-"""research fetch: the kind of a fetched result is kept. Offline: every fetcher here is a dictionary lookup."""
+"""research fetch: the kind of a fetched result is kept, and robots.txt is honoured with the readers' policy.
+Offline: every fetcher here is a dictionary lookup, and every one of them answers /robots.txt."""
 import json
 import sys
 import tempfile
@@ -81,3 +82,91 @@ def test_the_command_line_passes_kind_to_the_query_results(run, capsys):
     rc = cr.main(["fetch", "--run", str(run.root), "--query", "q1", "--subq", "Q1", "--kind", "primary"], http_get=net)
     assert rc == 0
     assert run.source_meta("S1").get("kind") == "primary"
+
+
+# ------------------------------------------------------------------ robots.txt policy
+
+def test_a_4xx_robots_answer_means_no_rules_and_the_page_is_fetched(run):
+    for status in (401, 403, 404, 410):
+        net = Net(robots={"h.example": (status, b"User-agent: *\nDisallow: /")})
+        eng = engine(run, net)
+        res = eng.fetch(f"https://h.example/page-{status}")
+        assert "source" in res, (status, res)
+
+
+def test_a_disallow_refuses_the_page_without_requesting_it(run):
+    robots = b"User-agent: *\nDisallow: /private/\n"
+    net = Net(robots={"h.example": (200, robots)})
+    eng = engine(run, net)
+    refused = eng.fetch("https://h.example/private/report")
+    assert refused["code"] == "DISALLOWED_BY_ROBOTS" and "nothing was fetched" in refused["refused"]
+    assert net.page_requests() == []
+    ok = eng.fetch("https://h.example/public/report")
+    assert "source" in ok
+    assert net.page_requests() == ["https://h.example/public/report"]
+    reasons = [e["reason"] for e in fetch_log(run) if e["outcome"] == "refused"]
+    assert any(r.startswith("DISALLOWED_BY_ROBOTS") for r in reasons)
+
+
+def test_an_unreadable_robots_txt_means_nothing_is_fetched(run):
+    for answer in ((500, b"oops"), (503, b""), OSError("connection reset"), cr.FetchError("timed out")):
+        net = Net(robots={"h.example": answer})
+        eng = engine(run, net)
+        res = eng.fetch("https://h.example/page")
+        assert res["code"] == "ROBOTS_UNCHECKED", (answer, res)
+        assert "did not say it disallows" in res["refused"]
+        assert net.page_requests() == []
+
+
+def test_a_refusal_of_the_address_policy_and_a_429_stay_refusals(run):
+    net = Net(robots={"h.example": cr.FetchRefused("resolves to a non-public address")})
+    assert engine(run, net).fetch("https://h.example/page")["code"] == "REFUSED_BY_GUARD"
+    net = Net(robots={"h.example": (429, b"")})
+    assert engine(run, net).fetch("https://h.example/page")["code"] == "RATE_LIMITED"
+    assert net.page_requests() == []
+
+
+def test_robots_txt_is_asked_once_per_host_and_uses_no_fetch_budget(run):
+    net = Net(robots={"h.example": (200, b"User-agent: *\nDisallow: /no\n")})
+    eng = engine(run, net)
+    for path in ("a", "b", "no/c", "no/d"):
+        eng.fetch(f"https://h.example/{path}")
+    eng.fetch("https://other.example/a")
+    assert net.robots_requests() == ["https://h.example/robots.txt", "https://other.example/robots.txt"]
+    assert run.meta()["counters"]["fetches"] == 3            # three pages were fetched; the two disallowed and both robots reads cost nothing
+    log = fetch_log(run)
+    assert [e["url"] for e in log if e["outcome"] == "robots"] == ["https://h.example/robots.txt", "https://other.example/robots.txt"]
+
+
+def test_a_robots_txt_cut_at_the_size_limit_drops_its_last_line(run):
+    head = b"User-agent: *\n"
+    tail = b"Disallow: /secret\n"
+    fill = cr.MAX_ROBOTS_BYTES - len(head) - len(b"Disallow: /")
+    body = head + b"#" * (fill - 1) + b"\n" + tail           # the cut lands inside the last rule and leaves "Disallow: /"
+    assert len(body) > cr.MAX_ROBOTS_BYTES
+    net = Net(robots={"h.example": (200, body)})
+    assert "source" in engine(run, net).fetch("https://h.example/page")
+
+
+def test_respect_robots_is_on_by_default(run):
+    assert cr.Engine(run, http_get=Net()).respect_robots is True
+
+
+# ------------------------------------------------------------------ the explicit opt-out
+
+def test_ignore_robots_is_a_command_line_switch_that_skips_the_read_and_says_so(run, capsys):
+    net = Net(robots={"h.example": (200, b"User-agent: *\nDisallow: /\n")})
+    argv = ["fetch", "--run", str(run.root), "--url", "https://h.example/page"]
+    rc = cr.main(argv, http_get=net)
+    assert rc == 1 and json.loads(capsys.readouterr().out)["fetched"][0]["code"] == "DISALLOWED_BY_ROBOTS"
+    net2 = Net(robots={"h.example": (200, b"User-agent: *\nDisallow: /\n")})
+    rc = cr.main(argv + ["--ignore-robots"], http_get=net2)
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0 and "source" in out["fetched"][0] and "ignored" in out["robots"]
+    assert net2.robots_requests() == []
+    assert any("--ignore-robots" in e["reason"] for e in fetch_log(run) if e["outcome"] == "robots")
+
+
+def test_a_switch_lookalike_in_a_value_is_not_the_switch():
+    ns = cr.build_parser().parse_args(["fetch", "--run", "r", "--url", "https://a.example/x", "--subq=--ignore-robots"])
+    assert ns.ignore_robots is False and ns.subq == "--ignore-robots"

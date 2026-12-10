@@ -43,6 +43,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+import urllib.robotparser
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
@@ -61,6 +62,10 @@ from aibf_store import MAX_RAW_BYTES, MAX_SPAN_CHARS, MAX_TEXT_CHARS, RunStore, 
 ENV_SEARXNG = "AIBF_SEARXNG_URL"
 ENV_SEARXNG_LOCALHOST = "AIBF_SEARXNG_ALLOW_LOCALHOST"
 UA = "Mozilla/5.0 (compatible; aibf-research/0.2; read-only fact check)"
+ROBOTS_AGENT = "aibf-research"     # the product token a robots.txt group is matched against
+MAX_ROBOTS_BYTES = 512_000        # a longer robots.txt is parsed as far as it was read (same limit as the readers)
+DISALLOWED_BY_ROBOTS = "DISALLOWED_BY_ROBOTS"
+ROBOTS_UNCHECKED = "ROBOTS_UNCHECKED"      # robots.txt could not be read: assumed disallowed, nothing fetched
 MIN_TEXT_CHARS = 120
 MIN_SPAN_CHARS = 15
 MINHASH_K = 64
@@ -914,11 +919,14 @@ class Engine:
     """A run plus the two injected callables. Methods raise ResearchError / BudgetExceeded / StoreError
     with messages meant for the user; the command line turns them into clean one-line errors."""
 
-    def __init__(self, store: RunStore, http_get=None, search=None, clock=time.time):
+    def __init__(self, store: RunStore, http_get=None, search=None, clock=time.time, respect_robots: bool = True):
         self.store = store
         self.http_get = http_get
         self.search = search
         self.clock = clock
+        # robots.txt is read once per host and engine (one command line run); the answer is kept here
+        self.respect_robots = respect_robots
+        self._robots: dict[str, tuple] = {}
 
     # ---- budgets and stop
     def _budget_check(self, kind: str) -> dict:
@@ -1020,6 +1028,61 @@ class Engine:
             raise ResearchError(f"unknown sub-question {subq!r}: write the plan first")
 
     # ---- fetch
+    # ---- robots.txt
+    def _read_robots(self, scheme: str, host: str) -> tuple:
+        """Read robots.txt of one host with the injected fetcher and decide, once. Returns ("rules", parser),
+        ("none",) or ("blocked", code, message). RFC 9309: a 4xx answer (401 and 403 too) means no rules; 5xx, a
+        timeout or no answer means the rules are unknown, so nothing is fetched. A refusal of the address policy
+        and a 429 stay refusals. The read uses no fetch budget; it is written to the fetch log."""
+        robots = f"{scheme}://{host}/robots.txt"
+        try:
+            resp = _coerce_response(self.http_get(robots), robots)
+        except ResearchError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a failed read of robots.txt is an answer, not a crash
+            refused = isinstance(exc, FetchRefused)
+            msg = f"{type(exc).__name__}: {str(exc)[:160]}"
+            self.store.log_fetch({"url": robots, "outcome": "robots", "reason": msg})
+            if refused:
+                return ("blocked", "REFUSED_BY_GUARD", f"the address policy refused robots.txt of {host} ({msg}); nothing was fetched")
+            return ("blocked", ROBOTS_UNCHECKED, f"could not read robots.txt of {host} (no usable answer), assumed disallowed; "
+                    "nothing was fetched. The site did not say it disallows this page")
+        status = resp.status
+        self.store.log_fetch({"url": robots, "outcome": "robots", "reason": f"HTTP {status}"})
+        if status == 429:
+            return ("blocked", "RATE_LIMITED", f"robots.txt of {host} answered HTTP 429; nothing was fetched")
+        if 400 <= status < 500:
+            return ("none",)
+        if not 200 <= status < 300:
+            return ("blocked", ROBOTS_UNCHECKED, f"could not read robots.txt of {host} (HTTP {status}), assumed disallowed; "
+                    "nothing was fetched. The site did not say it disallows this page")
+        body = bytes(resp.body)
+        cut = len(body) > MAX_ROBOTS_BYTES or resp.truncated
+        lines = body[:MAX_ROBOTS_BYTES].decode("utf-8", "replace").splitlines()
+        if cut and lines:
+            lines.pop()                      # cut at the limit: the last line may be half a rule
+        rp = urllib.robotparser.RobotFileParser()
+        rp.parse(lines)
+        return ("rules", rp)
+
+    def _robots_check(self, url: str) -> dict | None:
+        """None when the page may be fetched, else the refusal to return instead of a fetch."""
+        if not self.respect_robots:
+            return None
+        parts = urllib.parse.urlsplit(url)
+        host = parts.netloc.lower()
+        if host not in self._robots:
+            self._robots[host] = self._read_robots(parts.scheme.lower(), host)
+        entry = self._robots[host]
+        if entry[0] == "blocked":
+            self.store.log_fetch({"url": url[:300], "outcome": "refused", "reason": f"{entry[1]}: {entry[2]}"})
+            return {"refused": entry[2], "code": entry[1], "url": url}
+        if entry[0] == "rules" and not entry[1].can_fetch(ROBOTS_AGENT, url):
+            msg = f"robots.txt of {host} disallows this path for {ROBOTS_AGENT}; nothing was fetched"
+            self.store.log_fetch({"url": url[:300], "outcome": "refused", "reason": f"{DISALLOWED_BY_ROBOTS}: {msg}"})
+            return {"refused": msg, "code": DISALLOWED_BY_ROBOTS, "url": url}
+        return None
+
     def fetch(self, url: str, subq: str | None = None, kind: str = "") -> dict:
         """Fetch one URL through http_get, extract, scan, store. Returns {"source": "S3", ...} or
         {"refused"/"failed": reason}. A page already stored under the same canonical URL is not fetched twice."""
@@ -1034,6 +1097,9 @@ class Engine:
             if self.store.source_meta(sid).get("canonical_url") == canon:
                 return {"source": sid, "duplicate": True}
         m = self._budget_check("fetch")
+        blocked = self._robots_check(url)
+        if blocked:
+            return blocked
         m["counters"]["fetches"] += 1
         self.store.save_meta(m)
         t0 = time.monotonic()
@@ -1385,6 +1451,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--limit", type=int, default=5)
     p.add_argument("--subq")
     p.add_argument("--kind", choices=["primary", "secondary"], default="")
+    p.add_argument("--ignore-robots", action="store_true",
+                   help="do not read robots.txt for this run of the command (command line only; the MCP server has no such switch)")
     p = sub.add_parser("add-text", help="store text the host agent obtained itself (marked agent-supplied)")
     run_arg(p)
     p.add_argument("--url", required=True)
@@ -1462,6 +1530,9 @@ def _dispatch(a, http_get, search, clock) -> int:
         _emit(eng.run_query(a.query, a.subq, results=_load_json_arg(a.results)))
     elif a.cmd == "fetch":
         out = []
+        if a.ignore_robots:
+            eng.respect_robots = False
+            st.log_fetch({"url": "-", "outcome": "robots", "reason": "robots.txt not read: --ignore-robots was given on the command line"})
         for u in a.url:
             try:
                 out.append(eng.fetch(u, a.subq, a.kind))
@@ -1472,7 +1543,7 @@ def _dispatch(a, http_get, search, clock) -> int:
             out += eng.fetch_results(a.query, a.limit, a.subq, a.kind)
         if not a.url and not a.query:
             raise ResearchError("give --url or --query")
-        _emit({"fetched": out})
+        _emit({"fetched": out, "robots": "ignored (--ignore-robots)"} if a.ignore_robots else {"fetched": out})
         return 0 if any("source" in o for o in out) else 1
     elif a.cmd == "add-text":
         tf = Path(a.text_file)

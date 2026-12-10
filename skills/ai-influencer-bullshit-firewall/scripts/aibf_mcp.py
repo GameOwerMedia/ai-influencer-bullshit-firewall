@@ -147,10 +147,10 @@ def research_step(step: str, run: str, **kw) -> dict:
             for u in urls[:10]:
                 argv += ["--url", u]
             if kw.get("subq"):
-                argv += ["--subq", kw["subq"]]
+                argv.append(f"--subq={kw['subq']}")       # one argument: a value can never be read as a switch
             if kw.get("kind") in ("primary", "secondary"):
                 argv += ["--kind", kw["kind"]]
-            return _command(argv)
+            return _command(argv)                        # robots.txt is always honoured here: there is no switch to skip it
         if step == "add_text":
             def go_text(f):
                 argv = ["research", "add-text", "--run", r, "--url", _plain(kw["url"], "url"), "--text-file", f,
