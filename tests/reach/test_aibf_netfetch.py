@@ -203,3 +203,11 @@ def test_proxy_environment_is_ignored(monkeypatch):
     f, log = fetcher([FakeResponse(200, [], b"x")])
     f("https://example.com/", "GET", {})
     assert log[0]["ip"] == "93.184.216.34"
+
+
+def test_non_ascii_path_and_query_are_percent_encoded_before_the_request():
+    """Core bug found in phase 2: http.client raised UnicodeEncodeError on a raw non-ASCII request line."""
+    f, log = fetcher([FakeResponse(200, [], b"x")])
+    f("https://example.com/q/\u017c\u00f3\u0142w?x=\u0105&y=a%20b", "GET", {})
+    path = log[0]["path"]
+    assert path.isascii() and path == "/q/%C5%BC%C3%B3%C5%82w?x=%C4%85&y=a%20b"

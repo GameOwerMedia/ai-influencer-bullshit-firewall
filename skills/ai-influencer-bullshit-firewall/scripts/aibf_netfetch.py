@@ -177,9 +177,9 @@ def make_fetcher(*, timeout: float = DEFAULT_TIMEOUT, max_bytes: int = DEFAULT_M
                 bad = address_problem(a)
                 if bad:
                     raise Refused(f"{host}: {bad}")
-            path = p.path or "/"
+            path = urllib.parse.quote(p.path or "/", safe="/%:@!$&'()*+,;=-._~")   # non-ASCII must not reach http.client raw
             if p.query:
-                path += "?" + p.query
+                path += "?" + urllib.parse.quote(p.query, safe="%:@!$&'()*+,;=-._~/?")
             conn, last_err = None, None
             for a in addrs:
                 try:
