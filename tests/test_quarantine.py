@@ -615,3 +615,86 @@ def test_legacy_staging_recovery_ignores_dotted_sibling_repo(tmp_path, monkeypat
     assert (sibling_orphan / "js.py").exists()
     Q.remove_tree(q_x)
     Q.remove_tree(q_x.parent / ".staging")
+
+
+def test_a_failed_chmod_does_not_skip_the_rollback_when_the_metadata_cannot_be_written(tmp_path, monkeypatch):
+    src, home, q = _refresh_setup(tmp_path, monkeypatch)
+    meta_file = q.parent / f"{q.name}.quarantine.json"
+    before_meta = meta_file.read_text(encoding="utf-8")
+    v2 = make_tar(tmp_path / "v2.tar.gz", [("repo-2/b.py", "file", "y = 2\n")])
+    monkeypatch.setattr(Q, "_download_capped", _fake_download(v2))
+    real_replace, real_chmod = Path.replace, os.chmod
+    state = {"meta_failed": False}
+
+    def fail_meta(self, target):
+        if Path(target) == meta_file:
+            state["meta_failed"] = True
+            raise OSError("disk full")
+        return real_replace(self, target)
+
+    def chmod_refuses_after_the_swap(path, mode, *a, **k):
+        if state["meta_failed"] and Path(path) == q:
+            raise OSError("not permitted")
+        return real_chmod(path, mode, *a, **k)
+
+    monkeypatch.setattr(Path, "replace", fail_meta)
+    monkeypatch.setattr(os, "chmod", chmod_refuses_after_the_swap)
+    with pytest.raises(Q.QuarantineError, match="previous copy was kept"):
+        Q.fetch_into_quarantine(src, home, refresh=True)
+    monkeypatch.undo()
+    assert (q / "a.py").read_text(encoding="utf-8") == "x = 1\n" and not (q / "b.py").exists()
+    assert meta_file.read_text(encoding="utf-8") == before_meta
+    Q.remove_tree(q)
+
+
+def test_the_message_says_so_when_the_new_copy_cannot_be_moved_back(tmp_path, monkeypatch):
+    src, home, q = _refresh_setup(tmp_path, monkeypatch)
+    meta_file = q.parent / f"{q.name}.quarantine.json"
+    v2 = make_tar(tmp_path / "v2.tar.gz", [("repo-2/b.py", "file", "y = 2\n")])
+    monkeypatch.setattr(Q, "_download_capped", _fake_download(v2))
+    real_replace = Path.replace
+
+    def fail_meta_and_rollback(self, target):
+        if Path(target) == meta_file or Path(target).name == "rollback":
+            raise OSError("locked")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", fail_meta_and_rollback)
+    with pytest.raises(Q.QuarantineError) as ei:
+        Q.fetch_into_quarantine(src, home, refresh=True)
+    monkeypatch.undo()
+    assert "could not move the new copy back" in str(ei.value) and "was kept" not in str(ei.value)
+    # nothing is lost: the old copy is still beside it, and the next run does not call the new copy cached
+    assert (q.parent / ".previous" / q.name / "a.py").exists()
+    monkeypatch.setattr(Q, "_download_capped", _fake_download(v2))
+    again = Q.fetch_into_quarantine(src, home)
+    assert again.get("cached") is not True and (q / "b.py").exists()
+    Q.remove_tree(q)
+
+
+def test_a_partly_failed_removal_of_the_old_copy_does_not_make_later_runs_download_again(tmp_path, monkeypatch):
+    src, home, q = _refresh_setup(tmp_path, monkeypatch)
+    prev = q.parent / ".previous" / q.name
+    v2 = make_tar(tmp_path / "v2.tar.gz", [("repo-2/b.py", "file", "y = 2\n")])
+    monkeypatch.setattr(Q, "_download_capped", _fake_download(v2))
+    real_rmtree = Q.shutil.rmtree
+
+    def leaves_the_old_copy_behind(path, *a, **k):
+        # a file stays locked: the old copy is only partly removed, and the scratch folder cannot be removed either
+        if Path(path).name == "old" or Path(path) == prev:
+            return None
+        return real_rmtree(path, *a, **k)
+
+    monkeypatch.setattr(Q.shutil, "rmtree", leaves_the_old_copy_behind)
+    meta = Q.fetch_into_quarantine(src, home, refresh=True)
+    assert (q / "b.py").exists() and meta.get("cached") is not True
+    assert not prev.exists(), "the old copy must not stay where the next run reads it as an interrupted swap"
+
+    def must_not_download(*a, **k):
+        raise AssertionError("downloaded again although the copy and its metadata are complete")
+
+    monkeypatch.setattr(Q, "_download_capped", must_not_download)
+    again = Q.fetch_into_quarantine(src, home)
+    assert again.get("cached") is True and (q / "b.py").exists()
+    monkeypatch.setattr(Q.shutil, "rmtree", real_rmtree)
+    Q.remove_tree(q)

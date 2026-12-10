@@ -685,11 +685,19 @@ def fetch_into_quarantine(src: dict, home: Path, refresh: bool = False, limits: 
         except OSError as e:
             restore_attempted = True
             with contextlib.suppress(OSError):
-                os.chmod(q, 0o755)
+                os.chmod(q, 0o755)                  # best effort: failing here must not skip the move back below
+            rolled_back = False
+            try:
                 q.replace(stage / "rollback")
+                rolled_back = True
                 swapped_new = False
-            restored = _restore(prev, q) if have_prev else False
-            if not have_prev:
+            except OSError:
+                pass
+            restored = _restore(prev, q) if (have_prev and rolled_back) else False
+            if not rolled_back:
+                msg = (f"could not update quarantine metadata and could not move the new copy back: it stays at {q}"
+                       + (f", the previous copy remains at {prev}" if have_prev else "") + f": {e.strerror or e}")
+            elif not have_prev:
                 msg = f"could not update quarantine metadata: {e.strerror or e}"
             elif restored:
                 msg = f"could not update quarantine metadata, the previous copy was kept: {e.strerror or e}"
@@ -700,7 +708,13 @@ def fetch_into_quarantine(src: dict, home: Path, refresh: bool = False, limits: 
         with contextlib.suppress(OSError):
             os.chmod(q, 0o555)
         if prev.exists():
-            remove_tree(prev)
+            # Take the old copy out of the .previous slot before deleting it: a removal that fails half way then leaves
+            # its rest in the scratch folder (deleted with it), not where the next run would read it as an interrupted
+            # swap and download again.
+            try:
+                prev.replace(stage / "old")
+            except OSError:
+                remove_tree(prev)
         return meta
     finally:
         if not committed and not restore_attempted:
