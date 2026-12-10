@@ -19,7 +19,9 @@ import datetime as dt
 import difflib
 import hashlib
 import html
+import http.client
 import importlib.util
+import ipaddress
 import json
 import os
 import re
@@ -115,12 +117,28 @@ def html_to_text(raw: str) -> tuple[str, dict]:
 
 PAGE_TEXT_CMD = "AIBF_PAGE_TEXT_CMD"
 PAGE_SHOT_CMD = "AIBF_PAGE_SHOT_CMD"
+# Extensions Windows CreateProcess hands to a shell (cmd.exe, PowerShell, WSH) where URL characters like & or %VAR%
+# are parsed as shell syntax instead of literal arguments.
+_SHELL_EXT = {".bat", ".cmd", ".btm", ".ps1", ".vbs", ".vbe", ".wsf", ".wsh", ".hta", ".msc"}
+_WIN_IMAGE_EXT = {".exe", ".com"}
+_EXTERNAL_ENV_ALLOW = frozenset({
+    "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR",
+    "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
+    "LANG", "LC_ALL", "LC_CTYPE", "TERM", "DISPLAY", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR",
+})
+
+
+def _external_env() -> dict[str, str]:
+    """Minimal environment for user-configured external fetchers: omits API keys, tokens and other secrets."""
+    env = {k: v for k, v in os.environ.items() if k.upper() in _EXTERNAL_ENV_ALLOW}
+    env.update({"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
+    return env
 
 
 def _external_argv(var: str) -> list[str] | None:
     """The program named by an environment variable, or None. The value is one absolute path to a program or script, or
     the name of a program on PATH; a path relative to the current directory is refused. A .py script runs with this
-    Python, a .mjs or .js script with node. Nothing is downloaded or run through a package runner."""
+    Python (-I), a .mjs or .js script with node. Shell-dispatched extensions (.bat/.cmd/...) are refused."""
     raw = (os.environ.get(var) or "").strip().strip('"')
     if not raw:
         return None
@@ -135,10 +153,14 @@ def _external_argv(var: str) -> list[str] | None:
         return None
     suffix = Path(path).suffix.lower()
     if suffix == ".py":
-        return [sys.executable, path]
+        return [sys.executable, "-I", path]
     if suffix in (".mjs", ".js"):
         node = _which("node")
-        return [node, path] if node else None
+        if not node or Path(node).suffix.lower() in _SHELL_EXT or (os.name == "nt" and Path(node).suffix.lower() not in _WIN_IMAGE_EXT):
+            return None
+        return [node, path]
+    if suffix in _SHELL_EXT or (os.name == "nt" and suffix not in _WIN_IMAGE_EXT):
+        return None
     return [path]
 
 
@@ -167,34 +189,134 @@ def _run(cmd, timeout=90):
     return E.run(cmd, timeout=timeout)
 
 
+_DEFAULT_RUN = _run
+
+
+def _run_external(cmd, timeout=120):
+    if _run is _DEFAULT_RUN:
+        return E.run(cmd, timeout=timeout, env=_external_env())
+    return _run(cmd, timeout)
+
+
 def fetch_command(url: str) -> dict:
     """Page text from an external command the user names in AIBF_PAGE_TEXT_CMD. It is called with the URL as its only
     argument and prints the page text (or JSON with a "text" or "content" key) on stdout."""
+    why = E.fetch_refusal(url)
+    if why:
+        return {"ok": False, "backend": "command", "error": f"refused: {why}"}
     argv = _external_argv(PAGE_TEXT_CMD)
     if argv is None:
         return {"ok": False, "backend": "command", "error": f"no page-text command (set {PAGE_TEXT_CMD} to an absolute path or a program on PATH)"}
-    code, out, err = _run([*argv, url], 120)
+    code, out, err = _run_external([*argv, url], 120)
     text = out.strip()
     if code != 0 or not text:
         return {"ok": False, "backend": "command", "error": (err or "no text").strip()[-300:]}
     if text.startswith("{"):
         try:
             j = json.loads(text)
-            text = j.get("text") or j.get("content") or text
         except ValueError:
-            pass
+            j = None
+        if isinstance(j, dict):
+            picked = j.get("text") if j.get("text") not in (None, "") else j.get("content")
+            if picked not in (None, ""):
+                if not isinstance(picked, str):
+                    return {"ok": False, "backend": "command", "error": "command JSON text/content is not a string"}
+                text = picked
     return {"ok": True, "backend": "command", "text": text, "meta": {}}
 
 
 # --- minimal CDP client (stdlib only) for a Lightpanda server the user started with "lightpanda serve" ---
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.URLError(f"redirect refused (HTTP {code})")
+
+
+def _is_loopback_host(host: str) -> bool:
+    h = (host or "").strip("[]").lower().rstrip(".")
+    if not h:
+        return False
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return h == "localhost"
+
+
+def _resolve_loopback(host: str, port: int) -> list[tuple]:
+    h = host.strip("[]")
+    infos = socket.getaddrinfo(h, port, 0, socket.SOCK_STREAM)
+    if not infos:
+        raise OSError(f"{host}: no address")
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        except ValueError:
+            raise E.SAFE.RefusedAddress(f"{host} resolves to a non-loopback address")
+        if not ip.is_loopback:
+            raise E.SAFE.RefusedAddress(f"{host} resolves to a non-loopback address ({ip})")
+    return infos
+
+
+def _connect_infos(infos: list[tuple], timeout: float) -> socket.socket:
+    last: OSError | None = None
+    for family, socktype, proto, _canon, sockaddr in infos:
+        sock = socket.socket(family, socktype, proto)
+        try:
+            if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                sock.settimeout(timeout)
+            sock.connect(sockaddr)
+            return sock
+        except OSError as e:
+            last = e
+            sock.close()
+    raise last or OSError("could not connect")
+
+
+def _loopback_create_connection(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None) -> socket.socket:
+    host, port = address
+    return _connect_infos(_resolve_loopback(host, port), timeout)
+
+
+class _LoopbackHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self._create_connection = _loopback_create_connection
+
+
+class _LoopbackHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self._create_connection = _loopback_create_connection
+
+
+class _LoopbackHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_LoopbackHTTPConnection, req)
+
+
+class _LoopbackHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_LoopbackHTTPSConnection, req, context=self._context)
+
+
 class _WS:
-    def __init__(self, url: str, timeout: float = 30):
+    def __init__(self, url: str, timeout: float = 30, allow_loopback_port: int | None = None):
+        if not isinstance(url, str) or any(ord(c) < 33 or ord(c) == 127 for c in url):
+            raise E.SAFE.RefusedAddress("invalid websocket URL")
         u = urllib.parse.urlsplit(url)
-        self.sock = socket.create_connection((u.hostname, u.port or 80), timeout=timeout)
+        if u.scheme.lower() != "ws" or not u.hostname or u.username is not None or u.password is not None:
+            raise E.SAFE.RefusedAddress("websocket URL must be ws:// with a host and no credentials")
+        port = u.port or 80
+        if allow_loopback_port is not None:
+            if port != allow_loopback_port or not _is_loopback_host(u.hostname):
+                raise E.SAFE.RefusedAddress(f"websocket target {u.hostname}:{port} does not match CDP server")
+            self.sock = _connect_infos(_resolve_loopback(u.hostname, port), timeout)
+        else:
+            self.sock = E.SAFE.guarded_create_connection((u.hostname, port), timeout=timeout)
         key = base64.b64encode(os.urandom(16)).decode()
-        path = u.path or "/"
-        req = (f"GET {path} HTTP/1.1\r\nHost: {u.hostname}:{u.port or 80}\r\nUpgrade: websocket\r\n"
+        path = (u.path or "/") + (f"?{u.query}" if u.query else "")
+        host_hdr = f"[{u.hostname}]" if ":" in u.hostname else u.hostname
+        req = (f"GET {path} HTTP/1.1\r\nHost: {host_hdr}:{port}\r\nUpgrade: websocket\r\n"
                f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n")
         self.sock.sendall(req.encode())
         buf = b""
@@ -260,13 +382,39 @@ class _WS:
 
 
 def fetch_lightpanda(url: str) -> dict:
-    cdp = os.environ.get("LIGHTPANDA_CDP")
+    why = E.fetch_refusal(url)
+    if why:
+        return {"ok": False, "backend": "lightpanda", "error": f"refused: {why}"}
+    cdp = (os.environ.get("LIGHTPANDA_CDP") or "").strip()
     if cdp:
         ws = None
         try:
-            with urllib.request.urlopen(cdp.rstrip("/") + "/json/version", timeout=10) as r:
-                ws_url = json.loads(r.read().decode())["webSocketDebuggerUrl"]
-            ws = _WS(ws_url)
+            cu = urllib.parse.urlsplit(cdp)
+            if (cu.scheme.lower() not in ("http", "https") or not cu.hostname
+                    or cu.username is not None or cu.password is not None
+                    or any(ord(c) < 33 or ord(c) == 127 for c in cdp)):
+                return {"ok": False, "backend": "lightpanda", "error": "cdp: invalid LIGHTPANDA_CDP URL"}
+            cdp_port = cu.port or (443 if cu.scheme.lower() == "https" else 80)
+            is_local = _is_loopback_host(cu.hostname)
+            if is_local:
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _LoopbackHTTPHandler(),
+                                                     _LoopbackHTTPSHandler(), _NoRedirect())
+            else:
+                why_cdp = E.SAFE.url_problem(cdp)
+                if why_cdp:
+                    return {"ok": False, "backend": "lightpanda", "error": f"cdp refused: {why_cdp}"}
+                opener = E.SAFE.guarded_opener(_NoRedirect())
+            with opener.open(cdp.rstrip("/") + "/json/version", timeout=10) as r:
+                ws_url = json.loads(r.read(65536).decode("utf-8", "replace")).get("webSocketDebuggerUrl")
+            if not isinstance(ws_url, str):
+                return {"ok": False, "backend": "lightpanda", "error": "cdp: missing webSocketDebuggerUrl"}
+            if is_local:
+                ws = _WS(ws_url, allow_loopback_port=cdp_port)
+            else:
+                wu = urllib.parse.urlsplit(ws_url)
+                if (wu.hostname or "").lower() != cu.hostname.lower() or (wu.port or 80) != cdp_port:
+                    return {"ok": False, "backend": "lightpanda", "error": "cdp: webSocketDebuggerUrl host/port mismatch"}
+                ws = _WS(ws_url)
             seq = [0]
 
             def call(method, params=None, session=None):
@@ -313,12 +461,33 @@ def fetch_lightpanda(url: str) -> dict:
 
 def fetch_scrapling(url: str) -> dict:
     """Plain Fetcher only, with its stealth headers switched off. The stealth variant is a separate opt-in backend."""
+    why = E.fetch_refusal(url)
+    if why:
+        return {"ok": False, "backend": "scrapling", "error": f"refused: {why}"}
     try:
         from scrapling.fetchers import Fetcher
     except Exception as e:
         return {"ok": False, "backend": "scrapling", "error": f"scrapling not installed ({type(e).__name__})"}
     try:
-        page = Fetcher.get(url, stealthy_headers=False, timeout=30)
+        cur, page = url, None
+        for hop in range(6):
+            why = E.fetch_refusal(cur)
+            if why:
+                return {"ok": False, "backend": "scrapling", "error": f"refused: {why}"}
+            try:
+                page = Fetcher.get(cur, stealthy_headers=False, timeout=30, follow_redirects=False)
+            except TypeError:
+                page = Fetcher.get(cur, stealthy_headers=False, timeout=30)
+                break
+            status = getattr(page, "status", None)
+            hdrs = getattr(page, "headers", None) or {}
+            loc = (hdrs.get("location") or hdrs.get("Location")) if hasattr(hdrs, "get") else None
+            if status in (301, 302, 303, 307, 308) and loc:
+                if hop == 5:
+                    return {"ok": False, "backend": "scrapling", "error": "too many redirects"}
+                cur = urllib.parse.urljoin(cur, str(loc))
+                continue
+            break
         raw = getattr(page, "html_content", None) or str(getattr(page, "body", "") or "")
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8", "replace")
@@ -332,6 +501,9 @@ def fetch_scrapling(url: str) -> dict:
 def fetch_scrapling_stealth(url: str) -> dict:
     """OPT-IN. Scrapling's StealthyFetcher with its built-in Cloudflare/Turnstile solving. Only reached when stealth is
     enabled (--stealth or AIBF_STEALTH=1). No cookies, no stored session, no login, no third-party solving service."""
+    why = E.fetch_refusal(url)
+    if why:
+        return {"ok": False, "backend": "stealth", "error": f"refused: {why}"}
     try:
         from scrapling.fetchers import StealthyFetcher
     except Exception as e:
@@ -695,21 +867,31 @@ def _http_json(url: str, headers: dict | None = None, timeout: float = 20):
     return _http_json_status(url, headers, timeout)[0]
 
 
-def github_search(term: str, limit: int = 5) -> list[dict]:
+def github_search(term: str, limit: int = 5, errors: list[str] | None = None) -> list[dict]:
     if E.gh_disabled():
+        if errors is not None:
+            errors.append("GitHub search skipped (AIBF_NO_GH)")
         return []
     rows = []
+    gh_ok = False
     if E.which("gh"):
         code, out, _ = _run(["gh", "search", "repos", "--limit", str(limit), "--sort", "stars", "--json",
                              "fullName,stargazersCount,description,updatedAt", "--", term], 60)
         if code == 0:
             try:
-                rows = json.loads(out)
+                parsed = json.loads(out)
+                if isinstance(parsed, list):
+                    rows = parsed
+                    gh_ok = True
             except ValueError:
                 rows = []
-    if not rows:
-        data = _http_json(f"https://api.github.com/search/repositories?q={urllib.parse.quote(term)}&sort=stars&per_page={limit}",
-                          {"Accept": "application/vnd.github+json"}) or {}
+    if not gh_ok:
+        data, st = _http_json_status(f"https://api.github.com/search/repositories?q={urllib.parse.quote(term)}&sort=stars&per_page={limit}",
+                                     {"Accept": "application/vnd.github+json"})
+        if st != "ok" or not isinstance(data, dict):
+            if errors is not None:
+                errors.append(f"GitHub search failed ({st})")
+            return []
         rows = [{"fullName": r["full_name"], "stargazersCount": r.get("stargazers_count"), "description": r.get("description"),
                  "updatedAt": r.get("pushed_at")} for r in data.get("items", [])]
     return [{"source": "github", "id": r["fullName"], "url": f"https://github.com/{r['fullName']}",
@@ -734,10 +916,14 @@ def github_code_search(term: str, limit: int = 5) -> list[dict]:
     return res
 
 
-def hf_search(term: str, limit: int = 4) -> list[dict]:
+def hf_search(term: str, limit: int = 4, errors: list[str] | None = None) -> list[dict]:
     out = []
     for kind in ("models", "spaces", "datasets"):
-        data = _http_json(f"https://huggingface.co/api/{kind}?search={urllib.parse.quote(term)}&limit={limit}")
+        data, st = _http_json_status(f"https://huggingface.co/api/{kind}?search={urllib.parse.quote(term)}&limit={limit}")
+        if st != "ok":
+            if errors is not None:
+                errors.append(f"Hugging Face {kind} search failed ({st})")
+            continue
         if not isinstance(data, list):
             continue
         for r in data:
@@ -880,11 +1066,14 @@ def match(clues: list[dict], offline: bool = False, limit_terms: int = 4) -> dic
     terms = search_terms(clues, limit_terms)
     results: dict[str, list[dict]] = {}
     skipped = []
+    search_errors: list[str] = []
     if offline:
         skipped.append("offline: no GitHub, Hugging Face or web search")
+        if terms:
+            search_errors.append("offline: no GitHub, Hugging Face or web search")
     else:
         for t in terms:
-            rows = github_search(t) + github_code_search(t, 3) + hf_search(t)
+            rows = github_search(t, errors=search_errors) + github_code_search(t, 3) + hf_search(t, errors=search_errors)
             results[t] = rows
         if web_provider():
             for t in terms[:2]:
@@ -892,7 +1081,10 @@ def match(clues: list[dict], offline: bool = False, limit_terms: int = 4) -> dic
         else:
             skipped.append("web search: no provider configured (AIBF_SEARXNG_URL, BRAVE_API_KEY, or GOOGLE_CSE_KEY + GOOGLE_CSE_CX)")
     ranked = rank_candidates(clues, results)
-    return {"terms": terms, "candidates": ranked[:10], "web_provider": web_provider(), "skipped": skipped}
+    out = {"terms": terms, "candidates": ranked[:10], "web_provider": web_provider(), "skipped": skipped}
+    if search_errors:
+        out["search_errors"] = list(dict.fromkeys(search_errors))
+    return out
 
 
 # ============================================================== deep static audit
@@ -1318,7 +1510,7 @@ def source_status(clues: list[dict], candidates: list[dict], audit_failure: str 
 
 def bullshit_level(post_text: str, clues: list[dict], candidates: list[dict], audit: dict | None, blocked_site: bool,
                    provenance: dict | None = None, reputation: dict | None = None, blocklisted: str | None = None,
-                   audit_failure: str | None = None) -> dict:
+                   audit_failure: str | None = None, search_failure: str | None = None) -> dict:
     """0..999, a meme scale built from named parts (aibf_score.py) so every point can be explained.
     A post that could not be read is not scored at all (level None, verdict UNREACHABLE): failing to fetch is not
     evidence about the post. A repository that could not be confirmed adds no points and no REAL verdict: UNVERIFIABLE."""
@@ -1336,40 +1528,46 @@ def bullshit_level(post_text: str, clues: list[dict], candidates: list[dict], au
     if direct:
         pass  # a confirmed link adds nothing; an unconfirmed one is reported below, without points either way
     elif not (top and top["confidence"] >= 0.35):
-        parts.append({"part": "no repository or model found behind the post", "points": S.source_points("none"), "evidence": []})
+        if search_failure:
+            kind, why = "source", search_failure
+        else:
+            parts.append({"part": "no repository or model found behind the post", "points": S.source_points("none"), "evidence": []})
     else:
         parts.append({"part": "source only inferred from search, no direct link", "points": S.source_points("inferred"), "evidence": [top["id"]]})
     if kind == "source":
         parts.append({"part": "source not confirmed", "points": 0, "evidence": [why]})
     elif kind == "audit":
         parts.append({"part": "audit did not complete", "points": 0, "evidence": [why]})
-    if audit:
+    unconfirmed_direct = bool(direct) and any(c.get("direct") and c.get("state") != "exists" for c in candidates)
+    skip_repo_signals = unconfirmed_direct or kind == "audit"
+    if audit and not skip_repo_signals:
         risk = audit.get("code_risk", audit.get("risk_score", 0))
         if risk:
             parts.append({"part": "code signals in the best match", "points": S.code_points(risk),
                           "evidence": sorted(k for k in audit.get("categories", {}))[:8]})
-    if provenance and provenance.get("points"):
+    if provenance and provenance.get("points") and not skip_repo_signals:
         parts.append({"part": "provenance of the best match", "points": S.provenance_points(provenance["points"]),
                       "evidence": [s["signal"] for s in provenance.get("signals", [])][:6]})
     if reputation and reputation.get("points"):
         parts.append({"part": "reputation of the posting account", "points": S.reputation_points(reputation["points"]),
                       "evidence": [reputation.get("summary") or ""]})
     summed = min(S.LEVEL_MAX, LEVEL_MAX, sum(p["points"] for p in parts))
-    malware = bool(audit) and S.is_malware(audit.get("categories"))
+    malware = bool(audit) and not skip_repo_signals and S.is_malware(audit.get("categories"))
     total, floors = S.apply_floors(summed, malware=malware, blocklisted=bool(blocklisted))
     total = min(total, LEVEL_MAX)
     if floors:
         f = floors[-1]
         ev = [blocklisted] if f == "blocklist" else sorted(k for k in (audit or {}).get("categories", {}) if k in S.MALWARE_CATEGORIES)[:6]
         parts.append({"part": f"{f} floor: the level is at least {total}", "points": total - summed, "evidence": ev})
-    verdict = S.band(total)
-    if verdict is None:
-        if kind:
-            verdict = "UNVERIFIABLE"
-        elif direct or (top and top["confidence"] >= 0.6 and top.get("state") == "exists"):
-            verdict = "LIKELY REAL (check the evidence)"
-        else:
-            verdict = "UNVERIFIABLE"
+    if kind and not floors:
+        verdict = "UNVERIFIABLE"
+    else:
+        verdict = S.band(total)
+        if verdict is None:
+            if direct or (top and top["confidence"] >= 0.6 and top.get("state") == "exists"):
+                verdict = "LIKELY REAL (check the evidence)"
+            else:
+                verdict = "UNVERIFIABLE"
     out = {"bullshit_level": total, "scale_max": LEVEL_MAX, "verdict": verdict, "parts": parts}
     if floors:
         out["floors"] = floors
@@ -1451,6 +1649,9 @@ def capture_page(page, out_dir: Path, interval: float = 2.0, max_seconds: float 
 def shots_scrapling(url: str, out_dir: Path, interval: float, max_seconds: float, stealth_mode: bool) -> dict:
     """Playwright through Scrapling: DynamicFetcher, or (opt-in) StealthyFetcher. The page action does the screenshots."""
     name = "stealth" if stealth_mode else "scrapling"
+    why = E.fetch_refusal(url)
+    if why:
+        return {"ok": False, "backend": name, "error": f"refused: {why}"}
     try:
         if stealth_mode:
             from scrapling.fetchers import StealthyFetcher as Fetch
@@ -1482,6 +1683,9 @@ def shots_scrapling(url: str, out_dir: Path, interval: float, max_seconds: float
 def shots_command(url: str, out_dir: Path) -> dict:
     """A full-page screenshot from an external command the user names in AIBF_PAGE_SHOT_CMD. It is called as
     <command> <url> <output.png> and must write the PNG. A page that classifies as a wall is not captured."""
+    why = E.fetch_refusal(url)
+    if why:
+        return {"ok": False, "backend": "command", "error": f"refused: {why}"}
     argv = _external_argv(PAGE_SHOT_CMD)
     if argv is None:
         return {"ok": False, "backend": "command", "error": f"no screenshot command (set {PAGE_SHOT_CMD} to an absolute path or a program on PATH)"}
@@ -1491,7 +1695,7 @@ def shots_command(url: str, out_dir: Path) -> dict:
         return {"ok": True, "backend": "command", "blocked": wall, "full_page": None, "element_shots": [], "video": False, "notes": []}
     out_dir.mkdir(parents=True, exist_ok=True)
     full = out_dir / "page_full.png"
-    code, _, err = _run([*argv, url, str(full)], 120)
+    code, _, err = _run_external([*argv, url, str(full)], 120)
     if code != 0 or not full.exists():
         return {"ok": False, "backend": "command", "error": (err or "no screenshot").strip()[-300:]}
     return {"ok": True, "backend": "command", "full_page": full.as_posix(), "element_shots": [], "video": False,
@@ -1636,6 +1840,7 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
             if pg.get("hint"):
                 report["fetch"]["hint"] = pg["hint"]
     elif urls and offline:
+        blocked_site = True
         report["notes"].append("offline: page not fetched")
 
     # 2. clip
@@ -1727,15 +1932,24 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
     audit_failure = None
     facts_by_slug: dict[str, dict] = {}
     confirm_candidates(m["candidates"], offline, facts_out=facts_by_slug)
-    top_gh = next((c for c in m["candidates"] if c["source"].startswith("github") and c["confidence"] >= 0.35), None)
+    direct_cand = next((c for c in m["candidates"] if c.get("direct")), None)
+    if direct_cand is not None:
+        top_gh = direct_cand if direct_cand["source"].startswith("github") else None
+    else:
+        top_gh = next((c for c in m["candidates"] if c["source"].startswith("github") and c["confidence"] >= 0.35), None)
+    slug = None
     if top_gh and not offline:
-        slug = E.parse_repo(top_gh["id"])
-        facts = facts_by_slug.get(slug.lower()) or E.repo_facts(slug)
-        if facts.get("exists"):
-            _set_state(top_gh, "exists")
-        elif top_gh.get("state") != "exists":  # a search hit already proved it exists; otherwise keep GitHub's answer
-            _set_state(top_gh, facts.get("state", "unknown"), facts.get("reason", ""))
-    if do_audit and top_gh and not offline and top_gh.get("state") != "missing":
+        try:
+            slug = E.parse_repo(top_gh["id"])
+        except SystemExit:
+            _set_state(top_gh, "unknown", "not a valid GitHub repository name")
+        if slug:
+            facts = facts_by_slug.get(slug.lower()) or E.repo_facts(slug)
+            if facts.get("exists"):
+                _set_state(top_gh, "exists")
+            elif top_gh.get("state") != "exists":  # a search hit already proved it exists; otherwise keep GitHub's answer
+                _set_state(top_gh, facts.get("state", "unknown"), facts.get("reason", ""))
+    if do_audit and top_gh and slug and not offline and top_gh.get("state") != "missing":
         try:
             # FETCH + EXTRACT: source archive from codeload.github.com, safe extraction, read-only. No git.
             q, qmeta = E.quarantine_fetch(top_gh["id"])
@@ -1745,25 +1959,34 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
                 top_gh["confirmed_by"] = "archive"
             # ANALYZE: network-free phase (socket guard on), static only.
             audit = E.analyze_quarantine(q, sandbox, deep=True, facts=facts)
-            audit["repo"] = E.parse_repo(top_gh["id"])
+            audit["repo"] = slug
             audit["quarantine"] = qmeta
         except SystemExit as e:
             audit_failure = str(e)
             report["notes"].append(audit_failure)
+    if direct_cand is not None and direct_cand.get("state") != "exists":
+        audit = None
     report["audit"] = None if audit is None else {k: audit[k] for k in ("repo", "verdict", "risk_score", "code_risk", "categories", "trust_signals", "endpoints", "executed", "note") if k in audit}
 
     # 7. provenance of the best match (GitHub facts gathered in the FETCH phase above)
-    prov = provenance(facts, audit) if facts and facts.get("exists") else None
+    prov = provenance(facts, audit) if facts and facts.get("exists") and not audit_failure else None
     if prov is not None:
         report["provenance"] = prov
 
     # 8. level
     rep_part = {"points": rep["points"], "summary": rep["summary"]} if rep and rep["points"] else None
+    fail_reasons = list(m.get("search_errors") or [])
+    if urls and offline:
+        fail_reasons.insert(0, "offline: page not fetched")
+    search_failure = "; ".join(dict.fromkeys(fail_reasons)) if fail_reasons else None
     lvl = bullshit_level(post_text, clues, m["candidates"], audit, blocked_site, provenance=prov, reputation=rep_part,
-                         audit_failure=audit_failure)
+                         audit_failure=audit_failure, search_failure=search_failure)
     report.update(lvl)
     if blocked_site and not post_text.strip():
-        if (report.get("fetch") or {}).get("status") == "REFUSED":
+        if offline:
+            report["status"] = "OFFLINE"
+            report["ask_user"] = "Offline mode skipped fetching the URL. Paste the post text (aibf check --caption \"...\"), attach a screenshot, or rerun without --offline."
+        elif (report.get("fetch") or {}).get("status") == "REFUSED":
             report["status"] = "REFUSED"
             report["ask_user"] = (f"This address is not on the public internet ({report['fetch'].get('reason')}), so it was not fetched. "
                                   "Paste the post text (aibf check --caption \"...\") or attach a screenshot.")
@@ -1809,7 +2032,7 @@ def cross_exam_stage(report: dict, d: Path, sources: dict, clues: list, candidat
     """After the deterministic pipeline: two judges from different model families check the same evidence.
     The deterministic level, verdict and audit are not changed by it."""
     X = E._sibling("crossexam")
-    if report.get("status") in ("BLOCKED_BY_SITE", "REFUSED") and not any((v or "").strip() for v in sources.values()):
+    if report.get("status") in ("BLOCKED_BY_SITE", "REFUSED", "OFFLINE") and not any((v or "").strip() for v in sources.values()):
         report["cross_exam"] = X.skipped_result("the post could not be read, so there is no evidence to judge")
         return
     evidence = X.build_evidence(report, sources, clues, candidates, audit, _readme_excerpt(quarantine_path))
@@ -1883,7 +2106,7 @@ def report_flags(r: dict) -> list[str]:
     elif cands and not any(n.startswith("no repository") for n in names) and cands[0].get("state") == "exists":
         out.append("REAL REPO FOUND: " + str(cands[0].get("id")))
     a = r.get("audit")
-    if a and a.get("verdict"):
+    if a and a.get("verdict") and not unconfirmed:
         out.append("AUDIT: " + str(a["verdict"]))
     ce = r.get("cross_exam") or {}
     if ce.get("status") == "OK":
@@ -1895,7 +2118,8 @@ def closing_stamp(r: dict) -> str:
     """Closing line of the report when the post is link-bait. It points at "the actual repo", so it is left off when no
     repository was confirmed."""
     parts = [p.get("part", "") for p in r.get("parts") or []]
-    if any(x.startswith(("source not confirmed", "audit did not complete")) for x in parts) or r.get("verdict") == "UNREACHABLE":
+    if (any(x.startswith(("no repository", "source not confirmed", "audit did not complete")) for x in parts)
+            or r.get("verdict") in ("UNREACHABLE", "UNVERIFIABLE")):
         return ""
     if any(x.startswith("bait phrasing") for x in parts):
         return "F*** YOU. HERE'S THE ACTUAL REPO."
@@ -1917,7 +2141,7 @@ def render_markdown(r: dict) -> str:
     if r.get("action"):
         ad = r.get("action_detail") or {}
         L += [f"Action: **{r['action']}** ({ad.get('stamp', '')}: {ad.get('why', '')}). The action is what to do with it; the verdict above is whether the post is true.", ""]
-    if r.get("status") in ("BLOCKED_BY_SITE", "REFUSED"):
+    if r.get("status") in ("BLOCKED_BY_SITE", "REFUSED", "OFFLINE"):
         L += [f"{r['status']}. " + r.get("ask_user", ""), ""]
     flags = report_flags(r)
     if flags:

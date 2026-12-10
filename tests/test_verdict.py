@@ -91,6 +91,20 @@ def test_nonexistent_repo_is_unverifiable(aibf, T, tmp_path, monkeypatch):
     assert "UNVERIFIED:" in md and "REAL REPO FOUND" not in md and "LIKELY REAL" not in md and "ABSORB" not in md
     assert "audit" not in r or r["audit"] is None
     assert r["match"]["candidates"][0]["state"] == "missing"
+    # Direct HF 404 + unrelated GitHub search hit must not audit the search hit or override UNVERIFIABLE.
+    monkeypatch.setattr(T, "match", lambda clues, offline=False, limit_terms=4: {
+        "terms": ["tool"], "web_provider": None, "skipped": [],
+        "candidates": [
+            {"source": "huggingface", "id": "org/no-such-model", "url": "https://huggingface.co/org/no-such-model",
+             "direct": True, "state": "unchecked", "score": 86, "confidence": 0.86, "evidence": ["link"]},
+            {"source": "github", "id": "other/tool", "url": "https://github.com/other/tool",
+             "state": "exists", "score": 35, "confidence": 0.35, "evidence": ["search"]},
+        ],
+    })
+    monkeypatch.setattr(T, "_http_json_status", lambda url, headers=None, timeout=20: (None, "not_found"))
+    r_hf = T.pipeline(["Comment AI and I'll DM you the link. huggingface.co/org/no-such-model"], out_dir=tmp_path / "hf")
+    assert r_hf["verdict"] == "UNVERIFIABLE" and r_hf["audit"] is None
+    assert not any(f.startswith("AUDIT:") for f in T.report_flags(r_hf))
 
 
 def test_rate_limited_and_quarantine_refused_is_unverifiable(aibf, T, tmp_path, monkeypatch):
@@ -111,6 +125,16 @@ def test_quarantine_refused_for_an_existing_repo_is_unverifiable(aibf, T, tmp_pa
     md = T.render_markdown(r)
     assert "REAL REPO FOUND" not in md and "AUDIT:" not in md and "ABSORB" not in md and "clean static audit" not in md
     assert r["audit"] is None
+    # High bait + provenance + reputation must still stay UNVERIFIABLE when audit_failure is set.
+    cands = [{"source": "github", "id": "acme-fictional/x", "direct": True, "state": "exists", "confidence": 0.99}]
+    b = T.bullshit_level(
+        "Comment AI and I'll DM you the link. This changes everything. RIP developer. 99% of people.",
+        [{"kind": "github_repo", "value": "acme-fictional/x"}], cands, None, False,
+        provenance={"points": 150, "signals": [{"signal": "very young repository", "points": 40}]},
+        reputation={"points": 149, "summary": "@hype"},
+        audit_failure="quarantine refused: archive too large",
+    )
+    assert b["verdict"] == "UNVERIFIABLE" and not any(p["part"] == "provenance of the best match" for p in b["parts"])
 
 
 def test_unreachable_post_is_not_scored(aibf, T, tmp_path, monkeypatch):
@@ -188,7 +212,7 @@ def test_a_search_hit_is_an_answer_but_a_web_result_is_not(T):
     assert ranked["https://blog.example/x"]["state"] == "unchecked"
 
 
-def test_confirm_candidates_states(aibf, T, monkeypatch):
+def test_confirm_candidates_states(aibf, T, tmp_path, monkeypatch):
     answers = {"a/yes": EXISTS, "a/no": MISSING, "a/rate": UNKNOWN}
     monkeypatch.setattr(aibf, "repo_facts", lambda slug: dict(answers[slug]))
     clues = T.extract_clues({"c": "github.com/a/yes github.com/a/no github.com/a/rate"})
@@ -197,6 +221,9 @@ def test_confirm_candidates_states(aibf, T, monkeypatch):
     assert "404" in got["a/no"]["reason"] and "rate limit" in got["a/rate"]["reason"]
     off = T.confirm_candidates(T.rank_candidates(clues, {}), offline=True)
     assert {c["state"] for c in off} == {"unknown"} and all("offline" in c["reason"] for c in off)
+    # Invalid normalized slug (e.g. github.com/foo/..) must stay unknown and not abort pipeline with SystemExit.
+    r_inv = T.pipeline(["Check github.com/foo/.. right now"], out_dir=tmp_path / "inv")
+    assert r_inv["verdict"] == "UNVERIFIABLE" and r_inv["match"]["candidates"][0]["state"] == "unknown"
 
 
 def test_hugging_face_links_are_checked_too(aibf, T, monkeypatch):

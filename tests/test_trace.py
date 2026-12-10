@@ -79,6 +79,65 @@ def test_backend_forced_and_all_blocked(T, monkeypatch):
     r = T.fetch_page("https://social.example/p/1", "http")
     assert not r["ok"] and r["blocked"] == "HTTP 403"
     assert [t["backend"] for t in r["tried"]] == ["http"]
+    # G3: Lightpanda CDP / _WS guards and Scrapling redirect checks
+    import http.server
+    import threading
+    import types
+    with pytest.raises(T.E.SAFE.RefusedAddress):
+        T._WS("ws://127.0.0.1:1/")
+    monkeypatch.setenv("LIGHTPANDA_CDP", "http://169.254.169.254/")
+    assert not T.fetch_lightpanda("https://social.example/p/1")["ok"]
+    mode = {"kind": "bad_ws"}
+
+    class _CdpHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if mode["kind"] == "redirect":
+                self.send_response(302)
+                self.send_header("Location", "http://169.254.169.254/latest/meta-data/")
+                self.end_headers()
+                return
+            body = json.dumps({"webSocketDebuggerUrl": "ws://127.0.0.1:1/devtools"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _CdpHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("LIGHTPANDA_CDP", f"http://127.0.0.1:{srv.server_address[1]}")
+        r_ws = T.fetch_lightpanda("https://social.example/p/1")
+        assert not r_ws["ok"] and "does not match" in r_ws["error"]
+        mode["kind"] = "redirect"
+        r_red = T.fetch_lightpanda("https://social.example/p/1")
+        assert not r_red["ok"] and "redirect refused" in r_red["error"]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    seen = []
+
+    class _FakeResp:
+        def __init__(self, status, headers=None, html_content=""):
+            self.status, self.headers, self.html_content = status, headers or {}, html_content
+
+    class _Fetcher:
+        @staticmethod
+        def get(url, **kw):
+            seen.append(url)
+            return _FakeResp(302, {"Location": "http://127.0.0.1/secret"})
+
+    smod = types.ModuleType("scrapling.fetchers")
+    smod.Fetcher = _Fetcher
+    spkg = types.ModuleType("scrapling")
+    spkg.fetchers = smod
+    monkeypatch.setitem(sys.modules, "scrapling", spkg)
+    monkeypatch.setitem(sys.modules, "scrapling.fetchers", smod)
+    r_sc = T.fetch_scrapling("https://social.example/start")
+    assert not r_sc["ok"] and "refused" in r_sc["error"].lower() and seen == ["https://social.example/start"]
 
 
 def test_auto_skips_missing_backends(T, monkeypatch):
@@ -279,11 +338,25 @@ def test_lev1(T):
     assert not T._lev1("flask", "django")
 
 
-def test_pipeline_pasted_text_offline(T, tmp_path):
+def test_pipeline_pasted_text_offline(T, tmp_path, monkeypatch):
     r = T.pipeline(["Comment 'AI' and I'll DM you the link"], offline=True, out_dir=tmp_path / "o")
     assert r["status"] == "OK"
     assert r["bullshit_level"] >= 350
     assert (tmp_path / "o" / "report.md").exists()
+    # G4: offline URL or failed GitHub search must not add SOURCE_NONE (300)
+    r1 = T.pipeline(["https://social.example/p/1"], caption="Comment AI and I'll DM you the link", offline=True, out_dir=tmp_path / "o1")
+    assert r1["verdict"] == "UNVERIFIABLE"
+    assert not any(p["part"].startswith("no repository") for p in r1["parts"])
+    assert any(p["part"] == "source not confirmed" for p in r1["parts"])
+    r2 = T.pipeline(["https://social.example/p/1"], offline=True, out_dir=tmp_path / "o2")
+    assert r2["bullshit_level"] is None and r2["verdict"] == "UNREACHABLE"
+    monkeypatch.delenv("AIBF_NO_GH", raising=False)
+    monkeypatch.setattr(T.E, "which", lambda n: None)
+    monkeypatch.setattr(T, "_http_json_status", lambda url, headers=None, timeout=20: (None, "HTTP 403"))
+    r3 = T.pipeline(["Comment AI and I'll DM you the link. pip install magicprompt"], offline=False, out_dir=tmp_path / "o3")
+    assert r3["verdict"] == "UNVERIFIABLE"
+    assert not any(p["part"].startswith("no repository") for p in r3["parts"])
+    assert any("HTTP 403" in ";".join(p["evidence"]) for p in r3["parts"])
 
 
 def test_pipeline_blocked_asks_for_text(T, tmp_path, monkeypatch):
@@ -632,3 +705,10 @@ def test_closing_stamp_only_for_link_bait(T):
     assert md.rstrip().endswith("F*** YOU. HERE'S THE ACTUAL REPO.")
     plain = {"bullshit_level": 100, "verdict": "LIKELY REAL", "parts": []}
     assert "HERE'S THE ACTUAL REPO" not in T.render_markdown(plain)
+    no_repo = {"bullshit_level": 400, "verdict": "OVERSOLD",
+               "parts": [{"part": "bait phrasing in the post", "points": 100, "evidence": ["comment AI"]},
+                         {"part": "no repository or model found behind the post", "points": 300, "evidence": []}]}
+    assert T.closing_stamp(no_repo) == ""
+    unver = {"bullshit_level": 100, "verdict": "UNVERIFIABLE",
+             "parts": [{"part": "bait phrasing in the post", "points": 100, "evidence": ["comment AI"]}]}
+    assert T.closing_stamp(unver) == ""
