@@ -27,8 +27,8 @@ First version. No tag or release has been made yet.
 - One-link pipeline: `aibf <url>` (same as `aibf check <url>`) fetches the post, the public clip, keyframes and OCR,
   extracts clues, matches GitHub, Hugging Face and optional web search, audits the best match statically and prints a
   BULLSHIT LEVEL report. Accepts pasted text, a screenshot or a saved video as fallbacks.
-- Pluggable page-text backends with auto-fallback: Peektopus CLI, Lightpanda (CDP or CLI), Scrapling plain Fetcher,
-  plain HTTP. Chosen with `--browser auto|peektopus|lightpanda|scrapling|http`.
+- Pluggable page-text backends with auto-fallback: an external command you name (`AIBF_PAGE_TEXT_CMD`), Lightpanda (CDP or CLI), Scrapling plain Fetcher,
+  plain HTTP. Chosen with `--browser auto|command|lightpanda|scrapling|http`.
 - Commands `clip`, `frames`, `match` and `deep-audit`.
 - Curated YARA ruleset `scripts/aibf_rules/aibf.yar` with a Python mirror when `yara` is not installed.
 - Screenshot fallback: when the yt-dlp download fails, is blocked or finds no video (or with `--screenshots`), the post is opened in a headless browser; a full-page screenshot and the video element every N seconds go through the same dedupe, OCR and clue path as frames. Standalone: `aibf shots <url>`.
@@ -67,6 +67,7 @@ First version. No tag or release has been made yet.
 - A repository counts as found only after its existence is confirmed (a GitHub or Hugging Face answer, or a fetched and extracted archive). Offline, a 404, a rate limit or a refused quarantine give UNVERIFIABLE with the reason, the flag `UNVERIFIED: <reason>` and the action QUARANTINE, never `REAL REPO FOUND`, LIKELY REAL or ABSORB. A post that could not be read is UNREACHABLE and has no level. New action stamps UNREACHABLE, UNVERIFIED and NOT AUDITED.
 - `pip install .` ships the rule files (YARA rules, typosquatting list) as the package `aibf_rules`, and `aibf_safety` as a module; `aibf doctor` reports whether the rule files were found.
 - `audit <dir>` no longer follows NTFS junctions or other reparse points.
+- The page-text and screenshot backend that named one specific command-line tool is now a generic external command: `AIBF_PAGE_TEXT_CMD` (called as `<command> <url>`, prints the page text) and `AIBF_PAGE_SHOT_CMD` (called as `<command> <url> <output.png>`), with `--browser command`. The package-runner fallback (`npx`) is removed, and so are the per-second viewport captures of that backend; the demo graphic is redrawn.
 - Quarantine: a tar with a file and then an entry below it is a quarantine error, not a crash; the decompressed size of gzip, bzip2 and xz archives is bounded before the member list is read.
 - The MCP tool `check_post` takes `url`, `text` and `browser` only; stealth fetching (`AIBF_STEALTH=1`) and the cross-examination (`AIBF_MCP_CROSS_EXAM=1`) are switches of whoever starts the server.
 - Per-agent files that the README names now exist: `.cursor/rules/aibf.mdc`, `GEMINI.md`, `.github/copilot-instructions.md`, `.mcp.json`, and an installer (`install.sh`, `install.ps1`, `aibf_install.py`) with tests. The install table says "tested" or "documented".

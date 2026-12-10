@@ -121,14 +121,14 @@ An optional JSON blocklist (`AIBF_BLOCKLIST` file and/or `blocklist` in `config.
 
 `check` (also the bare `aibf <url>`) chains: page text, clip, frames and OCR, clues, match, static audit, BULLSHIT LEVEL.
 
-**Fetch backends.** Order: Peektopus CLI (`text <url>`), Lightpanda (CDP when `LIGHTPANDA_CDP` is set, else its
+**Fetch backends.** Order: an external command named in `AIBF_PAGE_TEXT_CMD` (called as `<command> <url>`, prints the page text), Lightpanda (CDP when `LIGHTPANDA_CDP` is set, else its
 `fetch --dump markdown`), Scrapling plain `Fetcher` with `stealthy_headers=False`, plain HTTP. Only public CLI calls;
 no backend code is copied in. Walls are detected from HTTP 401/402/403/407/429/451 and from short pages with captcha,
 login, paywall or unavailable wording, and reported as `BLOCKED_BY_SITE`. Nothing retries with cookies or a different identity.
 
 **Stealth (opt-in).** `--stealth` or `AIBF_STEALTH=1` puts Scrapling's `StealthyFetcher` (with `solve_cloudflare=True`) in front of the order above. It is never part of `auto` without the flag, passes no cookies, proxy or profile, and a login or paywall page it returns is still classified as a wall. A blocked result without the flag carries a hint that the flag exists.
 
-**Screenshots.** When the yt-dlp download fails, is blocked or finds no video, or with `--screenshots`, `capture_shots` runs a Playwright page action through Scrapling's `DynamicFetcher` (or `StealthyFetcher` with the flag), else the Peektopus CLI: a full-page screenshot, then the first video element, muted and autoplaying, every interval seconds (default 2) up to its duration or 60 s (cap 60 images). A page that classifies as a wall is not captured. The images use the same average-hash dedupe, OCR and clue extraction as frames.
+**Screenshots.** When the yt-dlp download fails, is blocked or finds no video, or with `--screenshots`, `capture_shots` runs a Playwright page action through Scrapling's `DynamicFetcher` (or `StealthyFetcher` with the flag), else the external screenshot command named in `AIBF_PAGE_SHOT_CMD` (one full-page image, called as `<command> <url> <output.png>`): a full-page screenshot, then, with Scrapling, the first video element, muted and autoplaying, every interval seconds (default 2) up to its duration or 60 s (cap 60 images). A page that classifies as a wall is not captured. The images use the same average-hash dedupe, OCR and clue extraction as frames.
 
 **Frames.** Scene changes (`select='gt(scene,0.30)'`) plus a fixed interval (2 s), capped at 40 frames; near-duplicates
 removed by a 64-bit average hash (Hamming distance 4 or less).

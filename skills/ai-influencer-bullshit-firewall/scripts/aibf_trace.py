@@ -35,7 +35,7 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-BACKENDS = ("peektopus", "lightpanda", "scrapling", "http")
+BACKENDS = ("command", "lightpanda", "scrapling", "http")
 VIDEO_EXT = {".mp4", ".webm", ".mkv", ".mov", ".m4v", ".avi"}
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
 MAX_PAGE_BYTES = 5_000_000
@@ -113,17 +113,33 @@ def html_to_text(raw: str) -> tuple[str, dict]:
     return body, meta
 
 
-def _peektopus_argv() -> list[str] | None:
-    """The public Peektopus CLI: $AIBF_PEEKTOPUS (a path or a command), else peektopus on PATH, else npx peektopus."""
-    custom = os.environ.get("AIBF_PEEKTOPUS")
-    if custom:
-        p = Path(custom)
-        if p.suffix == ".mjs" or p.suffix == ".js":
-            return ["node", str(p)]
-        return [custom]
-    if _which("peektopus"):
-        return ["peektopus"]
-    return None
+PAGE_TEXT_CMD = "AIBF_PAGE_TEXT_CMD"
+PAGE_SHOT_CMD = "AIBF_PAGE_SHOT_CMD"
+
+
+def _external_argv(var: str) -> list[str] | None:
+    """The program named by an environment variable, or None. The value is one absolute path to a program or script, or
+    the name of a program on PATH; a path relative to the current directory is refused. A .py script runs with this
+    Python, a .mjs or .js script with node. Nothing is downloaded or run through a package runner."""
+    raw = (os.environ.get(var) or "").strip().strip('"')
+    if not raw:
+        return None
+    p = Path(raw)
+    if p.is_absolute():
+        path = str(p) if p.is_file() else None
+    elif os.path.dirname(raw) or (os.altsep and os.altsep in raw):
+        path = None  # relative to the current directory: refused
+    else:
+        path = _which(raw)  # a program name, looked up on PATH only
+    if path is None:
+        return None
+    suffix = Path(path).suffix.lower()
+    if suffix == ".py":
+        return [sys.executable, path]
+    if suffix in (".mjs", ".js"):
+        node = _which("node")
+        return [node, path] if node else None
+    return [path]
 
 
 def stealth_enabled(flag: bool = False) -> bool:
@@ -138,8 +154,8 @@ STEALTH_HINT = ("Some blocks are bot checks rather than a login. --stealth (or A
 def backend_available(name: str) -> bool:
     if name == "stealth":
         return E.have_module("scrapling")
-    if name == "peektopus":
-        return _peektopus_argv() is not None or (_which("npx") is not None and os.environ.get("AIBF_PEEKTOPUS_NPX") == "1")
+    if name == "command":
+        return _external_argv(PAGE_TEXT_CMD) is not None
     if name == "lightpanda":
         return bool(_which("lightpanda") or os.environ.get("LIGHTPANDA_CDP"))
     if name == "scrapling":
@@ -151,23 +167,23 @@ def _run(cmd, timeout=90):
     return E.run(cmd, timeout=timeout)
 
 
-def fetch_peektopus(url: str) -> dict:
-    argv = _peektopus_argv()
-    if argv is None and _which("npx") and os.environ.get("AIBF_PEEKTOPUS_NPX") == "1":
-        argv = ["npx", "-y", "peektopus"]
+def fetch_command(url: str) -> dict:
+    """Page text from an external command the user names in AIBF_PAGE_TEXT_CMD. It is called with the URL as its only
+    argument and prints the page text (or JSON with a "text" or "content" key) on stdout."""
+    argv = _external_argv(PAGE_TEXT_CMD)
     if argv is None:
-        return {"ok": False, "backend": "peektopus", "error": "peektopus not installed (set AIBF_PEEKTOPUS or put peektopus on PATH)"}
-    code, out, err = _run([*argv, "text", url], 120)
+        return {"ok": False, "backend": "command", "error": f"no page-text command (set {PAGE_TEXT_CMD} to an absolute path or a program on PATH)"}
+    code, out, err = _run([*argv, url], 120)
     text = out.strip()
     if code != 0 or not text:
-        return {"ok": False, "backend": "peektopus", "error": (err or "no text").strip()[-300:]}
+        return {"ok": False, "backend": "command", "error": (err or "no text").strip()[-300:]}
     if text.startswith("{"):
         try:
             j = json.loads(text)
             text = j.get("text") or j.get("content") or text
         except ValueError:
             pass
-    return {"ok": True, "backend": "peektopus", "text": text, "meta": {}}
+    return {"ok": True, "backend": "command", "text": text, "meta": {}}
 
 
 # --- minimal CDP client (stdlib only) for a Lightpanda server the user started with "lightpanda serve" ---
@@ -353,7 +369,7 @@ def fetch_http(url: str) -> dict:
     return {"ok": True, "backend": "http", "text": text, "meta": meta, "status": status}
 
 
-FETCHERS = {"peektopus": fetch_peektopus, "lightpanda": fetch_lightpanda, "scrapling": fetch_scrapling, "http": fetch_http,
+FETCHERS = {"command": fetch_command, "lightpanda": fetch_lightpanda, "scrapling": fetch_scrapling, "http": fetch_http,
             "stealth": fetch_scrapling_stealth}
 
 
@@ -1463,42 +1479,29 @@ def shots_scrapling(url: str, out_dir: Path, interval: float, max_seconds: float
     return dict(holder, ok=True, backend=name)
 
 
-def shots_peektopus(url: str, out_dir: Path, interval: float, max_seconds: float) -> dict:
-    """The public Peektopus CLI: shot <url> --full-page, then viewport shots at ?t=N (best effort for pages that seek)."""
-    argv = _peektopus_argv()
-    if argv is None and _which("npx") and os.environ.get("AIBF_PEEKTOPUS_NPX") == "1":
-        argv = ["npx", "-y", "peektopus"]
+def shots_command(url: str, out_dir: Path) -> dict:
+    """A full-page screenshot from an external command the user names in AIBF_PAGE_SHOT_CMD. It is called as
+    <command> <url> <output.png> and must write the PNG. A page that classifies as a wall is not captured."""
+    argv = _external_argv(PAGE_SHOT_CMD)
     if argv is None:
-        return {"ok": False, "backend": "peektopus", "error": "peektopus not installed (set AIBF_PEEKTOPUS or put peektopus on PATH)"}
-    txt = fetch_peektopus(url)
+        return {"ok": False, "backend": "command", "error": f"no screenshot command (set {PAGE_SHOT_CMD} to an absolute path or a program on PATH)"}
+    txt = fetch_command(url) if _external_argv(PAGE_TEXT_CMD) else {"ok": False}
     wall = classify_block(txt.get("text") or "") if txt.get("ok") else None
     if wall:
-        return {"ok": True, "backend": "peektopus", "blocked": wall, "full_page": None, "element_shots": [], "video": False, "notes": []}
+        return {"ok": True, "backend": "command", "blocked": wall, "full_page": None, "element_shots": [], "video": False, "notes": []}
     out_dir.mkdir(parents=True, exist_ok=True)
-    res: dict = {"ok": True, "backend": "peektopus", "full_page": None, "element_shots": [], "video": False,
-                 "notes": ["peektopus shots are viewport captures at ?t=N, not an element capture"]}
     full = out_dir / "page_full.png"
-    code, _, err = _run([*argv, "shot", url, "--full-page", "--out", str(full)], 120)
-    if code == 0 and full.exists():
-        res["full_page"] = full.as_posix()
-    step = max(interval, 1.0)
-    t, n = 0.0, 0
-    while t <= min(max_seconds, 24.0) and n < 12:
-        f = out_dir / f"view_{n:03d}_at{int(t):03d}s.png"
-        code, _, _ = _run([*argv, "shot", url, "--t", str(int(t)), "--out", str(f)], 120)
-        if code == 0 and f.exists():
-            res["element_shots"].append(f.as_posix())
-        n += 1
-        t += step
-    if not res["full_page"] and not res["element_shots"]:
-        return {"ok": False, "backend": "peektopus", "error": (err or "no screenshot").strip()[-300:]}
-    return res
+    code, _, err = _run([*argv, url, str(full)], 120)
+    if code != 0 or not full.exists():
+        return {"ok": False, "backend": "command", "error": (err or "no screenshot").strip()[-300:]}
+    return {"ok": True, "backend": "command", "full_page": full.as_posix(), "element_shots": [], "video": False,
+            "notes": ["the screenshot command writes one full-page image; there are no per-second element captures"]}
 
 
 def capture_shots(url: str, out_dir: Path, interval: float = 2.0, max_seconds: float = 60.0,
                   browser: str = "auto", stealth: bool = False) -> dict:
     """Open the post in a headless browser and save screenshots. Order: stealth (opt-in only), Scrapling DynamicFetcher,
-    Peektopus. Lightpanda and plain HTTP draw no pixels, so they are not options here."""
+    the external screenshot command. Lightpanda and plain HTTP draw no pixels, so they are not options here."""
     use_stealth = stealth_enabled(stealth)
     why = E.blocked(url)
     if why:
@@ -1508,24 +1511,24 @@ def capture_shots(url: str, out_dir: Path, interval: float = 2.0, max_seconds: f
         return {"status": "REFUSED", "note": why, "tried": [], "files": [], "stealth": use_stealth}
     if browser in ("lightpanda", "http"):
         return {"status": "NO_SCREENSHOT_BACKEND", "tried": [], "files": [], "stealth": use_stealth,
-                "note": f"--browser {browser} draws no pixels; use auto, scrapling or peektopus"}
+                "note": f"--browser {browser} draws no pixels; use auto, scrapling or command"}
     order = []
     if use_stealth:
         order.append("stealth")
     if browser in ("auto", "scrapling"):
         order.append("scrapling")
-    if browser in ("auto", "peektopus"):
-        order.append("peektopus")
+    if browser in ("auto", "command"):
+        order.append("command")
     tried, blocked = [], None
     for name in order:
         if name in ("stealth", "scrapling") and not E.have_module("scrapling"):
             tried.append({"backend": name, "result": "not installed"})
             continue
-        if name == "peektopus" and _peektopus_argv() is None and not (_which("npx") and os.environ.get("AIBF_PEEKTOPUS_NPX") == "1"):
-            tried.append({"backend": name, "result": "not installed"})
+        if name == "command" and _external_argv(PAGE_SHOT_CMD) is None:
+            tried.append({"backend": name, "result": "not configured"})
             continue
-        if name == "peektopus":
-            r = shots_peektopus(url, out_dir, interval, max_seconds)
+        if name == "command":
+            r = shots_command(url, out_dir)
         else:
             r = shots_scrapling(url, out_dir, interval, max_seconds, name == "stealth")
         if not r.get("ok"):
@@ -2118,7 +2121,7 @@ def register(sub):
     sh.add_argument("url")
     sh.add_argument("--interval", type=float, default=2.0, help="seconds between element screenshots (default 2)")
     sh.add_argument("--max-seconds", type=float, default=60.0, help="up to the video length or this many seconds (default 60)")
-    sh.add_argument("--browser", choices=("auto", "scrapling", "peektopus", "lightpanda", "http"), default="auto")
+    sh.add_argument("--browser", choices=("auto", "scrapling", "command", "lightpanda", "http"), default="auto")
     sh.add_argument("--stealth", action="store_true", help="OPT-IN: use Scrapling's StealthyFetcher first (at your own responsibility; may violate platform terms). Also AIBF_STEALTH=1")
     sh.add_argument("--no-ocr", action="store_true")
     sh.add_argument("--out")

@@ -16,7 +16,7 @@ from test_trace import _load  # noqa: E402
 @pytest.fixture()
 def T(tmp_path, monkeypatch):
     monkeypatch.setenv("AIBF_HOME", str(tmp_path / "home"))
-    for k in ("AIBF_PEEKTOPUS", "AIBF_PEEKTOPUS_NPX", "LIGHTPANDA_CDP", "AIBF_SEARXNG_URL", "BRAVE_API_KEY", "GOOGLE_CSE_KEY", "GOOGLE_CSE_CX"):
+    for k in ("AIBF_PAGE_TEXT_CMD", "AIBF_PAGE_SHOT_CMD", "LIGHTPANDA_CDP", "AIBF_SEARXNG_URL", "BRAVE_API_KEY", "GOOGLE_CSE_KEY", "GOOGLE_CSE_CX"):
         monkeypatch.delenv(k, raising=False)
     return _load("aibf_trace")
 

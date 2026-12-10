@@ -88,7 +88,7 @@ python "<skill-folder>/scripts/aibf.py" ledger check <urls>   |   ledger add ver
 python "<skill-folder>/scripts/aibf.py" accounts [scores|forgive|ban] [@handle ...]  # reputation; forgive or ban an account
 python "<skill-folder>/scripts/aibf.py" bans                          # which blocklist is enforced
 python "<skill-folder>/scripts/aibf.py" <url>                            # one link in, BULLSHIT LEVEL out (same as: check <url>)
-python "<skill-folder>/scripts/aibf.py" check <url | video | screenshot | text...> [--browser auto|peektopus|lightpanda|scrapling|http] [--caption "<pasted post text>"] [--offline] [--no-audit] [--account @handle] [--full] [--record]
+python "<skill-folder>/scripts/aibf.py" check <url | video | screenshot | text...> [--browser auto|command|lightpanda|scrapling|http] [--caption "<pasted post text>"] [--offline] [--no-audit] [--account @handle] [--full] [--record]
 python "<skill-folder>/scripts/aibf.py" shots <url> [--interval 2] [--max-seconds 60]  # screenshots: full page + the video element every N s
 python "<skill-folder>/scripts/aibf.py" check <url> --screenshots [--stealth]  # force screenshots; --stealth is opt-in, user-requested only
 python "<skill-folder>/scripts/aibf.py" clip <url | video file>          # public clip via yt-dlp, or a local file
@@ -149,9 +149,9 @@ python "<skill-folder>/scripts/aibf.py" "<url>"
 
 The pipeline runs by itself and writes `report.md` and `report.json` into `<home>/checks/<stamp>_<post>/`:
 
-1. Post text: the page through the fetch backends (Peektopus CLI, Lightpanda, Scrapling plain Fetcher, plain HTTP, in that order, see README).
+1. Post text: the page through the fetch backends (an optional external command from `AIBF_PAGE_TEXT_CMD`, Lightpanda, Scrapling plain Fetcher, plain HTTP, in that order, see README).
 2. Clip: the public video with yt-dlp (no cookies, no login) plus its subtitles; a local video file works too. If there are no subtitles and faster-whisper is installed, a local transcript.
-2b. Screenshot fallback: if the download fails, is blocked or the post has no video (or with `--screenshots`), the post is opened in a headless browser (Scrapling DynamicFetcher, else the Peektopus CLI): a full-page screenshot, then the video element every 2 s (muted autoplay, up to the video length or 60 s). The images go through the same dedupe, OCR and clue path as frames. `aibf shots <url>` does only this step.
+2b. Screenshot fallback: if the download fails, is blocked or the post has no video (or with `--screenshots`), the post is opened in a headless browser (Scrapling DynamicFetcher, else the optional external command from `AIBF_PAGE_SHOT_CMD`): a full-page screenshot, then the video element every 2 s (muted autoplay, up to the video length or 60 s). The images go through the same dedupe, OCR and clue path as frames. `aibf shots <url>` does only this step.
 3. Frames: scene-change keyframes plus a fixed interval, near-duplicates removed, OCR (tesseract, rapidocr or easyocr, whichever is installed). A screenshot given by the user is OCR'd the same way.
 4. Clues: GitHub and Hugging Face links, owner/repo, install commands (npm, pip, brew ...), CLI commands, README-like phrases, model names, and @handles from the post body. Handles are only search terms, never an accusation.
 5. Match: GitHub repository and code search, Hugging Face models, spaces and datasets, and web search only if a provider is configured (`AIBF_SEARXNG_URL`, `BRAVE_API_KEY`, or `GOOGLE_CSE_KEY` + `GOOGLE_CSE_CX`). Candidates are ranked with a confidence and the evidence of which clue matched where.

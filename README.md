@@ -102,7 +102,7 @@ GitHub plays a video inline only when it is uploaded through the web editor, so 
 | Feature | What you get |
 |---|---|
 | One link in | `aibf <url>`, or pasted text, a screenshot or a saved video as fallbacks |
-| Page-text backends | Peektopus CLI, Lightpanda, Scrapling, plain HTTP with automatic fallback; opt-in stealth mode for bot checks |
+| Page-text backends | an external command you name (`AIBF_PAGE_TEXT_CMD`), Lightpanda, Scrapling, plain HTTP with automatic fallback; opt-in stealth mode for bot checks |
 | Media | public clip via yt-dlp, keyframes, near-duplicate removal, local OCR and transcript; **screenshot fallback** (full page plus the video element every N seconds) when there is no downloadable video |
 | Clues and matching | repository names, install commands, text fragments; GitHub, Hugging Face and optional web search |
 | Deep static audit | quarantine copy read as text, nothing executed: ransomware, dropper and trojan patterns, spyware, password-protected archives, obfuscation, install hooks, miners, credential stealers, telemetry with or without an opt-out, exfiltration endpoints, persistence, remote code, host-aware pipe-to-shell (a script downloaded and piped to a shell), broad token scopes, hard-coded endpoints, binaries without source, typosquatting against a list of popular packages, YARA rules, optional ClamAV |
@@ -457,7 +457,7 @@ optional. A backend that is not installed is skipped; one that hits a wall is re
 
 | Order | Backend | Install | How AIBF calls it |
 |---|---|---|---|
-| 1 | Peektopus (open core) | install the Peektopus CLI so `peektopus` is on `PATH`, or point `AIBF_PEEKTOPUS` at its script (a `.mjs` file is run with `node`). `npx` is used only if you set `AIBF_PEEKTOPUS_NPX=1` | `peektopus text <url>` |
+| 1 | External command (optional) | set `AIBF_PAGE_TEXT_CMD` to the absolute path of a program or script, or to the name of a program on `PATH` (a `.py` file runs with this Python, `.mjs` and `.js` with `node`). A path relative to the current directory is refused, and nothing is downloaded or run through a package runner | `<command> <url>`: it prints the page text (or JSON with a `text` key) on stdout; exit status 0 |
 | 2 | Lightpanda | install the `lightpanda` binary. For CDP, start `lightpanda serve` and set `LIGHTPANDA_CDP=http://localhost:9222` | CDP (`Page.navigate`, then the page HTML) when `LIGHTPANDA_CDP` is set, else `lightpanda fetch --dump markdown <url>` |
 | 3 | Scrapling | `pip install scrapling` | plain `Fetcher.get(url, stealthy_headers=False)` only; the stealth variant is a separate opt-in step, see below |
 | opt-in, first | Scrapling StealthyFetcher | `pip install scrapling[fetchers]`, then `scrapling install` | only with `--stealth` or `AIBF_STEALTH=1`; see [Stealth mode (opt-in)](#stealth-mode-opt-in) |
@@ -473,7 +473,7 @@ python $A check <url> --screenshots --shot-interval 1 --shot-max-seconds 30
 python $A shots <url>                               # standalone: just the screenshots, OCR and clues
 ```
 
-The browser is Playwright through Scrapling's `DynamicFetcher` (`pip install scrapling[fetchers]`, then `scrapling install`), or the Peektopus CLI (`shot <url> --full-page`, then viewport shots at `?t=N`; best effort, not an element capture). Lightpanda and plain HTTP draw no pixels, so they are not used here. No login, cookies or sessions: a wall or login page is reported as `BLOCKED_BY_SITE` and nothing is captured from it. `--stealth` (below) applies here too.
+The browser is Playwright through Scrapling's `DynamicFetcher` (`pip install scrapling[fetchers]`, then `scrapling install`), or an external screenshot command you name in `AIBF_PAGE_SHOT_CMD` (same rules as `AIBF_PAGE_TEXT_CMD`; it is called as `<command> <url> <output.png>` and writes one full-page image, with no per-second captures). Lightpanda and plain HTTP draw no pixels, so they are not used here. No login, cookies or sessions: a wall or login page is reported as `BLOCKED_BY_SITE` and nothing is captured from it. `--stealth` (below) applies here too.
 
 ### Stealth mode (opt-in)
 
@@ -552,6 +552,8 @@ Changed in rebuttal: A c3 REAL->BULLSHIT
 | Extra files to index per project | `"index_globs"` in `config.json` | README, manifests, `SKILL.md`, `CLAUDE.md`, `AGENTS.md`, `docs/*.md`, `tools/*`, `scripts/*` |
 | Extra bait patterns (other languages, other phrasings) | `"bait_patterns"` in `config.json`, as regular expressions | English set in `BAIT_PATTERNS` |
 | Claude Code configuration to inventory | `CLAUDE_CONFIG_DIR` | `~/.claude` |
+| External page-text command (backend 1 of the page-text order) | `AIBF_PAGE_TEXT_CMD`: absolute path or `PATH` name, called as `<command> <url>` | none |
+| External screenshot command | `AIBF_PAGE_SHOT_CMD`: absolute path or `PATH` name, called as `<command> <url> <output.png>` | none |
 | Blocklist of owners, repositories, domains and accounts (`"accounts"`) you never want touched | JSON file named by `AIBF_BLOCKLIST` or `"blocklist_file"`, and/or `"blocklist"` in `config.json` (merged) | none |
 | Accounts banned or forgiven from the command line | `aibf accounts ban` / `forgive @handle` writes `<home>/blocklist.local.json` (merged as source `local`) | none |
 | What you already have, for coverage HAVE / PARTIAL / NEW | `<home>/capabilities.json`: `{"capabilities": [{"name", "keywords", "coverage": "HAVE" or "PARTIAL", "where"}]}` | none (everything is NEW) |
@@ -605,7 +607,7 @@ A full verdict report from the skill depends on live posts, the model and the us
 
 This section states what the repository tests, how to reproduce it, and what is not evaluated.
 
-**Test suite.** The suite has 467 collected tests in 27 modules; `tests/test_mcp.py` is skipped when the optional `mcp` package is absent. On the reference run (Windows, Python 3.14, `mcp` installed) 351 tests pass and 1 is skipped because it needs permission to create symlinks. No test uses the network, a model, or the optional media tools. Coverage by area:
+**Test suite.** The suite has 477 collected tests in 28 modules; `tests/test_mcp.py` is skipped when the optional `mcp` package is absent. On the reference run (Windows, Python 3.14, `mcp` installed) 351 tests pass and 1 is skipped because it needs permission to create symlinks. No test uses the network, a model, or the optional media tools. Coverage by area:
 
 | What | How | Command |
 |---|---|---|
@@ -633,6 +635,7 @@ This section states what the repository tests, how to reproduce it, and what is 
 | A repository counts as found only once confirmed: offline, 404, rate limit, refused quarantine, no audit, unreachable post | offline pipeline with a stubbed GitHub answer | `python -m pytest tests/test_verdict.py` |
 | `pip install .` ships every module and the rule files; the installed copy uses them | builds a wheel from a copy of the tree, lists it, installs it into a temporary folder and runs it | `python -m pytest tests/test_packaging.py` |
 | Per-agent files and installer: Cursor rule, `GEMINI.md`, Copilot instructions, the `.mcp.json` server starts and lists its tool, `install.sh` and `install.ps1` in dry run, installer targets, idempotence and uninstall | temporary home; the shell scripts are skipped where `sh` or PowerShell is missing | `python -m pytest tests/test_install.py tests/test_integrations.py` |
+| External page-text and screenshot commands: output handling, no relative path or current-directory program, address guard first, no package-runner path, no private product name in any tracked file | scripts written into a temporary folder | `python -m pytest tests/test_page_command.py` |
 | One version and date everywhere, no links to missing tags, README test count | reads the manifests and counts the collected tests | `python -m pytest tests/test_consistency.py` |
 | Demo output matches the engine | regenerate and compare | `python examples/demo.py --check` |
 

@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-BROWSERS = ("auto", "peektopus", "lightpanda", "scrapling", "http")
+BROWSERS = ("auto", "command", "lightpanda", "scrapling", "http")
 
 
 def _load(name: str):

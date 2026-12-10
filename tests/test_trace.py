@@ -22,7 +22,7 @@ def _load(name):
 @pytest.fixture()
 def T(tmp_path, monkeypatch):
     monkeypatch.setenv("AIBF_HOME", str(tmp_path / "home"))
-    for k in ("AIBF_PEEKTOPUS", "AIBF_PEEKTOPUS_NPX", "LIGHTPANDA_CDP", "AIBF_SEARXNG_URL", "BRAVE_API_KEY", "GOOGLE_CSE_KEY", "GOOGLE_CSE_CX"):
+    for k in ("AIBF_PAGE_TEXT_CMD", "AIBF_PAGE_SHOT_CMD", "LIGHTPANDA_CDP", "AIBF_SEARXNG_URL", "BRAVE_API_KEY", "GOOGLE_CSE_KEY", "GOOGLE_CSE_CX"):
         monkeypatch.delenv(k, raising=False)
     return _load("aibf_trace")
 
@@ -64,13 +64,13 @@ def test_backend_fallback_order(T, monkeypatch):
         return f
 
     monkeypatch.setattr(T, "backend_available", lambda n: True)
-    monkeypatch.setitem(T.FETCHERS, "peektopus", mk("peektopus", {"ok": False, "error": "boom"}))
+    monkeypatch.setitem(T.FETCHERS, "command", mk("command", {"ok": False, "error": "boom"}))
     monkeypatch.setitem(T.FETCHERS, "lightpanda", mk("lightpanda", {"ok": True, "text": "Please verify you are human to continue reading this page"}))
     monkeypatch.setitem(T.FETCHERS, "scrapling", mk("scrapling", {"ok": True, "text": "Comment AI and I will DM you the link. github.com/acme-fictional-dev/magic-prompt"}))
     monkeypatch.setitem(T.FETCHERS, "http", mk("http", {"ok": True, "text": "never reached, long enough text here"}))
     r = T.fetch_page("https://social.example/p/1")
     assert r["backend"] == "scrapling"
-    assert calls == ["peektopus", "lightpanda", "scrapling"]
+    assert calls == ["command", "lightpanda", "scrapling"]
     assert any("blocked" in t["result"] for t in r["tried"])
 
 
@@ -112,7 +112,7 @@ def test_stealth_off_by_default(T, monkeypatch):
     called = []
     monkeypatch.setattr(T, "backend_available", lambda n: True)
     monkeypatch.setitem(T.FETCHERS, "stealth", lambda url: called.append("stealth") or {"ok": True, "backend": "stealth", "text": "x" * 80})
-    monkeypatch.setitem(T.FETCHERS, "peektopus", lambda url: {"ok": False, "backend": "peektopus", "error": "none"})
+    monkeypatch.setitem(T.FETCHERS, "command", lambda url: {"ok": False, "backend": "command", "error": "none"})
     monkeypatch.setitem(T.FETCHERS, "lightpanda", lambda url: {"ok": False, "backend": "lightpanda", "error": "none"})
     monkeypatch.setitem(T.FETCHERS, "scrapling", lambda url: {"ok": False, "backend": "scrapling", "error": "none"})
     monkeypatch.setitem(T.FETCHERS, "http", lambda url: {"ok": True, "backend": "http", "text": "an ordinary public post with enough words in it"})
@@ -144,7 +144,7 @@ def test_stealth_used_first_when_flag_set(T, monkeypatch):
 
     monkeypatch.setattr(T, "backend_available", lambda n: True)
     monkeypatch.setitem(T.FETCHERS, "stealth", mk("stealth", {"ok": True, "text": "public post text that a bot check hid from the plain backends"}))
-    monkeypatch.setitem(T.FETCHERS, "peektopus", mk("peektopus", {"ok": False, "error": "x"}))
+    monkeypatch.setitem(T.FETCHERS, "command", mk("command", {"ok": False, "error": "x"}))
     r = T.fetch_page("https://social.example/p/1", "auto", True)
     assert r["backend"] == "stealth" and order == ["stealth"]
 
@@ -155,12 +155,12 @@ def test_stealth_env_enables(T, monkeypatch):
     order = []
     monkeypatch.setattr(T, "backend_available", lambda n: True)
     monkeypatch.setitem(T.FETCHERS, "stealth", lambda url: order.append("stealth") or {"ok": False, "backend": "stealth", "error": "no browser"})
-    monkeypatch.setitem(T.FETCHERS, "peektopus", lambda url: order.append("peektopus") or {"ok": False, "backend": "peektopus", "error": "x"})
+    monkeypatch.setitem(T.FETCHERS, "command", lambda url: order.append("command") or {"ok": False, "backend": "command", "error": "x"})
     monkeypatch.setitem(T.FETCHERS, "lightpanda", lambda url: order.append("lightpanda") or {"ok": False, "backend": "lightpanda", "error": "x"})
     monkeypatch.setitem(T.FETCHERS, "scrapling", lambda url: order.append("scrapling") or {"ok": False, "backend": "scrapling", "error": "x"})
     monkeypatch.setitem(T.FETCHERS, "http", lambda url: order.append("http") or {"ok": True, "backend": "http", "text": "fallback text from plain http, long enough"})
     r = T.fetch_page("https://social.example/p/1")
-    assert order == ["stealth", "peektopus", "lightpanda", "scrapling", "http"]
+    assert order == ["stealth", "command", "lightpanda", "scrapling", "http"]
     assert r["backend"] == "http"
 
 
@@ -487,7 +487,7 @@ def test_shots_stealth_only_with_flag(T, tmp_path, monkeypatch):
 def test_shots_wall_without_stealth_hints_flag(T, tmp_path, monkeypatch):
     calls = []
     _fake_fetchers(monkeypatch, calls, FakePage(html="<html><body>Log in to continue to see this post</body></html>", el=FakeEl()))
-    monkeypatch.setattr(T, "_peektopus_argv", lambda: None)
+    monkeypatch.setattr(T, "_external_argv", lambda var: None)
     r = T.capture_shots("https://social.example/p/1", tmp_path / "s")
     assert r["status"] == "BLOCKED_BY_SITE" and "--stealth" in r["hint"] and r["files"] == []
 
@@ -497,21 +497,22 @@ def test_shots_backends_without_pixels(T, tmp_path):
         assert T.capture_shots("https://social.example/p/1", tmp_path / "s", browser=b)["status"] == "NO_SCREENSHOT_BACKEND"
 
 
-def test_shots_peektopus_fallback(T, tmp_path, monkeypatch):
-    monkeypatch.setattr(T, "_peektopus_argv", lambda: ["peektopus"])
+def test_shots_command_fallback(T, tmp_path, monkeypatch):
+    """The external screenshot command is called as <command> <url> <output.png> and writes one full-page image."""
+    monkeypatch.setattr(T, "_external_argv", lambda var: ["shotter"])
     monkeypatch.setattr(T.E, "have_module", lambda n: False)
-    monkeypatch.setattr(T, "fetch_peektopus", lambda url: {"ok": True, "text": "an ordinary public post with enough text in it"})
+    monkeypatch.setattr(T, "fetch_command", lambda url: {"ok": True, "text": "an ordinary public post with enough text in it"})
     seen = []
 
     def fake_run(cmd, timeout=90):
         seen.append(cmd)
-        _png(cmd[cmd.index("--out") + 1])
+        _png(cmd[-1])
         return 0, "", ""
 
     monkeypatch.setattr(T, "_run", fake_run)
     r = T.capture_shots("https://social.example/p/1", tmp_path / "s", interval=2, max_seconds=6)
-    assert r["status"] == "OK" and r["backend"] == "peektopus" and r["full_page"]
-    assert "--full-page" in seen[0] and any("--t" in c for c in seen[1:]) and len(r["element_shots"]) == 4
+    assert r["status"] == "OK" and r["backend"] == "command" and r["full_page"]
+    assert seen == [["shotter", "https://social.example/p/1", seen[0][-1]]] and r["element_shots"] == []
 
 
 def _dedupe_by_content(monkeypatch, T):
