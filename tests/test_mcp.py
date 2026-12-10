@@ -98,3 +98,16 @@ def test_the_calling_model_cannot_switch_on_stealth_or_cross_exam(aibf, monkeypa
     monkeypatch.setenv("AIBF_MCP_CROSS_EXAM", "1")
     asyncio.run(go({"text": "x"}))
     assert seen["cross_exam"] == "auto"
+
+
+def test_missing_sdk_message_does_not_point_at_an_unpublished_package(monkeypatch):
+    """`aibf` is not on PyPI, so the hint must not tell people to pip install a name from the registry."""
+    monkeypatch.setitem(sys.modules, "mcp.server", None)   # makes "from mcp.server import MCPServer" raise ImportError
+    with pytest.raises(SystemExit) as e:
+        M.build_server()
+    msg = str(e.value)
+    assert 'aibf[mcp]' not in msg and '.[mcp]' in msg and "clone" in msg
+    from conftest import ROOT
+    for f in (SCRIPTS / "aibf.py", SCRIPTS / "aibf_mcp.py", ROOT / "skills" / "ai-influencer-bullshit-firewall" / "SKILL.md",
+              ROOT / "CHANGELOG.md", ROOT / "README.md", ROOT / "AGENTS.md"):
+        assert 'aibf[mcp]' not in f.read_text(encoding="utf-8"), f

@@ -1874,7 +1874,7 @@ def build_parser() -> argparse.ArgumentParser:
     ac.set_defaults(fn=cmd_accounts)
     sub.add_parser("doctor", help="optional tools and state location").set_defaults(fn=cmd_doctor)
     sub.add_parser("bans", help="which blocklist is enforced (source, sha256 of the file, counts)").set_defaults(fn=cmd_bans)
-    sub.add_parser("mcp", help="run the stdio MCP server (optional extra: pip install 'aibf[mcp]')").set_defaults(fn=cmd_mcp)
+    sub.add_parser("mcp", help="run the stdio MCP server (needs the optional MCP SDK: pip install '.[mcp]' from a clone)").set_defaults(fn=cmd_mcp)
     return ap
 
 

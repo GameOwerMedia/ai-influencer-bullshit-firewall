@@ -97,7 +97,7 @@ python "<skill-folder>/scripts/aibf.py" match "<clues or clues.json>"    # GitHu
 python "<skill-folder>/scripts/aibf.py" deep-audit <directory>           # static audit by category, never executed
 python "<skill-folder>/scripts/aibf_verify.py" check --claim "<claim>" --source <url> [--source <url> ...]
 python "<skill-folder>/scripts/aibf_verify.py" selftest                 # offline
-python "<skill-folder>/scripts/aibf.py" mcp                              # stdio MCP server, tool check_post (optional: pip install "aibf[mcp]")
+python "<skill-folder>/scripts/aibf.py" mcp                              # stdio MCP server, tool check_post (optional: pip install ".[mcp]" from a clone)
 ```
 
 `aibf_verify.py` is the independence + citation check of step 4 (own code; the method

@@ -7,7 +7,7 @@ Two things are switches of whoever starts the server, never arguments the callin
 fetching (AIBF_STEALTH=1 in the server environment, as for the command line) and the cross-examination, which
 sends evidence to the judge providers configured in that environment (AIBF_MCP_CROSS_EXAM=1).
 
-The official MCP Python SDK is an optional extra (pip install "aibf[mcp]"). stdout belongs to the
+The official MCP Python SDK is an optional extra (pip install ".[mcp]" from a clone of the repository). stdout belongs to the
 JSON-RPC stream, so everything the pipeline might print is redirected to stderr while it runs.
 Read-only: the pipeline never logs in, never posts and never runs code from a quarantine.
 """
@@ -56,7 +56,7 @@ def build_server():
     try:
         from mcp.server import MCPServer
     except ImportError:
-        raise SystemExit('aibf mcp needs the optional MCP SDK: pip install "aibf[mcp]"') from None
+        raise SystemExit('aibf mcp needs the optional MCP SDK: run pip install ".[mcp]" in a clone of the repository, or pip install mcp') from None
 
     server = MCPServer(
         name="aibf",
