@@ -453,9 +453,12 @@ def test_bullshit_scale_max_is_999_and_parts_add_up(T):
 
 
 def test_malware_and_blocklist_floors(T):
-    mal = T.bullshit_level("", [{"kind": "github_repo", "value": "a/b"}], [], {"code_risk": 40, "categories": {"crypto_miner": ["x"]}}, False)
+    mal = T.bullshit_level("", [{"kind": "github_repo", "value": "a/b"}], [], {"code_risk": 40, "categories": {
+        "crypto_miner": ["mine.py:1: 'stratum+tcp://'"], "trojan_dropper": ["load.ps1:2: 'DownloadString'"]}}, False)
     assert mal["bullshit_level"] == 900 and mal["verdict"] == "BULLSHIT" and mal["floors"] == ["malware"]
     assert mal["bullshit_level"] == sum(p["points"] for p in mal["parts"])
+    one = T.bullshit_level("", [{"kind": "github_repo", "value": "a/b"}], [], {"code_risk": 40, "categories": {"crypto_miner": ["mine.py:1: 'x'"]}}, False)
+    assert "floors" not in one and one["bullshit_level"] == 200      # one category alone is a flag to read, not malware
     doc = T.bullshit_level("", [{"kind": "github_repo", "value": "a/b"}], [], {"code_risk": 3, "categories": {"crypto_miner_mentioned_in_docs": ["x"]}}, False)
     assert doc["bullshit_level"] == 15 and "floors" not in doc
     bl = T.bullshit_level("", [{"kind": "github_repo", "value": "a/b"}], [], None, False, blocklisted="BLOCK: a/b is on the blocklist")

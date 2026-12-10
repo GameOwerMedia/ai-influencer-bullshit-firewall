@@ -16,6 +16,11 @@ the scale cannot drift between files.
 Verdict bands are fixed points: OVERSOLD from 350, BULLSHIT from 650. Two floors override the
 sum: a malware finding lifts the level to at least 900, a blocklist hit sets it to 999.
 
+A static pattern hit is a signal to read, not proof of malware. A malware finding needs a combination that
+means theft or an attack in context (see malware_reasons); one category alone, or hits that only sit in tests,
+fixtures, examples and docs, never lift the level. Without a malware finding the audit is a list of flags with
+file and line, and its score is capped at SMELL_CAP.
+
 Two states carry no level and no band: a post that could not be read (UNREACHABLE: the level is None) and a
 repository that could not be confirmed (UNVERIFIABLE: the parts add no points for it). Not being able to look is
 not evidence of bullshit and not evidence of anything real.
@@ -45,8 +50,14 @@ FLOOR_BLOCKLIST = 999
 JUDGE_CLOSE = 150
 INJECTION_DROP = 300
 
-MALWARE_CATEGORIES = frozenset({"ransomware", "trojan_dropper", "spyware_rat", "credential_stealer", "crypto_miner",
-                                "dropper_decoy", "yara", "clamav"})
+# Pattern classes that, found in code that runs, say "malware" only together with something else.
+STRONG_CATEGORIES = frozenset({"ransomware", "trojan_dropper", "spyware_rat", "credential_stealer", "crypto_miner", "dropper_decoy"})
+# A match of an external signature engine (YARA with the shipped rules, ClamAV) is evidence by itself.
+SIGNATURE_CATEGORIES = frozenset({"yara", "clamav"})
+# An outbound send: data leaving, or code arriving, over a hard-coded endpoint.
+SEND_CATEGORIES = frozenset({"exfiltration", "endpoint_raw_ip", "remote_code"})
+MALWARE_CATEGORIES = STRONG_CATEGORIES | SIGNATURE_CATEGORIES
+SMELL_CAP = 35         # audit risk without a malware finding never exceeds this (part C is then at most 175)
 
 
 def clamp(n) -> int:
@@ -85,9 +96,39 @@ def reputation_points(points: int) -> int:
     return max(0, min(REPUTATION_MAX, int(points or 0)))
 
 
+def _files(categories: dict, key: str) -> set[str]:
+    """The files named by the entries of one category ("path:line: snippet" or "path: note")."""
+    return {str(e).split(":", 1)[0].strip() for e in (categories or {}).get(key) or [] if e}
+
+
+def malware_reasons(categories) -> list[str]:
+    """Why the audit counts as a malware finding, or [] when it does not. Only categories in running code count:
+    hits in docs, tests, fixtures and examples are stored under other names (*_mentioned_in_docs, *_in_tests).
+    A finding needs one of: a signature-engine match; two different malware-class patterns; credential reading and
+    an outbound send in the same file; obfuscated code in an install hook, or in a file that also downloads and runs
+    or fetches code. One category alone is a flag to read, not a finding."""
+    cats = {k: v for k, v in (categories or {}).items() if v}
+    out = []
+    sig = sorted(k for k in SIGNATURE_CATEGORIES if k in cats)
+    if sig:
+        out.append("signature match: " + ", ".join(sig))
+    strong = sorted(k for k in STRONG_CATEGORIES if k in cats)
+    if len(strong) >= 2:
+        out.append("two or more malware-class patterns in code that runs: " + ", ".join(strong))
+    send_files = set().union(*(_files(cats, k) for k in SEND_CATEGORIES)) if cats else set()
+    both = _files(cats, "credential_stealer") & send_files
+    if both:
+        out.append("credential reading and an outbound send in the same file: " + ", ".join(sorted(both)[:3]))
+    carriers = _files(cats, "install_hooks") | _files(cats, "remote_code") | _files(cats, "trojan_dropper")
+    payload = _files(cats, "obfuscation") & carriers
+    if payload:
+        out.append("obfuscated code in an install hook or beside download-and-run code: " + ", ".join(sorted(payload)[:3]))
+    return out
+
+
 def is_malware(categories) -> bool:
-    """True when the audit found a category that is malware, not a smell (doc mentions do not count)."""
-    return any(k in MALWARE_CATEGORIES for k in (categories or {}))
+    """True when the audit found a malware combination (malware_reasons), not a single smell."""
+    return bool(malware_reasons(categories))
 
 
 def apply_floors(total: int, malware: bool = False, blocklisted: bool = False) -> tuple[int, list[str]]:
@@ -127,8 +168,8 @@ MEME_ACTION = {"BLOCK": "REJECT", "MALWARE": "REJECT", "WE HAVE IT": "REJECT", "
                "OVERSOLD": "QUARANTINE",
                "REVERSE ENGINEER": "REWRITE FOR US", "REWRITE": "REWRITE FOR US",
                "EXTRACT": "ABSORB", "OK": "ABSORB"}
-# Stamps for "could not check": no meme, always QUARANTINE (arm's length), never ABSORB.
-STATUS_ACTION = {"UNREACHABLE": "QUARANTINE", "UNVERIFIED": "QUARANTINE", "NOT AUDITED": "QUARANTINE"}
+# Stamps for "could not check" or "needs a human to read first": no meme, always QUARANTINE (arm's length), never ABSORB.
+STATUS_ACTION = {"UNREACHABLE": "QUARANTINE", "UNVERIFIED": "QUARANTINE", "NOT AUDITED": "QUARANTINE", "READ FIRST": "QUARANTINE"}
 
 # The decision table, first matching row wins: (rule, stamp, action, why).
 DECISION_TABLE = (
@@ -140,7 +181,8 @@ DECISION_TABLE = (
     ("level >= 650", "BULLSHIT", "REJECT", "the level is in the BULLSHIT band"),
     ("level >= 350", "OVERSOLD", "QUARANTINE", "the level is in the OVERSOLD band: keep it at arm's length until the evidence improves"),
     ("no source found", "OVERSOLD", "QUARANTINE", "no repository or model was found to check"),
-    ("audit CAUTION or unclear licence", "REWRITE", "REWRITE FOR US", "the idea is worth having, the code or its licence is not: write our own"),
+    ("audit flags", "READ FIRST", "QUARANTINE", "the static audit lists risk flags and no malware finding: read the listed files before you install anything"),
+    ("unclear licence", "REWRITE", "REWRITE FOR US", "the idea is worth having, its licence is not clear: write our own"),
     ("source only inferred", "REVERSE ENGINEER", "REWRITE FOR US", "the source was only inferred from search: rebuild the idea from what the post shows"),
     ("no static audit", "NOT AUDITED", "QUARANTINE", "no static audit ran, so there is nothing to absorb yet: audit it first"),
     ("coverage PARTIAL", "EXTRACT", "ABSORB", "you have part of this: take the missing piece"),
@@ -164,7 +206,8 @@ def decide_action(level: int | None, *, blocklisted: bool = False, malware: bool
         "level >= 650": level >= BULLSHIT_AT,
         "level >= 350": level >= OVERSOLD_AT,
         "no source found": source == "none",
-        "audit CAUTION or unclear licence": audit_verdict in ("CAUTION", "BLOCK") or (audit_verdict is not None and not licence_ok),
+        "audit flags": audit_verdict in ("CAUTION", "BLOCK"),
+        "unclear licence": audit_verdict is not None and not licence_ok,
         "source only inferred": source == "inferred",
         "no static audit": audit_verdict is None,
         "coverage PARTIAL": coverage == "PARTIAL",

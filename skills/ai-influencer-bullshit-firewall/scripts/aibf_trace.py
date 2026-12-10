@@ -1172,6 +1172,16 @@ CATEGORY_PATTERNS["broad_token_scope"] = [
 DANGEROUS_IN_CODE = {"ransomware", "trojan_dropper", "spyware_rat", "credential_stealer", "crypto_miner", "exfiltration",
                      "env_harvest", "persistence", "remote_code"}
 REDACTED_CATEGORIES = {"secrets_in_repo"}
+# Code that tests, demonstrates or documents a project does not run when the project is installed or imported. A hit
+# there is still listed (under <category>_in_tests, with file and line) but weighs little and never counts as malware.
+SUPPORT_DIRS = {"test", "tests", "__tests__", "spec", "specs", "fixtures", "fixture", "testdata", "test_data", "testing",
+                "examples", "example", "samples", "sample", "demo", "demos", "docs", "doc", "benchmarks", "benchmark"}
+SUPPORT_FILE_RX = re.compile(r"(?i)(^test_.*\.\w+$|_tests?\.\w+$|\.(test|spec)\.\w+$|^conftest\.py$)")
+
+
+def is_support_path(rel: str) -> bool:
+    parts = rel.lower().split("/")
+    return any(p in SUPPORT_DIRS for p in parts[:-1]) or bool(SUPPORT_FILE_RX.search(parts[-1]))
 
 # curl | sh is how many real tools install. What matters is where the script comes from.
 PIPE_TO_SHELL_RX = re.compile(r"(?i)\b(curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^\n|]{0,200}?"
@@ -1353,10 +1363,11 @@ def deep_audit(root: Path, facts: dict | None = None) -> dict:
             continue
         t = raw.decode("utf-8", "replace")
         is_doc = ext in E.DOC_EXT
+        support = not is_doc and is_support_path(rel)
         for k, rxs in compiled.items():
             for rx in rxs:
                 for m in rx.finditer(t):
-                    bucket = k + "_mentioned_in_docs" if is_doc and k in DANGEROUS_IN_CODE else k
+                    bucket = k + "_mentioned_in_docs" if is_doc and k in DANGEROUS_IN_CODE else (k + "_in_tests" if support else k)
                     _hit(cats, bucket, rel, t, m, redact=k in REDACTED_CATEGORIES)
                     break
         for m in PIPE_TO_SHELL_RX.finditer(t):
@@ -1364,7 +1375,7 @@ def deep_audit(root: Path, facts: dict | None = None) -> dict:
             kind = pipe_to_shell_kind((urllib.parse.urlsplit(u.group(0)).hostname or "") if u else "")
             if is_doc and kind == "pipe_to_shell_known_host":
                 continue
-            _hit(cats, kind + "_mentioned_in_docs" if is_doc else kind, rel, t, m)
+            _hit(cats, kind + "_mentioned_in_docs" if is_doc else (kind + "_in_tests" if support else kind), rel, t, m)
         if not is_doc:
             for m in ENDPOINT_RX.finditer(t):
                 host = m.group("host").lower().strip("[]")
@@ -1375,7 +1386,7 @@ def deep_audit(root: Path, facts: dict | None = None) -> dict:
                 if len(endpoints) < 60:
                     endpoints[host] = f"{rel}:{t.count(chr(10), 0, m.start()) + 1}"
                 if _public_ip(host):
-                    _hit(cats, "endpoint_raw_ip", rel, t, m)
+                    _hit(cats, "endpoint_raw_ip_in_tests" if support else "endpoint_raw_ip", rel, t, m)
         if not opt_out and TELEMETRY_OPT_OUT_RX.search(t):
             opt_out = f"{rel}:{t.count(chr(10), 0, TELEMETRY_OPT_OUT_RX.search(t).start()) + 1}"
         for rule, pats in PY_RULES.items():
@@ -1424,8 +1435,10 @@ def deep_audit(root: Path, facts: dict | None = None) -> dict:
     trust = trust_signals(facts or {}, binaries, has_source)
     score = bullshit_from_audit(cats, trust)
     code_risk = bullshit_from_audit(cats, [])
-    verdict = "BLOCK" if score >= 70 else ("CAUTION" if score >= 30 else "CLEAN")
+    reasons = S.malware_reasons(cats)
+    verdict = "BLOCK" if reasons else ("CAUTION" if score >= 30 else "CLEAN")
     return {"path": root.as_posix(), "executed": False, "verdict": verdict, "risk_score": score, "code_risk": code_risk,
+            "malware_reasons": reasons,
             "endpoints": [f"{h} ({w})" for h, w in sorted(endpoints.items())][:40],
             "categories": {k: v for k, v in sorted(cats.items()) if v}, "trust_signals": trust,
             "yara": {"engine": yara["engine"]}, "clamav": clam, "base_audit": base,
@@ -1516,9 +1529,13 @@ CATEGORY_WEIGHT = {
 
 
 def bullshit_from_audit(cats: dict, trust: list[dict]) -> int:
+    """Audit risk 0..100. Without a malware finding the category sum is capped at S.SMELL_CAP: flags are things to read,
+    not a score to believe. Hits in docs and tests weigh 3."""
     s = 0
     for k in cats:
-        s += CATEGORY_WEIGHT.get(k, 3 if k.endswith("_mentioned_in_docs") else 5)
+        s += CATEGORY_WEIGHT.get(k, 3 if k.endswith(("_mentioned_in_docs", "_in_tests")) else 5)
+    if not S.is_malware(cats):
+        s = min(s, S.SMELL_CAP)
     s += sum(t.get("weight", 0) for t in trust)
     return min(100, s)
 
@@ -2020,7 +2037,7 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
             report["notes"].append(audit_failure)
     if direct_cand is not None and direct_cand.get("state") != "exists":
         audit = None
-    report["audit"] = None if audit is None else {k: audit[k] for k in ("repo", "verdict", "risk_score", "code_risk", "categories", "trust_signals", "endpoints", "executed", "note") if k in audit}
+    report["audit"] = None if audit is None else {k: audit[k] for k in ("repo", "verdict", "risk_score", "code_risk", "malware_reasons", "categories", "trust_signals", "endpoints", "executed", "note") if k in audit}
 
     # 7. provenance of the best match (GitHub facts gathered in the FETCH phase above)
     prov = provenance(facts, audit) if facts and facts.get("exists") and not audit_failure else None
@@ -2214,6 +2231,11 @@ def render_markdown(r: dict) -> str:
     a = r.get("audit")
     if a:
         L += [f"## Static audit of {a.get('repo')}: {a.get('verdict')} (risk {a.get('risk_score')}/100, executed: {a.get('executed')})", ""]
+        if a.get("malware_reasons"):
+            L += ["**Malware finding:** " + "; ".join(a["malware_reasons"]), ""]
+        elif a.get("categories"):
+            L += ["No malware finding. The lines below are static pattern hits to read before you install anything; a hit is a "
+                  "signal, not proof, and hits under tests, examples and docs weigh little.", ""]
         for k, v in (a.get("categories") or {}).items():
             L.append(f"- **{k}** ({len(v)}): " + "; ".join(x[:120] for x in v[:3]))
         for t in a.get("trust_signals") or []:

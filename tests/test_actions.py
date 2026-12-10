@@ -32,7 +32,9 @@ def test_decision_table_rows():
     assert d(650)["action"] == "REJECT" and d(650)["stamp"] == "BULLSHIT"
     assert d(350)["action"] == "QUARANTINE" and d(649)["stamp"] == "OVERSOLD"
     assert d(300, source="none")["action"] == "QUARANTINE"
-    assert d(100, audit_verdict="CAUTION")["action"] == "REWRITE FOR US"
+    assert d(100, audit_verdict="CAUTION")["stamp"] == "READ FIRST" and d(100, audit_verdict="CAUTION")["action"] == "QUARANTINE"
+    assert d(100, audit_verdict="BLOCK")["stamp"] == "READ FIRST"          # without the malware flag, audit flags mean read first
+    assert d(100, audit_verdict="CAUTION", licence_ok=False)["stamp"] == "READ FIRST"
     assert d(100, audit_verdict="CLEAN", licence_ok=False)["stamp"] == "REWRITE"
     assert d(50, source="inferred")["stamp"] == "REVERSE ENGINEER"
     assert d(0, coverage="PARTIAL", audit_verdict="CLEAN")["stamp"] == "EXTRACT"
@@ -54,7 +56,7 @@ def test_every_meme_stamp_maps_to_an_action_and_matches_the_table():
     S = _load("aibf_score")
     assert set(S.MEME_ACTION.values()) == set(S.ACTIONS)
     assert set(S.MEME_ACTION) == {"BLOCK", "MALWARE", "WE HAVE IT", "BULLSHIT", "OVERSOLD", "REVERSE ENGINEER", "REWRITE", "EXTRACT", "OK"}
-    assert set(S.STATUS_ACTION) == {"UNREACHABLE", "UNVERIFIED", "NOT AUDITED"} and set(S.STATUS_ACTION.values()) == {"QUARANTINE"}
+    assert set(S.STATUS_ACTION) == {"UNREACHABLE", "UNVERIFIED", "NOT AUDITED", "READ FIRST"} and set(S.STATUS_ACTION.values()) == {"QUARANTINE"}
     for _rule, stamp, action, _why in S.DECISION_TABLE:
         assert {**S.MEME_ACTION, **S.STATUS_ACTION}[stamp] == action
 

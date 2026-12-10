@@ -39,8 +39,24 @@ def test_clamp_and_floors():
 
 
 def test_is_malware_ignores_doc_mentions():
-    assert S.is_malware({"trojan_dropper": ["x"]})
+    assert S.is_malware({"trojan_dropper": ["a.ps1:1: x"], "crypto_miner": ["b.conf:1: y"]})
     assert not S.is_malware({"trojan_dropper_mentioned_in_docs": ["x"], "telemetry_phone_home": ["y"]})
+
+
+def test_one_category_alone_is_never_malware():
+    for k in S.STRONG_CATEGORIES:
+        assert not S.is_malware({k: ["a.py:1: 'x'"]}), k
+    assert not S.is_malware({"credential_stealer": ["a.py:1: 'x'"], "obfuscation": ["a.py:2: 'y'"], "env_harvest": ["a.py:3: 'z'"]})
+
+
+def test_malware_needs_a_combination_in_context():
+    assert S.malware_reasons({"yara": ["Rule: f.bin"]})                                    # a signature engine match
+    assert S.malware_reasons({"credential_stealer": ["steal.py:3: 'Login Data'"], "exfiltration": ["steal.py:9: 'post'"]})
+    assert not S.is_malware({"credential_stealer": ["cookies.py:3: 'Login Data'"], "exfiltration": ["net.py:9: 'post'"]})   # other file
+    assert S.malware_reasons({"obfuscation": ["setup.py:2: 'eval(b64)'"], "install_hooks": ["setup.py: cmdclass"]})
+    assert not S.is_malware({"obfuscation": ["lib.py:2: 'eval(b64)'"], "install_hooks": ["setup.py: cmdclass"]})
+    assert not S.is_malware({"credential_stealer_in_tests": ["tests/t.py:3: 'x'"], "exfiltration_in_tests": ["tests/t.py:4: 'y'"],
+                             "crypto_miner_in_tests": ["tests/t.py:5: 'z'"], "trojan_dropper_in_tests": ["tests/t.py:6: 'w'"]})
 
 
 def test_scale_as_data():
