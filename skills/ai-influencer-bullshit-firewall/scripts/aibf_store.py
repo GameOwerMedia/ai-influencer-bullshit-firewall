@@ -17,11 +17,14 @@ symlink or junction; every file and field has a size cap. Standard library only.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
+import shutil
 import tempfile
+import threading
 import time
 import unicodedata
 from pathlib import Path
@@ -152,6 +155,10 @@ def fold(text: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFD", t) if unicodedata.category(c) != "Mn")
 
 
+def _is_word(ch: str) -> bool:
+    return ch.isalnum() or ch == "_"
+
+
 def find_verbatim(text: str, span: str) -> tuple[int, int] | None:
     """Locate span inside text after normalisation. Returns the half-open range in the ORIGINAL text, or None.
     Tries the line-break-hyphenation-healed form first, then the form with those hyphens kept."""
@@ -160,9 +167,17 @@ def find_verbatim(text: str, span: str) -> tuple[int, int] | None:
         if not ns:
             return None
         nt, starts, ends = normalize_with_map(text, dehy)
-        k = nt.find(ns)
-        if k >= 0:
-            return starts[k], ends[k + len(ns) - 1]
+        pos = 0
+        while True:
+            k = nt.find(ns, pos)
+            if k < 0:
+                break
+            end = k + len(ns)
+            left_ok = not _is_word(ns[0]) or k == 0 or not _is_word(nt[k - 1])
+            right_ok = not _is_word(ns[-1]) or end == len(nt) or not _is_word(nt[end])
+            if left_ok and right_ok:
+                return starts[k], ends[end - 1]
+            pos = k + 1
     return None
 
 
@@ -188,7 +203,14 @@ def atomic_write(path: Path, data: bytes) -> None:
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, path)
+        for attempt in range(10):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if os.name != "nt" or attempt == 9:
+                    raise
+                time.sleep(0.01)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -201,12 +223,82 @@ def _dump(obj) -> bytes:
     return (json.dumps(obj, ensure_ascii=False, indent=1, sort_keys=False) + "\n").encode("utf-8")
 
 
+_LOCKS_GUARD = threading.Lock()
+_ROOT_LOCKS: dict[Path, list] = {}
+
+
+def _acquire_file_lock(fh) -> None:
+    if os.name == "nt":
+        import msvcrt
+        fh.seek(0, os.SEEK_END)
+        if fh.tell() == 0:
+            fh.write(b"0")
+            fh.flush()
+        deadline = time.monotonic() + 30.0
+        while True:
+            fh.seek(0)
+            try:
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                return
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise StoreError("timed out waiting for the run folder lock") from None
+                time.sleep(0.01)
+    else:
+        import fcntl
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+
+
+def _release_file_lock(fh) -> None:
+    if os.name == "nt":
+        import msvcrt
+        fh.seek(0)
+        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
 class RunStore:
     """One run folder. All reads and writes of a run go through this class."""
 
     def __init__(self, root: Path):
         self.root = Path(root)
         self._root_resolved = self.root.resolve()
+
+    @contextlib.contextmanager
+    def _lock(self):
+        """Reentrant exclusive lock on the run directory (threads and processes)."""
+        with _LOCKS_GUARD:
+            entry = _ROOT_LOCKS.get(self._root_resolved)
+            if entry is None:
+                entry = [threading.RLock(), 0, None]
+                _ROOT_LOCKS[self._root_resolved] = entry
+        rlock = entry[0]
+        rlock.acquire()
+        try:
+            if entry[1] == 0:
+                lp = self.path(".lock")
+                fh = open(lp, "a+b")
+                try:
+                    _acquire_file_lock(fh)
+                except BaseException:
+                    fh.close()
+                    raise
+                entry[2] = fh
+            entry[1] += 1
+            try:
+                yield
+            finally:
+                entry[1] -= 1
+                if entry[1] == 0:
+                    fh, entry[2] = entry[2], None
+                    try:
+                        _release_file_lock(fh)
+                    finally:
+                        fh.close()
+        finally:
+            rlock.release()
 
     # ---- creation and opening
     @classmethod
@@ -301,11 +393,12 @@ class RunStore:
         self.write_json("run.json", meta)
 
     def _next_id(self, kind: str) -> str:
-        m = self.meta()
-        n = m["next_ids"][kind]
-        m["next_ids"][kind] = n + 1
-        self.save_meta(m)
-        return f"{kind}{n}"
+        with self._lock():
+            m = self.meta()
+            n = m["next_ids"][kind]
+            m["next_ids"][kind] = n + 1
+            self.save_meta(m)
+            return f"{kind}{n}"
 
     # ---- plan
     def plan(self) -> dict:
@@ -341,14 +434,15 @@ class RunStore:
         return self.read_json("queries.json")
 
     def add_query(self, text: str, norm: str, subq: str | None, round_no: int) -> dict:
-        qs = self.queries()
-        if len(qs) >= MAX_QUERIES:
-            raise StoreError("query log is full")
-        qid = self._next_id("q")
-        rec = {"id": qid, "text": text[:300], "norm": norm, "subq": subq, "round": round_no, "at": now_iso()}
-        qs.append(rec)
-        self.write_json("queries.json", qs)
-        return rec
+        with self._lock():
+            qs = self.queries()
+            if len(qs) >= MAX_QUERIES:
+                raise StoreError("query log is full")
+            qid = self._next_id("q")
+            rec = {"id": qid, "text": text[:300], "norm": norm, "subq": subq, "round": round_no, "at": now_iso()}
+            qs.append(rec)
+            self.write_json("queries.json", qs)
+            return rec
 
     def save_results(self, qid: str, results: list[dict]) -> None:
         if not ID_QUERY.match(qid):
@@ -365,7 +459,8 @@ class RunStore:
         d = self.path("sources") if (self.root / "sources").is_dir() else None
         if d is None:
             return []
-        ids = [p.name for p in d.iterdir() if ID_SOURCE.match(p.name) and p.is_dir()]
+        ids = [p.name for p in d.iterdir()
+               if ID_SOURCE.match(p.name) and p.is_dir() and not _is_reparse(p) and (p / "meta.json").is_file()]
         return sorted(ids, key=lambda s: int(s[1:]))
 
     def add_source(self, meta: dict, raw: bytes, text: str) -> str:
@@ -373,16 +468,29 @@ class RunStore:
             raise StoreError("raw body is larger than the cap")
         if len(text) > MAX_TEXT_CHARS:
             raise StoreError("extracted text is larger than the cap")
-        if len(self.source_ids()) >= MAX_SOURCES:
-            raise StoreError(f"the run already holds {MAX_SOURCES} sources")
-        sid = self._next_id("S")
-        meta = dict(meta)
-        meta.update({"id": sid, "sha256_raw": sha256_hex(raw), "sha256_text": sha256_hex(text), "chars": len(text),
-                     "bytes": len(raw)})
-        atomic_write(self.path("sources", sid, "raw.bin"), raw)
-        atomic_write(self.path("sources", sid, "text.txt"), text.encode("utf-8"))
-        self.write_json("sources", sid, "meta.json", meta)
-        return sid
+        with self._lock():
+            if len(self.source_ids()) >= MAX_SOURCES:
+                raise StoreError(f"the run already holds {MAX_SOURCES} sources")
+            sid = self._next_id("S")
+            meta = dict(meta)
+            meta.update({"id": sid, "sha256_raw": sha256_hex(raw), "sha256_text": sha256_hex(text), "chars": len(text),
+                         "bytes": len(raw)})
+            meta_bytes = _dump(meta)
+            if len(meta_bytes) > MAX_JSON_BYTES:
+                raise StoreError(f"sources/{sid}/meta.json would exceed the {MAX_JSON_BYTES} byte cap")
+            sources_dir = self.path("sources")
+            sources_dir.mkdir(parents=True, exist_ok=True)
+            target = self.path("sources", sid)
+            stage = Path(tempfile.mkdtemp(dir=str(sources_dir), prefix=f".tmp-{sid}-"))
+            try:
+                atomic_write(stage / "raw.bin", raw)
+                atomic_write(stage / "text.txt", text.encode("utf-8"))
+                atomic_write(stage / "meta.json", meta_bytes)
+                os.replace(stage, target)
+            except BaseException:
+                shutil.rmtree(stage, ignore_errors=True)
+                raise
+            return sid
 
     def _check_sid(self, sid: str) -> None:
         if not isinstance(sid, str) or not ID_SOURCE.match(sid):
@@ -417,18 +525,19 @@ class RunStore:
     def put_evidence(self, item: dict) -> dict:
         """Low level: store an item as given (assigns the id). Callers are responsible for the checks
         (aibf_research.add_evidence does them). Only caps and types are enforced here."""
-        items = self.evidence()
-        if len(items) >= MAX_EVIDENCE:
-            raise StoreError("evidence list is full")
         for key, cap in (("claim", MAX_CLAIM_CHARS), ("span", MAX_SPAN_CHARS)):
             if not isinstance(item.get(key), str) or not item[key].strip() or len(item[key]) > cap:
                 raise StoreError(f"evidence field {key!r} must be a non-empty string of at most {cap} characters")
         self._check_sid(item.get("source"))
-        item = dict(item)
-        item["id"] = self._next_id("e")
-        items.append(item)
-        self.write_json("evidence.json", items)
-        return item
+        with self._lock():
+            items = self.evidence()
+            if len(items) >= MAX_EVIDENCE:
+                raise StoreError("evidence list is full")
+            item = dict(item)
+            item["id"] = self._next_id("e")
+            items.append(item)
+            self.write_json("evidence.json", items)
+            return item
 
     # ---- clusters and logs
     def clusters(self) -> list[dict]:
@@ -438,7 +547,8 @@ class RunStore:
         self.write_json("clusters.json", clusters)
 
     def log_fetch(self, entry: dict) -> None:
-        log = self.read_json("fetchlog.json")
-        if len(log) < MAX_LOG:
-            log.append(dict(entry, at=now_iso()))
-            self.write_json("fetchlog.json", log)
+        with self._lock():
+            log = self.read_json("fetchlog.json")
+            if len(log) < MAX_LOG:
+                log.append(dict(entry, at=now_iso()))
+                self.write_json("fetchlog.json", log)

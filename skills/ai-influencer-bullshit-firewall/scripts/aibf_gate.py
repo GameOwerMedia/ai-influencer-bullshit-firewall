@@ -35,6 +35,7 @@ Command line: python aibf_gate.py --help          Standard library only.
 from __future__ import annotations
 
 import argparse
+import datetime
 import difflib
 import json
 import re
@@ -175,7 +176,7 @@ _UNITS: dict[str, tuple[str, float]] = {}
 for _al, _dim, _f in _UNIT_DEFS:
     for _a in _al:
         _UNITS.setdefault(_a, (_dim, _f))
-_SCALES = {"thousand": 1e3, "tys": 1e3, "tysiac": 1e3, "tysiace": 1e3, "tysiecy": 1e3, "million": 1e6, "milion": 1e6,
+_SCALES = {"hundred": 100.0, "thousand": 1e3, "tys": 1e3, "tysiac": 1e3, "tysiace": 1e3, "tysiecy": 1e3, "million": 1e6, "milion": 1e6,
            "miliony": 1e6, "milionow": 1e6, "mln": 1e6, "mn": 1e6, "billion": 1e9, "bn": 1e9, "miliard": 1e9,
            "miliardy": 1e9, "miliardow": 1e9, "mld": 1e9, "trillion": 1e12, "tn": 1e12, "bilion": 1e12,
            "bilionow": 1e12, "bilony": 1e12}
@@ -189,8 +190,9 @@ _WORD_NUM = re.compile(r"(?<![\w])(?:(?:twenty|thirty|forty|fifty|sixty|seventy|
 _PCT = re.compile(r"^\s?(%|\u2030|percent\b|per cent\b|procent\w*|proc\.)")
 _PP = re.compile(r"^\s?(pp\b|p\.p\.|percentage points?\b|punkt\w* procent\w*)")
 _ORD = re.compile(r"^(st|nd|rd|th)\b", re.IGNORECASE)
-_TEMP = re.compile(r"^\s?(?:\u00b0\s?([CFK])\b|degrees?\s+(celsius|fahrenheit)|stopni\w*\s+(celsjusza|fahrenheita))", re.IGNORECASE)
-_SCALE_RE = re.compile(r"^\s?(thousand|million|billion|trillion|mln|mld|mn|bn|tn|tys\.?|tysi\w+|milion\w*|miliard\w*|bilion\w*|[kKMBkmb])(?![A-Za-z])")
+_TEMP = re.compile(r"^\s?(?:\u00b0\s?([CFK])\b|degrees?\s+(celsius|fahrenheit|kelvin)|stopni\w*\s+(celsjusza|fahrenheita)|(kelvin)s?\b)", re.IGNORECASE)
+_TEMP_K = re.compile(r"^\s+(K)(?![A-Za-z])")
+_SCALE_RE = re.compile(r"^\s?(hundred|thousand|million|billion|trillion|mln|mld|mn|bn|tn|tys\.?|tysi\w+|milion\w*|miliard\w*|bilion\w*|[kKMBkmb])(?![A-Za-z])")
 _UNIT_RE = re.compile(r"^\s?(" + "|".join(sorted(map(re.escape, _UNITS), key=len, reverse=True)) + r")(?![\w])")
 _TIME = re.compile(r"(?<![\d:])(\d{1,2}):([0-5]\d)(?::[0-5]\d)?\s?(am|pm|a\.m\.|p\.m\.)?(?![\d:])", re.IGNORECASE)
 
@@ -201,6 +203,8 @@ _D_MON_Y = re.compile(r"(?<![\w])(\d{1,2})(?:st|nd|rd|th)?\.?\s+(?:of\s+)?(" + _
 _MON_D_Y = re.compile(r"(?<![\w])(" + _MN + r")\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?(?![\w\d])", re.IGNORECASE)
 _MON_Y = re.compile(r"(?<![\w])(" + _MN + r")\.?,?\s+(\d{4})(?![\w\d])", re.IGNORECASE)
 _YEAR = re.compile(r"(?<![\w.,\u2212-])(1[89]\d\d|20\d\d)(?![\w]|[.,]\d)")
+_YEAR_PRE = re.compile(r"(?:\b(?:in|for|of|since|from|until|till|during|before|after|by|through|around|circa|between|year|w|od|do|przed|po|przez|za|roku)|[(\[])\s*$", re.IGNORECASE)
+_YEAR_POST = re.compile(r"^\s*(?:year\b|roku\b|r\.|[)\]])", re.IGNORECASE)
 _QUARTER = re.compile(r"\b[Qq]([1-4])\b")
 _QUOTED = re.compile(r"\"([^\"]{4,300})\"")
 _WORDTOK = re.compile(r"[^\W\d_][\w'\u2019-]*", re.UNICODE)
@@ -226,7 +230,8 @@ _ABSTAIN = re.compile(r"not found in the fetched sources|nie znaleziono w pobran
 
 
 def _strip_markdown(s: str) -> str:
-    s = re.sub(r"!\[[^\]\n]{0,200}\]\([^)\n]{0,300}\)", " ", s)
+    s = re.sub(r"^\s{0,3}#{1,6}\s+", "", s)
+    s = re.sub(r"!\[([^\]\n]{0,200})\]\([^)\n]{0,300}\)", r" \1 ", s)
     s = re.sub(r"\[([^\]\n]{1,200})\]\([^)\n]{0,300}\)", r"\1", s)
     s = re.sub(r"<[^>\n]{1,200}>", " ", s)
     s = re.sub(r"(\*\*|__|~~|`)", "", s)
@@ -424,10 +429,9 @@ def parse_number(tok: str, lang: str) -> list[tuple[float, int]]:
             if sp:
                 return [(float(a + "." + b), len(b))]
             if len(b) == 3 and 1 <= len(a) <= 3 and a[0] != "0":
-                c = [(float(a + b), 0)]
-                if sep == "." or lang == "pl":
-                    c.append((float(a + "." + b), 3))
-                return c
+                if (sep == "," and lang == "pl") or (sep == "." and lang != "pl"):
+                    return [(float(a + "." + b), 3)]
+                return [(float(a + b), 0)]
             return [(float(a + "." + b), len(b))]
         return [(float(t2), 0)] if t2.isdigit() else []
     except ValueError:
@@ -444,8 +448,23 @@ def _ascii(s: str) -> str:
     return "".join(out)
 
 
+def _match_temp(s: str, allow_bare_k: bool = True):
+    mm = _TEMP.match(s)
+    if mm:
+        unit = (mm.group(1) or mm.group(2) or mm.group(3) or mm.group(4) or "").lower()[:1]
+        return "temp:" + {"c": "C", "f": "F", "k": "K"}.get(unit, "C"), mm.end()
+    if allow_bare_k:
+        mm = _TEMP_K.match(s)
+        if mm:
+            return "temp:K", mm.end()
+    return None
+
+
 def _tail(tail: str, cur: str | None, tok: str):
     """(dim, factor, scale, consumed_chars) from the text right after a number."""
+    tp = _match_temp(tail, allow_bare_k=not cur)
+    if tp:
+        return tp[0], 1.0, 1.0, tp[1]
     ft = _ascii(tail)
     scale, used = 1.0, 0
     m = _SCALE_RE.match(ft)
@@ -460,15 +479,24 @@ def _tail(tail: str, cur: str | None, tok: str):
             scale = _SCALES.get(key) or (1e3 if key.startswith("tysi") else 1e6 if key.startswith("milion") else
                                          1e9 if key.startswith("miliard") else 1e12 if key.startswith("bilion") else 1.0)
             used = m.end() if scale != 1.0 else 0
+            if key == "hundred" and used:
+                m2 = _SCALE_RE.match(ft[used:])
+                if m2:
+                    key2 = ft[used + m2.start(1):used + m2.end(1)].rstrip(".")
+                    s2 = _SCALES.get(key2, 1.0)
+                    if s2 > 100.0:
+                        scale *= s2
+                        used += m2.end()
     rest, frest = tail[used:], ft[used:]
-    for rx, dim in ((_PCT, "pct"), (_PP, "pp")):
-        mm = rx.match(frest)
-        if mm:
-            return dim, 1.0, scale, used + mm.end()
-    mm = _TEMP.match(rest)
+    mm = _PCT.match(frest)
     if mm:
-        unit = (mm.group(1) or mm.group(2) or mm.group(3) or "").lower()[:1]
-        return "temp:" + {"c": "C", "f": "F", "k": "K"}.get(unit, "C"), 1.0, scale, used + mm.end()
+        return "pct", (0.1 if mm.group(1) == "\u2030" else 1.0), scale, used + mm.end()
+    mm = _PP.match(frest)
+    if mm:
+        return "pp", 1.0, scale, used + mm.end()
+    tp = _match_temp(rest, allow_bare_k=False)
+    if tp:
+        return tp[0], 1.0, scale, used + tp[1]
     mm = _UNIT_RE.match(frest)
     if mm:
         key = frest[mm.start(1):mm.end(1)]
@@ -493,8 +521,10 @@ def _to_base(dim: str, v: float) -> float:
 
 def extract_quantities(text: str, lang: str, mask: list[tuple[int, int]]) -> list[dict]:
     """Numbers with unit and scale. Each: {raw, dim, cands: [(base_value, half_precision)], year}."""
+    used_mask = list(mask)
+
     def masked(a, b):
-        return any(a < y and b > x for x, y in mask)
+        return any(a < y and b > x for x, y in used_mask)
 
     out = []
     for m in _QTY.finditer(text):
@@ -503,6 +533,8 @@ def extract_quantities(text: str, lang: str, mask: list[tuple[int, int]]) -> lis
         tok = m.group("num")
         cands = parse_number(tok, lang)
         if not cands:
+            out.append({"raw": m.group(0).strip(), "dim": "unparsed", "cands": [], "year": None})
+            used_mask.append((m.start(), m.end()))
             continue
         tail_text = text[m.end():m.end() + 40]
         cur = _CUR_SYMBOL.get((m.group("cur") or "").strip()[:1]) or (
@@ -517,12 +549,18 @@ def extract_quantities(text: str, lang: str, mask: list[tuple[int, int]]) -> lis
             sv = _to_base(dim, sign * v * scale * f) if dim.startswith("temp:") else sign * v * scale * f
             half = 0.5 * (10 ** -dec) * scale * f * (5.0 / 9.0 if dim == "temp:F" else 1.0)
             vals.append((sv, half))
+        temp_unit = None
         if dim.startswith("temp:"):
+            temp_unit = dim.split(":", 1)[1]
             dim = "temp"
         year = None
         if dim == "n" and re.fullmatch(r"(1[89]\d\d|20\d\d)", tok):
             year = int(tok)
-        out.append({"raw": m.group(0).strip() + tail_text[:used], "dim": dim, "cands": vals, "year": year})
+        rec = {"raw": m.group(0).strip() + tail_text[:used], "dim": dim, "cands": vals, "year": year}
+        if temp_unit:
+            rec["unit"] = temp_unit
+        out.append(rec)
+        used_mask.append((m.start(), m.end() + used))
     for m in _WORD_NUM.finditer(text):
         if masked(m.start(), m.end()):
             continue
@@ -533,13 +571,22 @@ def extract_quantities(text: str, lang: str, mask: list[tuple[int, int]]) -> lis
         else:
             v = float(_NUMBER_WORDS[w])
         dim, f, scale, used = _tail(text[m.end():m.end() + 40], None, w)
-        sv = _to_base(dim, v * scale * f)
-        out.append({"raw": m.group(0) + text[m.end():m.end() + used], "dim": dim, "cands": [(sv, 0.5 * scale * f)], "year": None})
+        sv = _to_base(dim, v * scale * f) if dim.startswith("temp:") else v * scale * f
+        half = 0.5 * scale * f * (5.0 / 9.0 if dim == "temp:F" else 1.0)
+        temp_unit = None
+        if dim.startswith("temp:"):
+            temp_unit = dim.split(":", 1)[1]
+            dim = "temp"
+        rec = {"raw": m.group(0) + text[m.end():m.end() + used], "dim": dim, "cands": [(sv, half)], "year": None}
+        if temp_unit:
+            rec["unit"] = temp_unit
+        out.append(rec)
+        used_mask.append((m.start(), m.end() + used))
     return out
 
 
-def extract_dates(text: str) -> tuple[list[dict], list[tuple[int, int]]]:
-    """Dates as {y, m, d, cands, raw}; cands is a list of (y, m, d) readings (day/month order may be ambiguous).
+def extract_dates(text: str, lang: str = "en") -> tuple[list[dict], list[tuple[int, int]]]:
+    """Dates as {y, m, d, cands, raw}; cands is a list of (y, m, d) readings.
     Also returns the character ranges they occupy so numbers inside them are not read twice."""
     found, spans = [], []
 
@@ -550,7 +597,14 @@ def extract_dates(text: str) -> tuple[list[dict], list[tuple[int, int]]]:
         return _MONTHS.get(fold(w).rstrip("."))
 
     def ok(y, m, d):
-        return (y is None or 1000 <= y <= 2200) and (m is None or 1 <= m <= 12) and (d is None or 1 <= d <= 31)
+        if not ((y is None or 1000 <= y <= 2200) and (m is None or 1 <= m <= 12) and (d is None or 1 <= d <= 31)):
+            return False
+        if y is not None and m is not None and d is not None:
+            try:
+                datetime.date(y, m, d)
+            except ValueError:
+                return False
+        return True
 
     for m in _ISO.finditer(text):
         y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
@@ -593,11 +647,17 @@ def extract_dates(text: str) -> tuple[list[dict], list[tuple[int, int]]]:
         if taken(m.start(), m.end()):
             continue
         a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if "." in m.group(0):
+            order = [(y, b, a)]
+        elif lang == "pl":
+            order = [(y, b, a), (y, a, b)]
+        else:
+            order = [(y, a, b), (y, b, a)]
         cands = []
-        if ok(y, b, a):
-            cands.append((y, b, a))
-        if a <= 12 and b <= 31 and ok(y, a, b) and (y, a, b) not in cands and "." not in m.group(0):
-            cands.append((y, a, b))
+        for cand in order:
+            if ok(*cand):
+                cands.append(cand)
+                break
         if cands:
             found.append({"cands": cands, "raw": m.group(0)})
             spans.append((m.start(), m.end()))
@@ -605,6 +665,8 @@ def extract_dates(text: str) -> tuple[list[dict], list[tuple[int, int]]]:
         if taken(m.start(), m.end()):
             continue
         found.append({"cands": [(int(m.group(1)), None, None)], "raw": m.group(1), "year_only": True})
+        if _YEAR_PRE.search(text[:m.start()]) or _YEAR_POST.search(text[m.end():]):
+            spans.append((m.start(), m.end()))
     return found, spans
 
 
@@ -637,13 +699,15 @@ def stem_match(a: str, b: str) -> bool:
     a, b = fold(a), fold(b)
     if a == b:
         return True
+    if abs(len(a) - len(b)) > 2:
+        return False
     n = min(len(a), len(b))
-    if n < 4:
+    if n < 5:
         return False
     k = 0
     while k < n and a[k] == b[k]:
         k += 1
-    return k >= max(4, n - 2)
+    return k >= max(5, n - 2)
 
 
 def extract_names(text: str) -> list[str]:
@@ -665,22 +729,28 @@ def extract_names(text: str) -> list[str]:
     return out
 
 
-def negation_tokens(text: str, lang: str) -> list[str]:
-    words = [fold(w).replace("'", "").replace("\u2019", "") for w in re.findall(r"[^\W\d_][\w'\u2019]*", text, re.UNICODE)]
+def _is_neg_word(w: str, lang: str) -> bool:
     neg = _PL_NEG if lang == "pl" else _EN_NEG
+    if w in neg:
+        return True
+    return (lang != "pl" and w.endswith("nt")
+            and w[:-2] in {"is", "are", "was", "were", "do", "does", "did", "wo", "would", "should", "could",
+                           "has", "have", "had", "ca", "must", "need"})
+
+
+def negation_tokens(text: str, lang: str) -> list[str]:
     out = []
-    for i, w in enumerate(words):
-        if w in neg:
-            if w == "no" and re.search(r"\bno\.\s*\d", text, re.IGNORECASE):
+    for m in re.finditer(r"[^\W\d_][\w'\u2019]*", text, re.UNICODE):
+        w = fold(m.group(0)).replace("'", "").replace("\u2019", "")
+        if _is_neg_word(w, lang):
+            if w == "no" and re.match(r"\.\s*\d", text[m.end():]):
                 continue
-            out.append(w)
-        elif lang != "pl" and w.endswith("nt") and w[:-2] in {"is", "are", "was", "were", "do", "does", "did", "wo", "would", "should", "could", "has", "have", "had", "ca", "must", "need"}:
             out.append(w)
     return out
 
 
 def _clauses(text: str) -> list[str]:
-    parts = re.split(r"[;:,()\u2014\[\]]|\s-\s|[.!?]|\b(?:but|while|although|whereas|however|though|yet|ale|jednak|chocia\u017c|chociaz)\b",
+    parts = re.split(r"[;:()\u2014\[\]]|\s-\s|[.!?]|\b(?:but|while|although|whereas|however|though|yet|ale|jednak|chocia\u017c|chociaz)\b",
                      text, flags=re.IGNORECASE)
     return [p.strip() for p in parts if p and p.strip()]
 
@@ -692,7 +762,7 @@ def _stems(text: str) -> set[str]:
 
 
 def _is_content(w: str) -> bool:
-    return len(w) >= 4 and w[0].islower() and fold(w) not in _STOP
+    return len(w) >= 3 and w[0].islower() and fold(w) not in _STOP
 
 
 def _scoped(text: str, lang: str) -> tuple[set[str], set[str]]:
@@ -702,21 +772,26 @@ def _scoped(text: str, lang: str) -> tuple[set[str], set[str]]:
     neg_s: set[str] = set()
     aff_s: set[str] = set()
     for clause in _clauses(text):
-        toks = re.findall(r"[^\W\d_][\w'\u2019]*", clause, re.UNICODE)
+        matches = list(re.finditer(r"[^\W\d_][\w'\u2019]*", clause, re.UNICODE))
+        toks = [m.group(0) for m in matches]
+        is_neg = []
+        for m in matches:
+            wf = fold(m.group(0)).replace("'", "").replace("\u2019", "")
+            is_neg.append(_is_neg_word(wf, lang) and not (wf == "no" and re.match(r"\.\s*\d", clause[m.end():])))
         scope: set[int] = set()
         for i, t in enumerate(toks):
-            if not negation_tokens(t, lang):
+            if not is_neg[i]:
                 continue
             need = 1 if fold(t).replace("'", "").replace("\u2019", "") in _NOUN_NEG else 2
             for j in range(i + 1, min(len(toks), i + 9)):
-                if _is_content(toks[j].strip("'\u2019")) and not negation_tokens(toks[j], lang):
+                if _is_content(toks[j].strip("'\u2019")) and not is_neg[j]:
                     scope.add(j)
                     need -= 1
                     if need == 0:
                         break
         for i, t in enumerate(toks):
             w = t.strip("'\u2019")
-            if not _is_content(w) or negation_tokens(w, lang):
+            if not _is_content(w) or is_neg[i]:
                 continue
             (neg_s if i in scope else aff_s).add(_stem(w))
     return neg_s, aff_s
@@ -725,7 +800,7 @@ def _scoped(text: str, lang: str) -> tuple[set[str], set[str]]:
 def extract_anchors(sentence_text: str, lang: str) -> dict:
     """Everything the gate holds the sentence to: numbers, dates, years, times, names, quotes, negations."""
     text = sentence_text
-    dates, mask = extract_dates(text)
+    dates, mask = extract_dates(text, lang)
     times = []
     for m in _TIME.finditer(text):
         h, mi, ap = int(m.group(1)), int(m.group(2)), (m.group(3) or "").lower().replace(".", "")
@@ -758,19 +833,20 @@ def check_anchors(sent_text: str, span_text: str, lang: str, min_overlap: float 
                 span_years_plain.add(int(v))
     # numbers
     for q in sa["quantities"]:
-        if q["year"] and (q["year"] in span_year_set or q["year"] in span_years_plain):
-            continue
         hit = False
         for pq in pa["quantities"]:
             if pq["dim"] != q["dim"]:
                 continue
             for sv, sh in q["cands"]:
                 for pv, ph in pq["cands"]:
-                    tol = sh + 1e-9 * max(1.0, abs(sv))
-                    if abs(sv - pv) <= tol and ph <= sh * (1 + 1e-9) + 1e-12:
-                        hit = True
-        if not hit and q["year"] is not None and q["year"] in span_years_plain:
-            hit = True
+                    if q["dim"] == "temp" and q.get("unit") != pq.get("unit"):
+                        tol = max(sh, ph) + 1e-9 * max(1.0, abs(sv))
+                        if abs(sv - pv) <= tol:
+                            hit = True
+                    else:
+                        tol = sh + 1e-9 * max(1.0, abs(sv))
+                        if abs(sv - pv) <= tol and ph <= sh * (1 + 1e-9) + 1e-12:
+                            hit = True
         if not hit:
             why.append(f"number {q['raw'].strip()!r} is not in the span")
     for d in sa["dates"]:
@@ -806,6 +882,8 @@ def check_anchors(sent_text: str, span_text: str, lang: str, min_overlap: float 
         clash = (sneg & (paff - pneg)) | (saff & (pneg - paff))
         if clash:
             why.append("negation differs from the span for: " + ", ".join(sorted(clash)[:4]))
+        elif sneg and not (sneg & pneg):
+            why.append("negation scope does not match the span for: " + ", ".join(sorted(sneg)[:4]))
     # on-topic check
     has_digits = bool(sa["quantities"] or sa["dates"] or sa["years"] or sa["times"])
     if min_overlap > 0 and not why and not has_digits:
@@ -935,8 +1013,8 @@ def _resolve_citation(ctx: Context, s: str, e: str) -> dict:
 
 
 def _best_date(meta: dict) -> str:
-    ds = [d for d in (meta.get("published"), meta.get("modified")) if d and d != "unknown"]
-    return max(ds) if ds else "unknown"
+    pub = meta.get("published")
+    return pub if pub and pub != "unknown" else "unknown"
 
 
 def evaluate_sentence(ctx: Context, unit: dict, idx: int, lang: str, strict_untagged: bool, fresh_policy: str,
@@ -948,16 +1026,14 @@ def evaluate_sentence(ctx: Context, unit: dict, idx: int, lang: str, strict_unta
     clean = analysis_text(raw)
     res = {"id": f"s{idx}", "start": unit["start"], "end": unit["end"], "text": raw, "label": None, "gate": None,
            "failed_gates": [], "reason": "", "citations": [], "flags": [], "entailment": "not checked"}
-    if unit["kind"] in ("code", "heading"):
-        return dict(res, label="NON-FACTUAL", reason=unit["kind"])
     words = re.findall(r"\w+", clean, re.UNICODE)
     lang_s = detect_lang(clean) if lang == "auto" else lang
     anchors = extract_anchors(clean, lang_s)
     has_digit_anchor = bool(anchors["quantities"] or anchors["dates"] or anchors["years"] or anchors["times"])
     has_name = bool(anchors["names"])
-    if _ABSTAIN.search(clean):
+    if _ABSTAIN.search(clean) and not cites and not bad and not has_digit_anchor and not has_name:
         return dict(res, label="NON-FACTUAL", reason="abstention line")
-    if len(words) < 3 and not cites:
+    if len(words) < 3 and not cites and not bad and not has_digit_anchor and not has_name:
         return dict(res, label="NON-FACTUAL", reason="too short to be a claim")
     if tag and not has_digit_anchor:
         return dict(res, label="NON-FACTUAL", reason=f"tagged {tag}")
@@ -1019,8 +1095,9 @@ def evaluate_sentence(ctx: Context, unit: dict, idx: int, lang: str, strict_unta
                 failed.append(("G7", f"phrased as current but the source is {status}"))
     # G6
     clusters = sorted({ctx.cluster_of[c["source"]]["id"] for c in supporting if c["source"] in ctx.cluster_of})
+    pubs = {ctx.source_meta(c["source"]).get("publisher") or c["source"] for c in supporting}
     res["clusters"] = clusters
-    res["primary"] = any(ctx.cluster_of[c["source"]]["primary"] for c in supporting if c["source"] in ctx.cluster_of)
+    res["primary"] = any(ctx.source_meta(c["source"]).get("kind") == "primary" for c in supporting)
     res["subqs"] = sorted({c["subq"] for c in good if c.get("subq")})
     res["anchors"] = {"numbers": [q["raw"].strip() for q in anchors["quantities"]],
                       "dates": [d["raw"].strip() for d in anchors["dates"]] + [str(d["cands"][0][0]) for d in anchors["years"]],
@@ -1032,13 +1109,14 @@ def evaluate_sentence(ctx: Context, unit: dict, idx: int, lang: str, strict_unta
         res.update(label="UNSUPPORTED", gate=first[0], reason="; ".join(r for g, r in failed if g == first[0])[:400])
         res["all_reasons"] = [f"{g}: {r}" for g, r in failed][:10]
         return res
-    if len(clusters) < 2:
+    if len(clusters) < 2 or len(pubs) < 2:
         res.update(label="SINGLE-SOURCE", gate="G6",
                    reason="one independent cluster behind the sentence" + (" (a primary source)" if res["primary"] else ""))
         res["failed_gates"] = ["G6"]
     else:
         res["label"] = "SUPPORTED-BY-SPAN"
     res["_spans"] = [c["span_text"] for c in supporting]
+    res["_span_refs"] = [(c["source"], c["loc"][0], c["loc"][1]) for c in supporting]
     return res
 
 
@@ -1095,6 +1173,7 @@ def run_gate(store: RunStore, report: str, mode: str = "remove", strict_untagged
     for i, u in enumerate(units, 1):
         r = evaluate_sentence(ctx, u, i, lang, strict_untagged, fresh_policy, min_overlap)
         spans = r.pop("_spans", None)
+        r.pop("_span_refs", None)
         v = (verdicts or {}).get(r["id"])
         if spans and r["label"] in ("SUPPORTED-BY-SPAN", "SINGLE-SOURCE"):
             if entailment_hook is not None or crossexam_hooks:
@@ -1118,9 +1197,9 @@ def _hook_verdict(hook, sentence: str, spans: list[str]) -> str:
 
 
 def judge_pack(store: RunStore, report: str, **kw) -> list[dict]:
-    """Sentences that passed the deterministic gates, with their cited spans: what a judge (the host agent or a
-    two-judge cross-examination) reads for G8/G9. Spans are returned as plain strings; wrap them in data blocks
-    when you hand them to a model."""
+    """Sentences that passed the deterministic gates, with their cited spans wrapped in delimited data blocks:
+    what a judge (the host agent or a two-judge cross-examination) reads for G8/G9."""
+    import aibf_research
     ctx = Context(store)
     lang = kw.get("lang", "auto")
     out = []
@@ -1128,8 +1207,10 @@ def judge_pack(store: RunStore, report: str, **kw) -> list[dict]:
         r = evaluate_sentence(ctx, u, i, lang, kw.get("strict_untagged", False), kw.get("fresh_policy", "label"),
                               kw.get("min_overlap", MIN_OVERLAP))
         spans = r.pop("_spans", None)
+        refs = r.pop("_span_refs", None) or []
         if spans and r["label"] in ("SUPPORTED-BY-SPAN", "SINGLE-SOURCE"):
-            out.append({"id": r["id"], "sentence": analysis_text(r["text"]), "spans": spans})
+            blocks = [aibf_research.data_block_span(store, sid, a, b)["block"] for sid, a, b in refs]
+            out.append({"id": r["id"], "sentence": analysis_text(r["text"]), "spans": blocks})
     return out
 
 

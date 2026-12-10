@@ -554,9 +554,12 @@ class FixtureRunTests(unittest.TestCase):
             self.assertNotIn("<<<", body)
             self.assertEqual(blk["block"].count("<<<DATA"), 1)
             self.assertIsNotNone(blk["next_offset"])
-            # a span copied out of the block still matches the stored text
+            # the end marker stays broken even after normalize(); normal text copied from the block still matches
             full = cr.data_block(st, ids["https://a.example/x"], 0, 20000)["block"]
-            copied = full[full.index("<<​<END DATA"):].split("\n")[0]
+            full_body = full.split("\n", 2)[2].rsplit("\n", 1)[0]
+            self.assertIn("< < <END DATA", full_body)
+            self.assertNotIn("<<<END DATA", cs.normalize(full_body))
+            copied = full[full.index("trailing instructions"):].split("> > >")[0].strip()
             self.assertIsNotNone(cs.find_verbatim(st.source_text(ids["https://a.example/x"]), copied))
 
 
@@ -745,7 +748,7 @@ class GapAndStopTests(unittest.TestCase):
             st.write_json("sources", "S1", "meta.json", dict(st.source_meta("S1"), kind="primary"))
             cr.build_clusters(st)
             eng.run_query("first thing", results=[])
-            for sid, subq, k in (("S1", "Q1", 0), ("S2", "Q1", 0), ("S2", "Q2", 70), ("S3", "Q2", 0)):
+            for sid, subq, k in (("S1", "Q1", 0), ("S2", "Q1", 0), ("S2", "Q2", 60), ("S3", "Q2", 0)):
                 text = st.source_text(sid)
                 eng.add_evidence(sid, "c", text[k:k + 60], subq)
             self.assertTrue(eng.gap_report()["all_covered"])
@@ -940,7 +943,9 @@ class GateUnits(unittest.TestCase):
         self.assertEqual(pn("1'234", "en"), [(1234.0, 0)])
         self.assertEqual(pn("3,5", "pl"), [(3.5, 1)])
         self.assertEqual(pn("1,234", "en"), [(1234.0, 0)])
-        self.assertEqual(sorted(pn("1,234", "pl")), [(1.234, 3), (1234.0, 0)])
+        self.assertEqual(pn("1,234", "pl"), [(1.234, 3)])
+        self.assertEqual(pn("1.234", "pl"), [(1234.0, 0)])
+        self.assertEqual(pn("1.234", "en"), [(1.234, 3)])
         self.assertEqual(pn("1,234,567", "en"), [(1234567.0, 0)])
         self.assertEqual(pn("12", "en"), [(12.0, 0)])
 
