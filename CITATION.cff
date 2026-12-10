@@ -5,7 +5,7 @@ abstract: "A read-only skill for any AI agent (Claude Code, Codex, Cursor, Gemin
 authors:
   - "name": "OverJK"
 version: "0.1.0"
-date-released: "2026-10-26"
+date-released: "2026-12-10"
 repository-code: "https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall"
 url: "https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall"
 license: Apache-2.0
