@@ -23,7 +23,7 @@ python skills/ai-influencer-bullshit-firewall/scripts/aibf.py quarantine <github
 python skills/ai-influencer-bullshit-firewall/scripts/aibf.py mcp                                             # stdio MCP server (pip install ".[mcp]")
 ```
 
-Agents that speak MCP can call the tool `check_post(url | text, browser?, stealth=false, cross_exam=false)` instead. It returns the report as JSON and as markdown.
+Agents that speak MCP can call the tool `check_post(url | text, browser?)` instead. It returns the report as JSON and as markdown.
 
 ## How to read the report
 
@@ -48,7 +48,7 @@ If you are an agent without API keys, you can be judge A:
 4. Run `aibf cross-exam <check-dir> --judge-a-file a.json --family-a <your family>` plus `--judge-b-file b.json --family-b <family>` when judge B is a file.
 5. Never write both answers yourself and never state another family than your own. If no second family is available, report that cross-examination was not possible.
 
-MCP: `check_post(..., cross_exam=true)` runs the same stage with the server's environment.
+MCP: `check_post` has no cross-examination argument; the server operator enables the stage with `AIBF_MCP_CROSS_EXAM=1` in the server environment.
 
 ## Rules for the agent
 

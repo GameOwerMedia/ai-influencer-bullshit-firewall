@@ -66,3 +66,35 @@ def test_check_post_offline_text(aibf):
     out = M.check_post(text="Comment AI and I will DM you the link.", offline=True)
     assert "report" in out and "markdown" in out
     assert out["report"].get("executed") is not True
+
+
+# ------------------------------------------------------------------ audit L9: stealth and cross-examination are the operator's switches
+
+def test_tool_schema_has_no_stealth_or_cross_exam_argument(aibf):
+    from mcp.client import Client
+
+    async def go():
+        async with Client(M.build_server()) as c:
+            return (await c.list_tools()).tools[0]
+
+    props = set(asyncio.run(go()).input_schema["properties"])
+    assert props == {"url", "text", "browser"}, props
+
+
+def test_the_calling_model_cannot_switch_on_stealth_or_cross_exam(aibf, monkeypatch):
+    from mcp.client import Client
+    seen = {}
+    T = M._load("aibf_trace")
+    monkeypatch.setattr(T, "pipeline", lambda inputs, **kw: seen.update(kw) or {"bullshit_level": 0, "verdict": "x", "parts": []})
+    monkeypatch.setattr(T, "render_markdown", lambda r: "md")
+    monkeypatch.delenv("AIBF_MCP_CROSS_EXAM", raising=False)
+
+    async def go(args):
+        async with Client(M.build_server()) as c:
+            return await c.call_tool("check_post", args)
+
+    asyncio.run(go({"text": "x", "stealth": True, "cross_exam": True}))
+    assert seen["stealth"] is False and seen["cross_exam"] is None
+    monkeypatch.setenv("AIBF_MCP_CROSS_EXAM", "1")
+    asyncio.run(go({"text": "x"}))
+    assert seen["cross_exam"] == "auto"

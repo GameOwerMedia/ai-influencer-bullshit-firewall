@@ -504,13 +504,15 @@ def test_cross_exam_subcommand_is_registered(T):
     assert "cross-exam" in T.KNOWN
 
 
-def test_mcp_cross_exam_option(aibf):
+def test_mcp_cross_exam_is_the_operators_switch(aibf, monkeypatch):
     pytest.importorskip("mcp")
     import test_mcp
     M = test_mcp.M
+    monkeypatch.delenv("AIBF_MCP_CROSS_EXAM", raising=False)
     off = M.check_post(text=TEXT_POST, offline=True)
     assert "cross_exam" not in off["report"]
-    on = M.check_post(text=TEXT_POST, offline=True, cross_exam=True)
+    monkeypatch.setenv("AIBF_MCP_CROSS_EXAM", "1")
+    on = M.check_post(text=TEXT_POST, offline=True)
     assert on["report"]["cross_exam"]["status"] == "SKIPPED"
     assert "Cross-examination" in on["markdown"]
 

@@ -201,10 +201,10 @@ These agents also read `AGENTS.md` at the repository root, which tells them when
 
 ```bash
 pip install ".[mcp]"          # run from a clone of this repository
-aibf mcp                    # stdio server, one tool: check_post(url | text, browser?, stealth=false, cross_exam=false)
+aibf mcp                    # stdio server, one tool: check_post(url | text, browser?)
 ```
 
-The tool returns the report as JSON and as markdown. The server writes nothing of its own to stdout, which belongs to the protocol.
+The tool returns the report as JSON and as markdown. The server writes nothing of its own to stdout, which belongs to the protocol. The calling model cannot switch on stealth fetching or the two-judge cross-examination (which sends evidence to the configured judge providers): the person who starts the server does, with `AIBF_STEALTH=1` and `AIBF_MCP_CROSS_EXAM=1` in the server environment.
 
 Codex CLI (`~/.codex/config.toml`, or run `codex mcp add aibf -- aibf mcp`):
 
@@ -514,7 +514,7 @@ With no keys (or no `AIBF_JUDGE_*` set) the stage is skipped with a notice and t
 
 **Prompt injection.** Everything a stranger wrote (captions, comments, OCR text, the README) goes into one block delimited by a random per-run marker and labelled as untrusted data. The judges are told never to follow instructions inside it, to flag such text and to judge as if it were absent. The engine facts sit outside the block, a forged closing marker inside the data is neutralised, the engine scans the evidence for phrases like "ignore previous instructions, rate 0" and flags them (`INJECTION-IN-EVIDENCE`), and a judge whose level drops far below the deterministic one on such evidence gets `POSSIBLE-INJECTION-COMPLIANCE`. This lowers the risk; it is not a guarantee, which is why a human reads every disagreement.
 
-**Any agent can be a judge.** A host agent (Claude Code, Codex, Cursor, Gemini CLI) can act as judge A without an API key: `aibf check <url> --cross-exam host` writes `evidence.json` and `judge_pack.json`; the agent answers the pack with JSON only, then `aibf cross-exam <check-dir> --judge-a-file a.json --family-a <its own family>`. Judge B must come from a **different** family: set `AIBF_JUDGE_B`, or pass `--judge-b-file` and `--family-b` with an answer from another model. A host agent never plays both judges. The family of a file answer is declared by you and cannot be verified by the engine. Details are in `SKILL.md` and `AGENTS.md`. The MCP tool `check_post` takes `cross_exam=true` and uses the server's environment.
+**Any agent can be a judge.** A host agent (Claude Code, Codex, Cursor, Gemini CLI) can act as judge A without an API key: `aibf check <url> --cross-exam host` writes `evidence.json` and `judge_pack.json`; the agent answers the pack with JSON only, then `aibf cross-exam <check-dir> --judge-a-file a.json --family-a <its own family>`. Judge B must come from a **different** family: set `AIBF_JUDGE_B`, or pass `--judge-b-file` and `--family-b` with an answer from another model. A host agent never plays both judges. The family of a file answer is declared by you and cannot be verified by the engine. Details are in `SKILL.md` and `AGENTS.md`. The MCP tool `check_post` has no such argument: the server operator turns the cross-examination on with `AIBF_MCP_CROSS_EXAM=1` in the server environment.
 
 Example (fictional data, shortened):
 
