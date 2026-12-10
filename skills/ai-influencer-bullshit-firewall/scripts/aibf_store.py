@@ -159,7 +159,7 @@ def normalize(text: str, dehyphenate: bool = True) -> str:
 def fold(text: str) -> str:
     """Case and accent folding for name and word comparison (Polish l-stroke included)."""
     t = unicodedata.normalize("NFKC", text).casefold().replace("ł", "l")
-    return "".join(c for c in unicodedata.normalize("NFD", t) if unicodedata.category(c) != "Mn")
+    return "".join(c for c in unicodedata.normalize("NFD", t) if unicodedata.category(c) != "Mn" and not _invisible(c))
 
 
 def _is_word(ch: str) -> bool:
@@ -202,6 +202,10 @@ def _is_reparse(p: Path) -> bool:
     return bool(getattr(st, "st_file_attributes", 0) & 0x400)
 
 
+_REPLACE_ATTEMPTS_NT = 300
+_REPLACE_SLEEP_S = 0.01
+
+
 def atomic_write(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp-", suffix=".part")
@@ -210,14 +214,14 @@ def atomic_write(path: Path, data: bytes) -> None:
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
-        for attempt in range(10):
+        for attempt in range(_REPLACE_ATTEMPTS_NT):
             try:
                 os.replace(tmp, path)
                 break
             except PermissionError:
-                if os.name != "nt" or attempt == 9:
+                if os.name != "nt" or attempt == _REPLACE_ATTEMPTS_NT - 1:
                     raise
-                time.sleep(0.01)
+                time.sleep(_REPLACE_SLEEP_S)
     except BaseException:
         try:
             os.unlink(tmp)

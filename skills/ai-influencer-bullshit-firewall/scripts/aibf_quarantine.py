@@ -711,6 +711,8 @@ def fetch_into_quarantine(src: dict, home: Path, refresh: bool = False, limits: 
             # Take the old copy out of the .previous slot before deleting it: a removal that fails half way then leaves
             # its rest in the scratch folder (deleted with it), not where the next run would read it as an interrupted
             # swap and download again.
+            with contextlib.suppress(OSError):
+                os.chmod(prev, 0o755)
             try:
                 prev.replace(stage / "old")
             except OSError:

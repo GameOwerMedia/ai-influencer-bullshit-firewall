@@ -698,3 +698,33 @@ def test_a_partly_failed_removal_of_the_old_copy_does_not_make_later_runs_downlo
     assert again.get("cached") is True and (q / "b.py").exists()
     monkeypatch.setattr(Q.shutil, "rmtree", real_rmtree)
     Q.remove_tree(q)
+
+
+def test_g4_previous_copy_is_chmodded_writable_before_moving_to_stage_old(tmp_path, monkeypatch):
+    src, home, q = _refresh_setup(tmp_path, monkeypatch)
+    prev = q.parent / ".previous" / q.name
+    prev.mkdir(parents=True)
+    (prev / "old.py").write_text("old\n", encoding="utf-8")
+    Q.make_read_only(prev)
+    v2 = make_tar(tmp_path / "v2.tar.gz", [("repo-2/b.py", "file", "y = 2\n")])
+    monkeypatch.setattr(Q, "_download_capped", _fake_download(v2))
+    real_chmod, real_replace = os.chmod, Path.replace
+    chmodded_prev = {"writable": False}
+
+    def track_chmod(path, mode, *a, **k):
+        if Path(path) == prev and (mode & 0o200):
+            chmodded_prev["writable"] = True
+        return real_chmod(path, mode, *a, **k)
+
+    def require_writable_prev(self, target):
+        if self == prev and Path(target).name == "old" and not chmodded_prev["writable"]:
+            raise PermissionError("read-only directory cannot be moved")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(os, "chmod", track_chmod)
+    monkeypatch.setattr(Path, "replace", require_writable_prev)
+    meta = Q.fetch_into_quarantine(src, home, refresh=True)
+    monkeypatch.undo()
+    assert chmodded_prev["writable"] is True
+    assert not prev.exists() and (q / "b.py").exists() and meta.get("cached") is not True
+    Q.remove_tree(q)

@@ -131,6 +131,31 @@ def is_malware(categories) -> bool:
     return bool(malware_reasons(categories))
 
 
+def base_category(key: str) -> str:
+    """Category name without a _mentioned_in_docs or _in_tests suffix."""
+    for suf in ("_mentioned_in_docs", "_in_tests"):
+        if key.endswith(suf):
+            return key[:-len(suf)]
+    return key
+
+
+def has_malware_category(categories) -> bool:
+    """True when any malware-class category is present in any form (live, _in_tests or _mentioned_in_docs)."""
+    return any(v and base_category(k) in MALWARE_CATEGORIES for k, v in (categories or {}).items())
+
+
+def only_discounted_hits(categories) -> bool:
+    """True when categories has hits and every non-empty key is under _in_tests or _mentioned_in_docs."""
+    keys = [k for k, v in (categories or {}).items() if v]
+    return bool(keys) and all(k.endswith(("_in_tests", "_mentioned_in_docs")) for k in keys)
+
+
+def only_discounted_malware_hits(categories) -> bool:
+    """True when malware-class categories are present and all of them are under _in_tests or _mentioned_in_docs."""
+    keys = [k for k, v in (categories or {}).items() if v and base_category(k) in MALWARE_CATEGORIES]
+    return bool(keys) and all(k.endswith(("_in_tests", "_mentioned_in_docs")) for k in keys)
+
+
 def apply_floors(total: int, malware: bool = False, blocklisted: bool = False) -> tuple[int, list[str]]:
     """The summed level with the floors applied; also the names of the floors that lifted it."""
     total = clamp(total)

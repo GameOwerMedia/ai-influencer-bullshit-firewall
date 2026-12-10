@@ -14,7 +14,9 @@ Nothing from a matched repository is executed.
 """
 from __future__ import annotations
 
+import ast
 import base64
+import configparser
 import datetime as dt
 import difflib
 import hashlib
@@ -24,12 +26,14 @@ import importlib.util
 import ipaddress
 import json
 import os
+import posixpath
 import re
 import shutil
 import socket
 import struct
 import subprocess
 import sys
+import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1169,11 +1173,13 @@ CATEGORY_PATTERNS["broad_token_scope"] = [
     r"https://mail\.google\.com/|auth/gmail\.(modify|send|compose)|auth/drive(?![.\w])|auth/cloud-platform)",
     r"(?i)\b(personal access token|PAT|token)\b[^\n]{0,60}\b(with|needs?|requires?)\b[^\n]{0,30}\b(full )?(repo|admin:org|delete_repo)\b\s*scope"]
 # Matches of these in documentation describe an attack; in code they perform one.
-DANGEROUS_IN_CODE = {"ransomware", "trojan_dropper", "spyware_rat", "credential_stealer", "crypto_miner", "exfiltration",
-                     "env_harvest", "persistence", "remote_code"}
+DANGEROUS_IN_CODE = {"ransomware", "trojan_dropper", "spyware_rat", "credential_stealer", "crypto_miner",
+                     "dropper_decoy", "exfiltration", "env_harvest", "persistence", "remote_code",
+                     "obfuscation", "install_hooks"}
 REDACTED_CATEGORIES = {"secrets_in_repo"}
 # Code that tests, demonstrates or documents a project does not run when the project is installed or imported. A hit
-# there is still listed (under <category>_in_tests, with file and line) but weighs little and never counts as malware.
+# there is still listed (under <category>_in_tests, with file and line) but weighs little and never counts as malware,
+# provided no runnable code, entry point or build hook refers to the file and it is not a self-contained credential stealer.
 SUPPORT_DIRS = {"test", "tests", "__tests__", "spec", "specs", "fixtures", "fixture", "testdata", "test_data", "testing",
                 "examples", "example", "samples", "sample", "demo", "demos", "docs", "doc", "benchmarks", "benchmark"}
 SUPPORT_FILE_RX = re.compile(r"(?i)(^test_.*\.\w+$|_tests?\.\w+$|\.(test|spec)\.\w+$|^conftest\.py$)")
@@ -1182,6 +1188,523 @@ SUPPORT_FILE_RX = re.compile(r"(?i)(^test_.*\.\w+$|_tests?\.\w+$|\.(test|spec)\.
 def is_support_path(rel: str) -> bool:
     parts = rel.lower().split("/")
     return any(p in SUPPORT_DIRS for p in parts[:-1]) or bool(SUPPORT_FILE_RX.search(parts[-1]))
+
+
+_ALWAYS_RUNNABLE_NAMES = {
+    "setup.py", "setup.cfg", "pyproject.toml", "package.json",
+    "sitecustomize.py", "usercustomize.py",
+    "makefile", "gnumakefile", "dockerfile", "containerfile", "jenkinsfile",
+    ".gitlab-ci.yml", ".travis.yml", "azure-pipelines.yml",
+}
+_NPM_RUN_SCRIPTS = {
+    "preinstall", "install", "postinstall", "prepare", "prepublish", "prepublishonly",
+    "prepack", "postpack", "start", "build", "prebuild", "postbuild", "dev",
+}
+_JS_EXTS = (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx")
+_PY_EXEC_FUNCS = {"exec", "eval", "compile", "execfile", "run_path"}
+_PY_IMPORT_FUNCS = {"import_module", "__import__", "run_module"}
+_PY_PROC_FUNCS = {"run", "Popen", "call", "check_call", "check_output", "system", "popen", "spawnv", "spawnvp", "execv", "execvp"}
+_JS_IMPORT_RX = re.compile(r"""(?:\bimport\s+(?:[^'"]+?\s+from\s+)?|\b(?:require|import)\s*\(\s*)["']([^"'\n]+)["']""")
+_PY_MOD_FLAG_RX = re.compile(r"\bpython3?\s+(?:-[A-Za-z]+\s+)*-m\s+([A-Za-z_][A-Za-z0-9_.]*)")
+_ENTRY_POINT_SPEC_RX = re.compile(r"(?:^|[=\s])([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+):[A-Za-z_][A-Za-z0-9_.]*")
+_QUOTED_STR_RX = re.compile(r"""["']([^"'\n]{2,260})["']""")
+_TOKEN_PATH_RX = re.compile(r"""[A-Za-z0-9_./\\-]+\.(?:py|js|mjs|cjs|ts|tsx|jsx|sh|bash|ps1|bat|cmd|rb|pl|php|txt|md)\b""", re.I)
+_EXEC_INTERP_RX = re.compile(r"(?i)\b(python3?|node|sh|bash|zsh|dash|pwsh|powershell|source|ruby|perl|php)\b")
+OUTBOUND_SEND_RX = re.compile(
+    r"(?i)\b(requests\.(post|put|patch|request|get|Session)|urllib\.request|urlopen|http\.client|"
+    r"HTTPConnection|HTTPSConnection|httpx\.|aiohttp\.|pycurl|socket\.(create_connection|socket)|"
+    r"smtplib|ftplib|fetch\s*\(|axios\.|XMLHttpRequest|sendBeacon|http\.request|https\.request|"
+    r"net\.connect|node-fetch|curl\b|wget\b|Invoke-WebRequest|Invoke-RestMethod|WebClient|"
+    r"UploadFile|UploadString|UploadData|HttpClient|http\.Post|reqwest)\b|"
+    r"\.(post|put|patch|send|sendall|sendto|upload)\s*\("
+)
+
+
+def _always_runnable(rel: str) -> bool:
+    low = rel.lower()
+    name = low.rsplit("/", 1)[-1]
+    if name in _ALWAYS_RUNNABLE_NAMES or name.endswith((".pth", ".dockerfile", ".mk")):
+        return True
+    if name.startswith(("dockerfile.", "docker-compose")):
+        return True
+    if low.startswith((".github/workflows/", ".circleci/")):
+        return True
+    return False
+
+
+def _call_name(node: ast.Call) -> str:
+    if isinstance(node.func, ast.Name):
+        return node.func.id
+    if isinstance(node.func, ast.Attribute):
+        return node.func.attr
+    return ""
+
+
+def _extract_path_expr(node: ast.AST, env: dict[str, str]) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Name) and node.id in env:
+        return env[node.id]
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        left = _extract_path_expr(node.left, env)
+        right = _extract_path_expr(node.right, env)
+        if left and right:
+            return f"{left.rstrip('/')}/{right.lstrip('/')}"
+        return right or left
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _extract_path_expr(node.left, env)
+        right = _extract_path_expr(node.right, env)
+        if left is not None and right is not None:
+            return left + right
+        return None
+    if isinstance(node, ast.Call):
+        cname = _call_name(node)
+        if cname in ("join", "Path", "PurePosixPath", "PurePath"):
+            parts = [p for a in node.args if (p := _extract_path_expr(a, env))]
+            return "/".join(p.strip("/") for p in parts if p.strip("/")) if parts else None
+        if cname == "open" and node.args:
+            return _extract_path_expr(node.args[0], env)
+        if cname in ("read", "read_text", "read_bytes", "resolve", "absolute") and isinstance(node.func, ast.Attribute):
+            return _extract_path_expr(node.func.value, env)
+    return None
+
+
+def _find_runnable_files(root: Path, files: list[Path]) -> tuple[set[str], set[str]]:
+    """Static reachability from code and build/install hooks that execute. Returns (runnable_rels, executed_doc_rels).
+    A file under tests/docs/examples or named test_* that is imported, exec'd, registered as an entry point or run by
+    build/install/CI hooks is in runnable_rels and never gets the _in_tests discount."""
+    rel_to_path: dict[str, Path] = {}
+    rel_lower: dict[str, str] = {}
+    py_modules: dict[str, set[str]] = {}
+    pkg_inits: dict[str, str] = {}
+    conftest_rels: set[str] = set()
+    for p in files:
+        rel = p.relative_to(root).as_posix()
+        rel_to_path[rel] = p
+        rel_lower[rel.lower()] = rel
+        name_low = p.name.lower()
+        if name_low == "conftest.py":
+            conftest_rels.add(rel)
+        if p.suffix.lower() == ".py":
+            parts = rel[:-3].split("/")
+            variants = [parts]
+            if len(parts) > 1 and parts[0].lower() in ("src", "lib"):
+                variants.append(parts[1:])
+            for vp in variants:
+                if vp[-1] == "__init__":
+                    if len(vp) > 1:
+                        mod = ".".join(vp[:-1])
+                        py_modules.setdefault(mod, set()).add(rel)
+                        pkg_inits.setdefault(mod, rel)
+                else:
+                    py_modules.setdefault(".".join(vp), set()).add(rel)
+
+    runnable: set[str] = set()
+    executed_docs: set[str] = set()
+    queue: list[str] = []
+    extra_roots: set[str] = set()
+    unresolved_mods: set[str] = set()
+
+    def mark(rel: str, as_exec_doc: bool = False) -> None:
+        if as_exec_doc and Path(rel).suffix.lower() in E.DOC_EXT:
+            executed_docs.add(rel)
+        if rel not in runnable:
+            runnable.add(rel)
+            queue.append(rel)
+
+    def resolve_path(raw: str, src_rel: str, allow_doc: bool = False, js: bool = False) -> None:
+        if not raw or "\n" in raw or "://" in raw:
+            return
+        s = raw.strip().strip("\"'").replace("\\", "/")
+        if not s:
+            return
+        src_dir = posixpath.dirname(src_rel)
+        cands = [posixpath.normpath(s).lstrip("./")]
+        if src_dir:
+            cands.append(posixpath.normpath(posixpath.join(src_dir, s)).lstrip("./"))
+        for c in cands:
+            if not c or c == "." or c.startswith(".."):
+                continue
+            tries = [c]
+            if js and not Path(c).suffix:
+                tries += [c + e for e in _JS_EXTS] + [c + "/index" + e for e in _JS_EXTS]
+            for cand in tries:
+                hit = rel_lower.get(cand.lower())
+                if hit:
+                    if Path(hit).suffix.lower() in E.DOC_EXT and not allow_doc:
+                        return
+                    mark(hit, as_exec_doc=allow_doc)
+                    return
+
+    def resolve_mod(mod: str) -> bool:
+        m = (mod or "").strip().strip(".")
+        if not m:
+            return False
+        found = False
+        parts = m.split(".")
+        for i in range(1, len(parts)):
+            init = pkg_inits.get(".".join(parts[:i]))
+            if init:
+                mark(init)
+        hits = py_modules.get(m)
+        if hits:
+            for h in hits:
+                mark(h)
+            found = True
+        for r in list(extra_roots):
+            prefix = r.strip("/").replace("/", ".")
+            if prefix:
+                ehits = py_modules.get(f"{prefix}.{m}")
+                if ehits:
+                    for h in ehits:
+                        mark(h)
+                    found = True
+            for tail in ("/".join(parts) + ".py", "/".join(parts) + "/__init__.py"):
+                cand = posixpath.normpath(posixpath.join(r, tail)).lstrip("./")
+                hit = rel_lower.get(cand.lower())
+                if hit:
+                    mark(hit)
+                    found = True
+        if not found:
+            unresolved_mods.add(m)
+        return found
+
+    def add_root(d: str) -> None:
+        norm = posixpath.normpath(d.replace("\\", "/")).strip("/")
+        if norm and not norm.startswith("..") and norm not in extra_roots:
+            extra_roots.add(norm)
+            for m in list(unresolved_mods):
+                if resolve_mod(m):
+                    unresolved_mods.discard(m)
+
+    def mark_conftest() -> None:
+        for cf in conftest_rels:
+            mark(cf)
+
+    def scan_cmd(cmd: str, src_rel: str, is_install_hook: bool = False) -> None:
+        for m in _PY_MOD_FLAG_RX.finditer(cmd):
+            resolve_mod(m.group(1))
+        exec_doc = bool(_EXEC_INTERP_RX.search(cmd))
+        for m in _TOKEN_PATH_RX.finditer(cmd):
+            resolve_path(m.group(0), src_rel, allow_doc=exec_doc, js=True)
+        if is_install_hook and re.search(r"\bpytest\b", cmd):
+            mark_conftest()
+
+    def scan_py(src_rel: str, t: str) -> None:
+        src_parts = src_rel.split("/")[:-1]
+        is_build = Path(src_rel).name.lower() in ("setup.py", "noxfile.py")
+        try:
+            tree = ast.parse(t)
+        except (SyntaxError, ValueError):
+            for m in re.finditer(r"(?m)^\s*import\s+([A-Za-z_][A-Za-z0-9_.,\s]*)", t):
+                for item in m.group(1).split(","):
+                    resolve_mod(item.strip().split()[0])
+            for m in re.finditer(r"(?m)^\s*from\s+(\.*[A-Za-z0-9_.]*)\s+import\s+([A-Za-z0-9_.,\s*]+)", t):
+                mod_raw = m.group(1).strip()
+                dots = len(mod_raw) - len(mod_raw.lstrip("."))
+                base = src_parts[:max(0, len(src_parts) - (dots - 1))] if dots else []
+                tail = [p for p in mod_raw.lstrip(".").split(".") if p]
+                prefix = ".".join(base + tail)
+                if prefix:
+                    resolve_mod(prefix)
+                for item in m.group(2).split(","):
+                    nm = item.strip().split()[0]
+                    if nm and nm != "*":
+                        resolve_mod(f"{prefix}.{nm}" if prefix else nm)
+            for m in _QUOTED_STR_RX.finditer(t):
+                resolve_path(m.group(1), src_rel, allow_doc=False)
+            for m in _ENTRY_POINT_SPEC_RX.finditer(t):
+                resolve_mod(m.group(1))
+            return
+
+        env: dict[str, str] = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                val = _extract_path_expr(node.value, env)
+                if val:
+                    for tgt in node.targets:
+                        if isinstance(tgt, ast.Name):
+                            env[tgt.id] = val
+            elif isinstance(node, ast.Call):
+                cname = _call_name(node)
+                if cname in ("insert", "append") and isinstance(node.func, ast.Attribute):
+                    if isinstance(node.func.value, ast.Attribute) and node.func.value.attr == "path":
+                        for a in node.args:
+                            p = _extract_path_expr(a, env)
+                            if p:
+                                add_root(p)
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    resolve_mod(alias.name)
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                if node.level > 0:
+                    up = node.level - 1
+                    if up <= len(src_parts):
+                        base = src_parts[:len(src_parts) - up]
+                        mp = base + ([p for p in mod.split(".") if p] if mod else [])
+                        if mp:
+                            resolve_mod(".".join(mp))
+                        for alias in node.names:
+                            if alias.name != "*":
+                                resolve_mod(".".join(mp + [alias.name]))
+                else:
+                    if mod:
+                        resolve_mod(mod)
+                    for alias in node.names:
+                        if alias.name != "*":
+                            resolve_mod(f"{mod}.{alias.name}" if mod else alias.name)
+            elif isinstance(node, ast.Call):
+                cname = _call_name(node)
+                if cname in _PY_IMPORT_FUNCS and node.args:
+                    s = _extract_path_expr(node.args[0], env)
+                    if s:
+                        if s.startswith("."):
+                            dots = len(s) - len(s.lstrip("."))
+                            if dots - 1 <= len(src_parts):
+                                base = src_parts[:len(src_parts) - (dots - 1)]
+                                tail = [p for p in s.lstrip(".").split(".") if p]
+                                resolve_mod(".".join(base + tail))
+                        else:
+                            resolve_mod(s)
+                elif cname == "spec_from_file_location" and len(node.args) >= 2:
+                    p = _extract_path_expr(node.args[1], env)
+                    if p:
+                        resolve_path(p, src_rel, allow_doc=True)
+                elif cname in _PY_EXEC_FUNCS:
+                    for sub in ast.walk(node):
+                        p = _extract_path_expr(sub, env)
+                        if p:
+                            resolve_path(p, src_rel, allow_doc=True)
+                elif cname in _PY_PROC_FUNCS:
+                    strs: list[str] = []
+                    for sub in ast.walk(node):
+                        if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                            strs.append(sub.value)
+                        elif isinstance(sub, ast.Name) and sub.id in env:
+                            strs.append(env[sub.id])
+                        elif isinstance(sub, (ast.BinOp, ast.Call)) and sub is not node:
+                            p = _extract_path_expr(sub, env)
+                            if p:
+                                strs.append(p)
+                    for i, s in enumerate(strs):
+                        if s == "-m" and i + 1 < len(strs):
+                            resolve_mod(strs[i + 1])
+                        resolve_path(s, src_rel, allow_doc=True)
+                        scan_cmd(s, src_rel, is_install_hook=is_build)
+                elif cname == "setup":
+                    for kw in node.keywords:
+                        if kw.arg in ("entry_points", "scripts", "py_modules"):
+                            for sub in ast.walk(kw.value):
+                                if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                                    if kw.arg == "py_modules":
+                                        resolve_mod(sub.value)
+                                    elif kw.arg == "scripts":
+                                        resolve_path(sub.value, src_rel, allow_doc=True)
+                                    else:
+                                        for m in _ENTRY_POINT_SPEC_RX.finditer(sub.value):
+                                            resolve_mod(m.group(1))
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                s = node.value
+                resolve_path(s, src_rel, allow_doc=False)
+                for m in _ENTRY_POINT_SPEC_RX.finditer(s):
+                    resolve_mod(m.group(1))
+        for val in env.values():
+            resolve_path(val, src_rel, allow_doc=False)
+
+    def scan_pyproject(src_rel: str, t: str) -> None:
+        try:
+            data = tomllib.loads(t)
+        except Exception:
+            data = None
+        if isinstance(data, dict):
+            proj = data.get("project")
+            if isinstance(proj, dict):
+                for key in ("scripts", "gui-scripts"):
+                    tbl = proj.get(key)
+                    if isinstance(tbl, dict):
+                        for v in tbl.values():
+                            if isinstance(v, str):
+                                resolve_mod(v.split(":", 1)[0].strip())
+                eps = proj.get("entry-points")
+                if isinstance(eps, dict):
+                    for grp in eps.values():
+                        if isinstance(grp, dict):
+                            for v in grp.values():
+                                if isinstance(v, str):
+                                    resolve_mod(v.split(":", 1)[0].strip())
+            bs = data.get("build-system")
+            if isinstance(bs, dict):
+                for d in bs.get("backend-path") or []:
+                    if isinstance(d, str) and d.strip():
+                        add_root(d.strip())
+                bb = bs.get("build-backend")
+                if isinstance(bb, str) and bb.strip():
+                    resolve_mod(bb.split(":", 1)[0].strip())
+            tool = data.get("tool")
+            if isinstance(tool, dict):
+                for sect in ("poetry", "flit", "pdm"):
+                    st = tool.get(sect)
+                    if isinstance(st, dict) and isinstance(st.get("scripts"), dict):
+                        for v in st["scripts"].values():
+                            vals = [v] if isinstance(v, str) else (list(v.values()) if isinstance(v, dict) else [])
+                            for fv in vals:
+                                if isinstance(fv, str):
+                                    if ":" in fv:
+                                        resolve_mod(fv.split(":", 1)[0].strip())
+                                    else:
+                                        resolve_path(fv, src_rel, allow_doc=False)
+                st = tool.get("setuptools")
+                if isinstance(st, dict):
+                    for m in st.get("py-modules") or []:
+                        if isinstance(m, str):
+                            resolve_mod(m)
+                    for sc in st.get("script-files") or []:
+                        if isinstance(sc, str):
+                            resolve_path(sc, src_rel, allow_doc=True)
+                    cc = st.get("cmdclass")
+                    if isinstance(cc, dict):
+                        for v in cc.values():
+                            if isinstance(v, str):
+                                resolve_mod(v.rsplit(".", 1)[0] if "." in v else v)
+                    dyn = st.get("dynamic")
+                    if isinstance(dyn, dict):
+                        for dv in dyn.values():
+                            if isinstance(dv, dict) and isinstance(dv.get("attr"), str):
+                                a = dv["attr"].strip()
+                                resolve_mod(a.rsplit(".", 1)[0] if "." in a else a)
+                hatch = tool.get("hatch")
+                if isinstance(hatch, dict):
+                    def _walk_h(obj):
+                        if isinstance(obj, dict):
+                            for k, v in obj.items():
+                                if k == "path" and isinstance(v, str):
+                                    resolve_path(v, src_rel, allow_doc=False)
+                                else:
+                                    _walk_h(v)
+                        elif isinstance(obj, list):
+                            for it in obj:
+                                _walk_h(it)
+                    _walk_h(hatch)
+        else:
+            for m in _ENTRY_POINT_SPEC_RX.finditer(t):
+                resolve_mod(m.group(1))
+            for m in _QUOTED_STR_RX.finditer(t):
+                resolve_path(m.group(1), src_rel, allow_doc=False)
+
+    def scan_setup_cfg(src_rel: str, t: str) -> None:
+        cp = configparser.ConfigParser()
+        try:
+            cp.read_string(t)
+        except configparser.Error:
+            for m in _ENTRY_POINT_SPEC_RX.finditer(t):
+                resolve_mod(m.group(1))
+            return
+        if cp.has_section("options.entry_points"):
+            for _k, val in cp.items("options.entry_points"):
+                for line in val.splitlines():
+                    if "=" in line:
+                        rhs = line.split("=", 1)[1].strip()
+                        if rhs:
+                            resolve_mod(rhs.split(":", 1)[0].strip())
+        if cp.has_section("options"):
+            for line in cp.get("options", "scripts", fallback="").splitlines():
+                if line.strip():
+                    resolve_path(line.strip(), src_rel, allow_doc=True)
+            for line in cp.get("options", "py_modules", fallback="").splitlines():
+                for mod in line.replace(",", " ").split():
+                    if mod.strip():
+                        resolve_mod(mod.strip())
+        if cp.has_section("metadata"):
+            for _k, val in cp.items("metadata"):
+                v = val.strip()
+                if v.startswith("attr:"):
+                    attr = v[5:].strip()
+                    resolve_mod(attr.rsplit(".", 1)[0] if "." in attr else attr)
+
+    def scan_package_json(src_rel: str, t: str) -> None:
+        try:
+            data = json.loads(t)
+        except ValueError:
+            return
+        if not isinstance(data, dict):
+            return
+        for key in ("main", "module", "browser"):
+            if isinstance(data.get(key), str):
+                resolve_path(data[key], src_rel, allow_doc=False, js=True)
+        b = data.get("bin")
+        if isinstance(b, str):
+            resolve_path(b, src_rel, allow_doc=False, js=True)
+        elif isinstance(b, dict):
+            for v in b.values():
+                if isinstance(v, str):
+                    resolve_path(v, src_rel, allow_doc=False, js=True)
+        def _walk_exp(obj):
+            if isinstance(obj, str):
+                resolve_path(obj, src_rel, allow_doc=False, js=True)
+            elif isinstance(obj, dict):
+                for v in obj.values():
+                    _walk_exp(v)
+            elif isinstance(obj, list):
+                for it in obj:
+                    _walk_exp(it)
+        if "exports" in data:
+            _walk_exp(data["exports"])
+        sc = data.get("scripts")
+        if isinstance(sc, dict):
+            for name, cmd in sc.items():
+                if str(name).lower() in _NPM_RUN_SCRIPTS and isinstance(cmd, str):
+                    scan_cmd(cmd, src_rel, is_install_hook=str(name).lower() in E.INSTALL_HOOKS)
+
+    for rel, p in rel_to_path.items():
+        ext = p.suffix.lower()
+        if _always_runnable(rel) or (ext not in E.DOC_EXT and not is_support_path(rel)):
+            mark(rel)
+
+    while queue:
+        src_rel = queue.pop(0)
+        p = rel_to_path[src_rel]
+        try:
+            if p.stat().st_size > E.MAX_SCAN_BYTES:
+                continue
+            raw = p.read_bytes()
+        except OSError:
+            continue
+        if b"\x00" in raw[:4096]:
+            continue
+        t = raw.decode("utf-8", "replace")
+        name_low = p.name.lower()
+        ext = p.suffix.lower()
+        if ext == ".py":
+            scan_py(src_rel, t)
+        elif name_low == "pyproject.toml":
+            scan_pyproject(src_rel, t)
+        elif name_low == "setup.cfg":
+            scan_setup_cfg(src_rel, t)
+        elif name_low == "package.json":
+            scan_package_json(src_rel, t)
+        elif ext == ".pth":
+            for line in t.splitlines():
+                s = line.strip()
+                if not s or s.startswith("#"):
+                    continue
+                if s.startswith(("import ", "import\t")):
+                    scan_py(src_rel, s)
+                else:
+                    add_root(s)
+        elif ext in _JS_EXTS:
+            for m in _JS_IMPORT_RX.finditer(t):
+                resolve_path(m.group(1), src_rel, allow_doc=False, js=True)
+            for m in _QUOTED_STR_RX.finditer(t):
+                resolve_path(m.group(1), src_rel, allow_doc=False, js=True)
+        elif _always_runnable(src_rel) or ext in (".sh", ".bash", ".zsh", ".ps1", ".bat", ".cmd"):
+            for line in t.splitlines():
+                if not line.lstrip().startswith("#"):
+                    scan_cmd(line, src_rel)
+
+    return runnable, executed_docs
 
 # curl | sh is how many real tools install. What matters is where the script comes from.
 PIPE_TO_SHELL_RX = re.compile(r"(?i)\b(curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^\n|]{0,200}?"
@@ -1339,6 +1862,7 @@ def deep_audit(root: Path, facts: dict | None = None) -> dict:
     cats: dict[str, list[str]] = {}
     compiled = {k: [re.compile(p) for p in v] for k, v in CATEGORY_PATTERNS.items()}
     files = E.SAFE.walk_files(root)[0]  # symlinks and junctions are never entered or read
+    runnable, executed_docs = _find_runnable_files(root, files)
     binaries, archives = [], []
     endpoints: dict[str, str] = {}
     opt_out = ""
@@ -1362,31 +1886,45 @@ def deep_audit(root: Path, facts: dict | None = None) -> dict:
         if b"\x00" in raw[:4096]:
             continue
         t = raw.decode("utf-8", "replace")
-        is_doc = ext in E.DOC_EXT
-        support = not is_doc and is_support_path(rel)
+        is_doc = ext in E.DOC_EXT and rel not in executed_docs
+        support = not is_doc and is_support_path(rel) and rel not in runnable
+        file_hits: list[tuple[str, re.Match]] = []
         for k, rxs in compiled.items():
             for rx in rxs:
                 for m in rx.finditer(t):
-                    bucket = k + "_mentioned_in_docs" if is_doc and k in DANGEROUS_IN_CODE else (k + "_in_tests" if support else k)
-                    _hit(cats, bucket, rel, t, m, redact=k in REDACTED_CATEGORIES)
+                    file_hits.append((k, m))
                     break
+        raw_ip_hits: list[re.Match] = []
+        seen_raw_ips: set[str] = set()
+        if not is_doc:
+            for m in ENDPOINT_RX.finditer(t):
+                host = m.group("host").lower().strip("[]")
+                if _host_in(host, BENIGN_HOSTS) or "." not in host and ":" not in host:
+                    continue
+                if RAW_IP.match(host) and not _public_ip(host):
+                    continue
+                if _public_ip(host) and host not in seen_raw_ips:
+                    seen_raw_ips.add(host)
+                    raw_ip_hits.append(m)
+                if host not in endpoints and len(endpoints) < 60:
+                    endpoints[host] = f"{rel}:{t.count(chr(10), 0, m.start()) + 1}"
+        hit_keys = {k for k, _ in file_hits}
+        theft_in_file = (not is_doc and "credential_stealer" in hit_keys and (
+            "exfiltration" in hit_keys or "remote_code" in hit_keys
+            or (bool(raw_ip_hits) and bool(OUTBOUND_SEND_RX.search(t)))
+        ))
+        effective_support = support and not theft_in_file
+        for k, m in file_hits:
+            bucket = k + "_mentioned_in_docs" if is_doc and k in DANGEROUS_IN_CODE else (k + "_in_tests" if effective_support else k)
+            _hit(cats, bucket, rel, t, m, redact=k in REDACTED_CATEGORIES)
+        for m in raw_ip_hits:
+            _hit(cats, "endpoint_raw_ip_in_tests" if effective_support else "endpoint_raw_ip", rel, t, m)
         for m in PIPE_TO_SHELL_RX.finditer(t):
             u = URL_IN_CMD.search(m.group(0))
             kind = pipe_to_shell_kind((urllib.parse.urlsplit(u.group(0)).hostname or "") if u else "")
             if is_doc and kind == "pipe_to_shell_known_host":
                 continue
-            _hit(cats, kind + "_mentioned_in_docs" if is_doc else (kind + "_in_tests" if support else kind), rel, t, m)
-        if not is_doc:
-            for m in ENDPOINT_RX.finditer(t):
-                host = m.group("host").lower().strip("[]")
-                if host in endpoints or _host_in(host, BENIGN_HOSTS) or "." not in host and ":" not in host:
-                    continue
-                if RAW_IP.match(host) and not _public_ip(host):
-                    continue
-                if len(endpoints) < 60:
-                    endpoints[host] = f"{rel}:{t.count(chr(10), 0, m.start()) + 1}"
-                if _public_ip(host):
-                    _hit(cats, "endpoint_raw_ip_in_tests" if support else "endpoint_raw_ip", rel, t, m)
+            _hit(cats, kind + "_mentioned_in_docs" if is_doc else (kind + "_in_tests" if effective_support else kind), rel, t, m)
         if not opt_out and TELEMETRY_OPT_OUT_RX.search(t):
             opt_out = f"{rel}:{t.count(chr(10), 0, TELEMETRY_OPT_OUT_RX.search(t).start()) + 1}"
         for rule, pats in PY_RULES.items():
@@ -1432,15 +1970,16 @@ def deep_audit(root: Path, facts: dict | None = None) -> dict:
     clam = clamav_scan(root)
     if clam.get("found"):
         cats["clamav"] = clam["found"][:15]
+    clean_cats = {k: v for k, v in sorted(cats.items()) if v}
     trust = trust_signals(facts or {}, binaries, has_source)
-    score = bullshit_from_audit(cats, trust)
-    code_risk = bullshit_from_audit(cats, [])
-    reasons = S.malware_reasons(cats)
-    verdict = "BLOCK" if reasons else ("CAUTION" if score >= 30 else "CLEAN")
+    score = bullshit_from_audit(clean_cats, trust)
+    code_risk = bullshit_from_audit(clean_cats, [])
+    reasons = S.malware_reasons(clean_cats)
+    verdict = "BLOCK" if reasons else ("CAUTION" if (score >= 30 or clean_cats) else "CLEAN")
     return {"path": root.as_posix(), "executed": False, "verdict": verdict, "risk_score": score, "code_risk": code_risk,
             "malware_reasons": reasons,
             "endpoints": [f"{h} ({w})" for h, w in sorted(endpoints.items())][:40],
-            "categories": {k: v for k, v in sorted(cats.items()) if v}, "trust_signals": trust,
+            "categories": clean_cats, "trust_signals": trust,
             "yara": {"engine": yara["engine"]}, "clamav": clam, "base_audit": base,
             "note": "A static scan finds obvious patterns only. CLEAN means nothing on these lists was found, not that the code is safe."}
 
@@ -2139,11 +2678,14 @@ def action_for(report: dict, audit: dict | None, facts: dict | None) -> dict:
         "inferred" if any(n.startswith("source only inferred") for n in names) else "direct")
     # Unknown facts are not a free licence: with no GitHub answer the licence counts as unclear.
     licence_ok = bool((facts or {}).get("exists")) and (facts or {}).get("license") not in (None, "NOASSERTION")
+    audit_verdict = (audit or {}).get("verdict")
+    if audit and audit_verdict == "CLEAN" and (any((audit.get("categories") or {}).values()) or S.has_malware_category(audit.get("categories"))):
+        audit_verdict = "CAUTION"
     return S.decide_action(report.get("bullshit_level"),
                            blocklisted="blocklist" in (report.get("floors") or []),
                            malware="malware" in (report.get("floors") or []) or (bool(audit) and S.is_malware(audit.get("categories"))),
                            dup_of_have=bool(report.get("dup_of_have")), source=source,
-                           audit_verdict=(audit or {}).get("verdict"), licence_ok=licence_ok,
+                           audit_verdict=audit_verdict, licence_ok=licence_ok,
                            coverage=(report.get("coverage") or {}).get("status") or "NEW",
                            unreachable=report.get("verdict") == "UNREACHABLE",
                            unverified=any(n.startswith(("source not confirmed", "audit did not complete")) for n in names))
@@ -2234,8 +2776,15 @@ def render_markdown(r: dict) -> str:
         if a.get("malware_reasons"):
             L += ["**Malware finding:** " + "; ".join(a["malware_reasons"]), ""]
         elif a.get("categories"):
-            L += ["No malware finding. The lines below are static pattern hits to read before you install anything; a hit is a "
-                  "signal, not proof, and hits under tests, examples and docs weigh little.", ""]
+            if S.only_discounted_hits(a.get("categories")):
+                L += ["No malware finding. The pattern hits below were found only in test, docs or example files; read the listed "
+                      "files before you install anything.", ""]
+            elif S.only_discounted_malware_hits(a.get("categories")):
+                L += ["No malware finding. The malware-class pattern hits below were found only in test, docs or example files; read "
+                      "the listed files before you install anything.", ""]
+            else:
+                L += ["No malware finding. The lines below are static pattern hits to read before you install anything; a hit is a "
+                      "signal, not proof, and hits under tests, examples and docs weigh little.", ""]
         for k, v in (a.get("categories") or {}).items():
             L.append(f"- **{k}** ({len(v)}): " + "; ".join(x[:120] for x in v[:3]))
         for t in a.get("trust_signals") or []:
