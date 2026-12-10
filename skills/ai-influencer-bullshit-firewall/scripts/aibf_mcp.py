@@ -43,12 +43,25 @@ def _load(name: str):
     return mod
 
 
+def _names_a_local_file(x: str) -> bool:
+    s = x.strip()
+    if re.match(r"^https?://", s, re.I) or "\n" in s or len(s) > 1024:
+        return False
+    try:
+        return Path(s).is_file()
+    except (OSError, ValueError):
+        return False
+
+
 def check_post(url: str | None = None, text: str | None = None, browser: str = "auto", offline: bool = False,
                audit: bool = True) -> dict:
     """Run the one-link pipeline. Returns {"report", "markdown", "bullshit_level" (0-999, or None when the post could not be read), "verdict", "action"}."""
     inputs = [x for x in (url, text) if x and x.strip()]
     if not inputs:
         return {"error": "give url or text"}
+    if any(_names_a_local_file(x) for x in inputs):
+        # the one-link pipeline reads an existing file as a screenshot or a saved clip; over MCP the caller names no path
+        return {"error": "url and text are a post link or pasted post text, not a local file path"}
     if browser not in BROWSERS:
         return {"error": f"browser must be one of {', '.join(BROWSERS)}"}
     T = _load("aibf_trace")

@@ -66,6 +66,17 @@ def test_check_post_needs_input_and_valid_browser(aibf):
     assert "error" in M.check_post(text="x", browser="nope")
 
 
+def test_check_post_refuses_a_local_file_path_in_url_or_text(aibf, tmp_path):
+    f = tmp_path / "shot.png"
+    f.write_bytes(b"not really a picture")
+    for kw in ({"url": str(f)}, {"text": str(f)}, {"url": str(f).replace("\\", "/"), "offline": True}):
+        r = M.check_post(**kw)
+        assert "not a local file path" in r.get("error", ""), kw
+        assert "report" not in r
+    ok = M.check_post(text="A post that mentions shot.png in its words", offline=True)
+    assert "error" not in ok
+
+
 def test_check_post_offline_text(aibf):
     out = M.check_post(text="Comment AI and I will DM you the link.", offline=True)
     assert "report" in out and "markdown" in out
