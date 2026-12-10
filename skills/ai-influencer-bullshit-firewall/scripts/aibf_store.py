@@ -93,13 +93,17 @@ def _invisible(ch: str) -> bool:
     return ord(ch) in _ZERO_WIDTH or unicodedata.category(ch) == "Cf"
 
 
-def normalize_with_map(text: str, dehyphenate: bool = True) -> tuple[str, list[int], list[int]]:
+def normalize_with_map(text: str, dehyphenate: bool = True, keep_newlines: bool = False) -> tuple[str, list[int], list[int]]:
     """(normalised, starts, ends). starts[i] and ends[i] give the half-open range of the ORIGINAL text that
     produced normalised character i, so a match can be mapped back to the stored text.
 
     Unicode NFKC (per character cluster), whitespace runs become one space, curly quotes and every dash
-    become plain ' " -, zero-width and soft-hyphen characters vanish. With dehyphenate, a hyphen at the end
-    of a line followed by a lowercase letter is a line-break hyphenation and is removed with the break."""
+    become plain ' " -, zero-width and soft-hyphen characters vanish. Characters that are numbers of their own
+    (superscripts, subscripts, circled digits, vulgar fractions) are kept as they are: NFKC would turn the
+    superscript two of "1²" into a plain 2 and make "12" look like the stored text. With dehyphenate, a hyphen
+    at the end of a line followed by a lowercase letter is a line-break hyphenation and is removed with the break.
+    With keep_newlines a whitespace run that holds a line break becomes one newline instead of a space, so a
+    pattern that stops at the end of a line still does."""
     out: list[str] = []
     starts: list[int] = []
     ends: list[int] = []
@@ -126,8 +130,8 @@ def normalize_with_map(text: str, dehyphenate: bool = True) -> tuple[str, list[i
                 ends.pop()
             elif broken:
                 pass                      # keep the hyphen, drop the line break: "infra-structure"
-            elif out and out[-1] != " " and j < n:
-                out.append(" ")
+            elif out and out[-1] not in " \n" and j < n:
+                out.append("\n" if keep_newlines and has_newline else " ")
                 starts.append(i)
                 ends.append(j)
             i = j
@@ -138,6 +142,8 @@ def normalize_with_map(text: str, dehyphenate: bool = True) -> tuple[str, list[i
         chunk = text[i:j]
         if len(chunk) == 1 and cp in _QUOTE_MAP:
             piece = _QUOTE_MAP[cp]
+        elif unicodedata.category(ch) == "No":
+            piece = chunk
         else:
             piece = unicodedata.normalize("NFKC", chunk).translate(_QUOTE_MAP)
         for p in piece:
@@ -145,7 +151,7 @@ def normalize_with_map(text: str, dehyphenate: bool = True) -> tuple[str, list[i
             starts.append(i)
             ends.append(j)
         i = j
-    if out and out[-1] == " ":
+    if out and out[-1] in " \n":
         out.pop()
         starts.pop()
         ends.pop()
@@ -158,7 +164,8 @@ def normalize(text: str, dehyphenate: bool = True) -> str:
 
 def fold(text: str) -> str:
     """Case and accent folding for name and word comparison (Polish l-stroke included)."""
-    t = unicodedata.normalize("NFKC", text).casefold().replace("ł", "l")
+    t = "".join(c if unicodedata.category(c) == "No" else unicodedata.normalize("NFKC", c) for c in text)
+    t = t.casefold().replace("ł", "l")
     return "".join(c for c in unicodedata.normalize("NFD", t) if unicodedata.category(c) != "Mn" and not _invisible(c))
 
 
@@ -166,22 +173,31 @@ def _is_word(ch: str) -> bool:
     return ch.isalnum() or ch == "_"
 
 
+_JOINERS = set("'’ʼ-‐‑")     # an apostrophe or a hyphen between two letters is inside the word (a dash is not)
+
+
 def find_verbatim(text: str, span: str) -> tuple[int, int] | None:
     """Locate span inside text after normalisation. Returns the half-open range in the ORIGINAL text, or None.
-    Tries the line-break-hyphenation-healed form first, then the form with those hyphens kept."""
+    Tries the line-break-hyphenation-healed form first, then the form with those hyphens kept. A match must start and
+    end on a word boundary; an apostrophe or hyphen that joins two letters does not make one (``t panic`` inside
+    ``don't panic``, ``infra-`` inside ``infra-structure``)."""
     for dehy in (True, False):
         ns = normalize(span, dehy)
         if not ns:
             return None
         nt, starts, ends = normalize_with_map(text, dehy)
+
+        def inside(i: int) -> bool:
+            """nt[i] is an apostrophe or hyphen of the original text with a letter or digit on each side."""
+            return 0 < i < len(nt) - 1 and text[starts[i]] in _JOINERS and _is_word(nt[i - 1]) and _is_word(nt[i + 1])
         pos = 0
         while True:
             k = nt.find(ns, pos)
             if k < 0:
                 break
             end = k + len(ns)
-            left_ok = not _is_word(ns[0]) or k == 0 or not _is_word(nt[k - 1])
-            right_ok = not _is_word(ns[-1]) or end == len(nt) or not _is_word(nt[end])
+            left_ok = (not _is_word(ns[0]) or k == 0 or not _is_word(nt[k - 1])) and not (k > 0 and (inside(k - 1) or inside(k)))
+            right_ok = (not _is_word(ns[-1]) or end == len(nt) or not _is_word(nt[end])) and not (inside(end) or inside(end - 1))
             if left_ok and right_ok:
                 return starts[k], ends[end - 1]
             pos = k + 1
@@ -320,8 +336,6 @@ class RunStore:
             raise StoreError("the question must be a non-empty string")
         if len(question) > 4000:
             raise StoreError("the question is longer than 4000 characters")
-        if root.exists() and any(root.iterdir()):
-            raise StoreError(f"run folder {root} exists and is not empty")
         b = dict(DEFAULT_BUDGETS)
         for k, v in (budgets or {}).items():
             if k not in b:
@@ -329,15 +343,38 @@ class RunStore:
             if not isinstance(v, (int, float)) or v < 0:
                 raise StoreError(f"budget {k} must be a non-negative number")
             b[k] = min(v, BUDGET_CEILING[k])
-        root.mkdir(parents=True, exist_ok=True)
+        # Two creators of the same folder must not both win: the folder is made without exist_ok (an existing one has to be
+        # empty), and run.json is created with O_EXCL, so exactly one of them owns the run and the other stops here
+        # before it writes anything.
+        root.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.mkdir(root)
+        except FileExistsError:
+            if not root.is_dir() or any(root.iterdir()):
+                raise StoreError(f"run folder {root} exists and is not empty") from None
         st = cls(root)
         meta = {"schema": SCHEMA, "question": question.strip(), "language": (language or "en")[:8],
                 "window": window or {}, "budgets": b,
-                "counters": {"queries": 0, "fetches": 0, "rounds": 1},
+                "counters": {"queries": 0, "fetches": 0, "robots": 0, "rounds": 1},
                 "created_at": now_iso(), "started_epoch": clock(), "round_log": [{"round": 1, "clusters_at_start": 0,
                                                                               "started_epoch": clock()}],
                 "stop_reason": None, "next_ids": {"S": 1, "e": 1, "q": 1}}
-        st.write_json("run.json", meta)
+        data = _dump(meta)
+        try:
+            fd = os.open(st.path("run.json"), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)
+        except FileExistsError:
+            raise StoreError(f"run folder {root} exists and is not empty") from None
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+        except BaseException:
+            try:
+                os.unlink(st.path("run.json"))
+            except OSError:
+                pass
+            raise
         st.write_json("plan.json", {"subquestions": []})
         st.write_json("queries.json", [])
         st.write_json("evidence.json", [])
@@ -403,6 +440,18 @@ class RunStore:
     def save_meta(self, meta: dict) -> None:
         self.write_json("run.json", meta)
 
+    def update_meta(self, change) -> dict:
+        """The way to change run.json: under the run lock the file is read again, ``change(meta)`` edits it in place, and it is
+        written back only when it differs. A snapshot read earlier is never written over what another process did since
+        (the ids it handed out, a stop it recorded, the counters it raised). Returns the meta as written."""
+        with self._lock():
+            m = self.meta()
+            before = json.dumps(m, sort_keys=True)
+            change(m)
+            if json.dumps(m, sort_keys=True) != before:
+                self.save_meta(m)
+            return m
+
     def _next_id(self, kind: str) -> str:
         with self._lock():
             m = self.meta()
@@ -444,13 +493,17 @@ class RunStore:
     def queries(self) -> list[dict]:
         return self.read_json("queries.json")
 
-    def add_query(self, text: str, norm: str, subq: str | None, round_no: int) -> dict:
+    def add_query(self, text: str, norm: str, subq: str | None, round_no: int, results: list[dict] | None = None) -> dict:
+        """Record a query. With ``results`` their file is written first, so a record in queries.json never points at a
+        results file that is not there."""
         with self._lock():
             qs = self.queries()
             if len(qs) >= MAX_QUERIES:
                 raise StoreError("query log is full")
             qid = self._next_id("q")
             rec = {"id": qid, "text": text[:300], "norm": norm, "subq": subq, "round": round_no, "at": now_iso()}
+            if results is not None:
+                self.save_results(qid, results)
             qs.append(rec)
             self.write_json("queries.json", qs)
             return rec

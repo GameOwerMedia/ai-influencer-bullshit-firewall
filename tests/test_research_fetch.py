@@ -177,3 +177,95 @@ def test_the_json_arguments_say_they_take_a_path_to_a_file():
     for command, option in (("evidence", "--items"), ("plan", "--plan"), ("results", "--results")):
         action = [a for a in sub[command]._actions if option in a.option_strings][0]
         assert action.help.startswith("path to a JSON file with"), (command, action.help)
+
+
+# ------------------------------------------------------------------ a redirect is checked again, robots.txt is kept per scheme
+
+class RedirectNet(Net):
+    """Like Net, but a page URL listed in moves answers from another URL (what a followed redirect looks like) and
+    robots.txt answers are looked up by the whole robots URL, so http and https of one host can differ."""
+
+    def __init__(self, robots=None, pages=None, moves=None):
+        super().__init__(robots, pages)
+        self.moves = moves or {}
+
+    def __call__(self, url):
+        self.requests.append(url)
+        if url.endswith("/robots.txt"):
+            answer = self.robots.get(url, (404, b""))
+            if isinstance(answer, Exception):
+                raise answer
+            status, body = answer
+            return {"status": status, "headers": {"content-type": "text/plain"}, "body": body, "url": url}
+        final = self.moves.get(url, url)
+        return {"status": 200, "headers": {"content-type": "text/html"}, "body": self.pages.get(final, PAGE), "url": final}
+
+
+def test_a_redirect_to_a_path_the_site_disallows_is_discarded(run):
+    net = RedirectNet(robots={"https://a.example/robots.txt": (200, b"User-agent: *\nDisallow: /private\n")},
+                      moves={"https://a.example/go": "https://a.example/private/report"})
+    res = engine(run, net).fetch("https://a.example/go")
+    assert res["code"] == "DISALLOWED_BY_ROBOTS" and "redirected" in res["refused"] and res["final_url"].endswith("/private/report")
+    assert run.source_ids() == []
+    assert any(e["outcome"] == "refused" and e["url"].endswith("/private/report") for e in fetch_log(run))
+
+
+def test_a_redirect_to_another_host_asks_that_host_and_the_copy_is_credited_to_it(run):
+    robots = {"https://a.example/robots.txt": (404, b""), "https://b.example/robots.txt": (200, b"User-agent: *\nDisallow: /\n")}
+    net = RedirectNet(robots=robots, moves={"https://a.example/go": "https://b.example/page"})
+    res = engine(run, net).fetch("https://a.example/go")
+    assert res["code"] == "DISALLOWED_BY_ROBOTS" and run.source_ids() == []
+    assert "https://b.example/robots.txt" in net.robots_requests()
+    net2 = RedirectNet(robots={}, moves={"https://a.example/go": "https://b.example/page"})
+    ok = engine(run, net2).fetch("https://a.example/go")
+    assert "source" in ok and run.source_meta(ok["source"])["publisher"] == "b.example"
+
+
+def test_robots_txt_is_kept_per_scheme_and_host_not_per_host_alone(run):
+    net = RedirectNet(robots={"http://news.example/robots.txt": (404, b""),
+                              "https://news.example/robots.txt": (200, b"User-agent: *\nDisallow: /private\n")})
+    eng = engine(run, net)
+    assert "source" in eng.fetch("http://news.example/public")
+    refused = eng.fetch("https://news.example/private")
+    assert refused["code"] == "DISALLOWED_BY_ROBOTS"
+    assert net.robots_requests() == ["http://news.example/robots.txt", "https://news.example/robots.txt"]
+    assert net.page_requests() == ["http://news.example/public"]
+
+
+# ------------------------------------------------------------------ a long list cannot make unlimited requests
+
+def test_a_long_list_of_disallowed_hosts_stops_at_the_fetch_budget(tmp_path):
+    st = cs.RunStore.create(tmp_path / "r", "Test question?", budgets={"fetches": 4})
+    net = Net(robots={f"h{i}.example": (200, b"User-agent: *\nDisallow: /\n") for i in range(300)})
+    eng = engine(st, net)
+    out = eng.fetch_urls([f"https://h{i}.example/page" for i in range(300)])
+    assert len(net.robots_requests()) == 4 and net.page_requests() == []
+    assert st.meta()["stop_reason"] is None
+    assert sum(1 for o in out if o.get("code") == "DISALLOWED_BY_ROBOTS") == 4
+    assert "were not tried" in out[-1]["skipped"]
+    with pytest.raises(cr.BudgetExceeded):
+        for i in range(300, 310):
+            eng.fetch(f"https://h{i}.example/page")
+    assert len(net.robots_requests()) == 4
+    assert st.meta()["stop_reason"] == "budget-fetches"
+
+
+def test_a_long_list_of_private_addresses_is_cut_to_the_fetches_left(tmp_path, capsys):
+    st = cs.RunStore.create(tmp_path / "r", "Test question?", budgets={"fetches": 3})
+    net = Net()
+    urls = [f"http://10.0.0.{i}/x" for i in range(1, 200)]
+    out = engine(st, net).fetch_urls(urls)
+    assert len(out) == 4 and all("refused" in o for o in out[:3]) and "were not tried" in out[3]["skipped"]
+    assert net.requests == []
+    argv = ["fetch", "--run", str(st.root)] + [a for u in urls for a in ("--url", u)]
+    assert cr.main(argv, http_get=net) == 1
+    assert len(json.loads(capsys.readouterr().out)["fetched"]) == 4
+
+
+def test_the_robots_counter_is_kept_apart_from_the_pages_counter(run):
+    net = Net()
+    eng = engine(run, net)
+    eng.fetch("https://a.example/one")
+    eng.fetch("https://b.example/one")
+    counters = run.meta()["counters"]
+    assert counters["fetches"] == 2 and counters["robots"] == 2
