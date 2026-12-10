@@ -5,6 +5,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 from pathlib import Path
 
@@ -299,9 +300,34 @@ def test_run_reports_a_missing_tool_as_127(aibf, tmp_path, monkeypatch):
     assert aibf.run(["aibf-planted-tool"], 10)[0] == 127
 
 
-def test_run_turns_timeout_into_nonzero_exit(aibf):
-    code, out, err = aibf.run([sys.executable, "-c", "import time; time.sleep(5)"], timeout=0.2)
+def test_run_turns_timeout_into_nonzero_exit(aibf, tmp_path, monkeypatch):
+    """The child proves it is running (it writes its pid) before the timeout is allowed to expire, so the test does
+    not depend on how long a start takes on a loaded machine; the wait for the pid file has a generous deadline."""
+    pidfile = tmp_path / "child.pid"
+    children = []
+
+    def run_after_handshake(args, **kw):
+        timeout = kw.pop("timeout")
+        kw.pop("capture_output", None)
+        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw) as child:
+            children.append(child)
+            deadline = time.monotonic() + 60
+            while not pidfile.exists() and child.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert pidfile.exists(), "the child never started"
+            try:
+                child.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                child.terminate()
+                child.communicate()
+                raise
+        raise AssertionError("the child ended before the timeout")
+
+    monkeypatch.setattr(aibf.subprocess, "run", run_after_handshake)
+    code_src = "import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(120)"
+    code, out, err = aibf.run([sys.executable, "-c", code_src, str(pidfile)], timeout=0.5)
     assert code != 0 and out == "" and "timed out" in err and "\n" not in err
+    assert int(pidfile.read_text()) == children[0].pid and children[0].poll() is not None   # it started, then it was stopped
 
 
 # ------------------------------------------------------------------ links and junctions
