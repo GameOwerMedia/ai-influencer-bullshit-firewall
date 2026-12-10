@@ -153,7 +153,7 @@ Risk 0-100: CAUTION at 30; `code_risk` is the same sum without the trust signals
 A pattern hit is a signal to read, not proof of malware. Hits under test, fixture, example and docs paths are kept under
 `<category>_in_tests` (weight 3). The audit verdict is BLOCK, and the level is floored, only for a malware finding
 (`malware_reasons`): a YARA or ClamAV match, two different malware-class patterns in code that runs, credential reading
-and an outbound send in the same file, or obfuscated code in an install hook or beside download-and-run code. One category
+and a send in the same file (the same rule in every path), or obfuscated code in an install hook or beside download-and-run code. One category
 alone is never a finding. Without a finding the category sum is capped at 35 and the action is READ FIRST.
 
 **BULLSHIT LEVEL.** 0-999, min(999, A + B + C + D + E), every number in `scripts/aibf_score.py`: A bait phrasing (100,

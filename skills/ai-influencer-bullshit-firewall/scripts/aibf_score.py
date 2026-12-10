@@ -55,7 +55,7 @@ STRONG_CATEGORIES = frozenset({"ransomware", "trojan_dropper", "spyware_rat", "c
 # A match of an external signature engine (YARA with the shipped rules, ClamAV) is evidence by itself.
 SIGNATURE_CATEGORIES = frozenset({"yara", "clamav"})
 # An outbound send: data leaving, or code arriving, over a hard-coded endpoint.
-SEND_CATEGORIES = frozenset({"exfiltration", "endpoint_raw_ip", "remote_code"})
+SEND_CATEGORIES = frozenset({"exfiltration", "outbound_to_raw_ip", "remote_code"})
 MALWARE_CATEGORIES = STRONG_CATEGORIES | SIGNATURE_CATEGORIES
 SMELL_CAP = 35         # audit risk without a malware finding never exceeds this (part C is then at most 175)
 

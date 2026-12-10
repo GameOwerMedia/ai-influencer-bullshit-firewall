@@ -1220,6 +1220,15 @@ OUTBOUND_SEND_RX = re.compile(
 )
 
 
+def _clean_rel(p: str) -> str:
+    """A repository-relative path in canonical form, or "" when it points outside the repository. Only a leading "./"
+    (which normpath already removes) and leading slashes go; ".github/x" stays ".github/x" and "../x" is outside."""
+    n = posixpath.normpath(p).lstrip("/")
+    if n in ("", ".", "..") or n.startswith("../"):
+        return ""
+    return n
+
+
 def _always_runnable(rel: str) -> bool:
     low = rel.lower()
     name = low.rsplit("/", 1)[-1]
@@ -1319,11 +1328,11 @@ def _find_runnable_files(root: Path, files: list[Path]) -> tuple[set[str], set[s
         if not s:
             return
         src_dir = posixpath.dirname(src_rel)
-        cands = [posixpath.normpath(s).lstrip("./")]
+        cands = [_clean_rel(s)]
         if src_dir:
-            cands.append(posixpath.normpath(posixpath.join(src_dir, s)).lstrip("./"))
+            cands.append(_clean_rel(posixpath.join(src_dir, s)))
         for c in cands:
-            if not c or c == "." or c.startswith(".."):
+            if not c:
                 continue
             tries = [c]
             if js and not Path(c).suffix:
@@ -1360,7 +1369,7 @@ def _find_runnable_files(root: Path, files: list[Path]) -> tuple[set[str], set[s
                         mark(h)
                     found = True
             for tail in ("/".join(parts) + ".py", "/".join(parts) + "/__init__.py"):
-                cand = posixpath.normpath(posixpath.join(r, tail)).lstrip("./")
+                cand = _clean_rel(posixpath.join(r, tail))
                 hit = rel_lower.get(cand.lower())
                 if hit:
                     mark(hit)
@@ -1909,9 +1918,11 @@ def deep_audit(root: Path, facts: dict | None = None) -> dict:
                 if host not in endpoints and len(endpoints) < 60:
                     endpoints[host] = f"{rel}:{t.count(chr(10), 0, m.start()) + 1}"
         hit_keys = {k for k, _ in file_hits}
+        # one rule for every path: credentials count as theft only with a send in the same file (a webhook or paste site,
+        # fetched code, or an outbound call together with a public raw address); a bare address is a flag, not a send
+        sent_to_raw_ip = bool(raw_ip_hits) and bool(OUTBOUND_SEND_RX.search(t))
         theft_in_file = (not is_doc and "credential_stealer" in hit_keys and (
-            "exfiltration" in hit_keys or "remote_code" in hit_keys
-            or (bool(raw_ip_hits) and bool(OUTBOUND_SEND_RX.search(t)))
+            "exfiltration" in hit_keys or "remote_code" in hit_keys or sent_to_raw_ip
         ))
         effective_support = support and not theft_in_file
         for k, m in file_hits:
@@ -1919,6 +1930,8 @@ def deep_audit(root: Path, facts: dict | None = None) -> dict:
             _hit(cats, bucket, rel, t, m, redact=k in REDACTED_CATEGORIES)
         for m in raw_ip_hits:
             _hit(cats, "endpoint_raw_ip_in_tests" if effective_support else "endpoint_raw_ip", rel, t, m)
+        if sent_to_raw_ip and not is_doc:
+            _hit(cats, "outbound_to_raw_ip_in_tests" if effective_support else "outbound_to_raw_ip", rel, t, raw_ip_hits[0])
         for m in PIPE_TO_SHELL_RX.finditer(t):
             u = URL_IN_CMD.search(m.group(0))
             kind = pipe_to_shell_kind((urllib.parse.urlsplit(u.group(0)).hostname or "") if u else "")
@@ -2063,7 +2076,7 @@ CATEGORY_WEIGHT = {
     "yara": 40, "yara_mirror": 30, "clamav": 60,
     "telemetry_no_opt_out": 12, "telemetry_with_opt_out": 3, "exfiltration": 30, "env_harvest": 20, "persistence": 25,
     "remote_code": 35, "disables_safety": 15, "edits_agent_config": 10, "secrets_in_repo": 10, "broad_token_scope": 15,
-    "pipe_to_shell": 20, "pipe_to_shell_raw_ip": 40, "pipe_to_shell_known_host": 2, "endpoint_raw_ip": 15,
+    "pipe_to_shell": 20, "pipe_to_shell_raw_ip": 40, "pipe_to_shell_known_host": 2, "endpoint_raw_ip": 15, "outbound_to_raw_ip": 15,
 }
 
 
