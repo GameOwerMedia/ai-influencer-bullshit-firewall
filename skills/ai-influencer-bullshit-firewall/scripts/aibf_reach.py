@@ -1553,7 +1553,7 @@ def doctor(env=None) -> dict:
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        prog="aibf_reach.py",
+        prog="aibf read",
         description="Read public content: web pages, feeds, GitHub, YouTube (through yt-dlp), Wikipedia, Wikidata, the Internet "
                     "Archive, Mastodon, Bluesky, Hacker News, DOIs. Public data only: no login, cookies, keys or stealth. JSON output "
                     "with attempts[], access: public and completeness_verified: false. An empty result is not proof of absence. "

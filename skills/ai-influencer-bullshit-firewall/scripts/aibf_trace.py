@@ -1943,6 +1943,11 @@ def render_markdown(r: dict) -> str:
         L.append("")
     if r.get("cross_exam"):
         L += E._sibling("crossexam").render_markdown(r["cross_exam"])
+    if r.get("answer_gate"):
+        ag = r["answer_gate"]
+        L += ["## Verdict note (answer gate)", "", ag["gated_note"].rstrip(), ""]
+        if ag.get("entailment_note"):
+            L += [f"Cross-examination of the note skipped: {ag['entailment_note']}.", ""]
     if r.get("notes"):
         L += ["## Notes", ""] + [f"- {n}" for n in r["notes"]]
     closing = closing_stamp(r)
@@ -1968,6 +1973,9 @@ def _add_common(p):
                    help="after the pipeline, two judges from DIFFERENT model families check the same evidence (providers from AIBF_JUDGE_A / AIBF_JUDGE_B, keys from the environment). "
                         "'host' only writes a judge pack for a host agent")
     p.add_argument("--no-rebuttal", action="store_true", help="with --cross-exam: skip the rebuttal round")
+    p.add_argument("--note", help="a verdict note written by you or your agent about this post: it passes the answer gate against --note-run before it is shown")
+    p.add_argument("--note-run", help="the research run folder (aibf research init) whose evidence the note cites as [S#:e#]")
+    p.add_argument("--note-strict", action="store_true", help="remove the sentences of the note the gate cannot support (default: mark them UNSUPPORTED)")
     p.add_argument("--account", help="the posting account (@handle), when the URL does not name it; used for reputation and account bans")
     p.add_argument("--full", action="store_true", help="run every step even for a repeat offender (no cheap pass)")
     p.add_argument("--record", action="store_true", help="append the result (url, account, verdict, level, action) to the ledger")
@@ -1985,12 +1993,39 @@ def cmd_check(args):
                  screenshots=args.screenshots, shot_interval=args.shot_interval, shot_max_seconds=args.shot_max_seconds,
                  sandbox=args.sandbox, cross_exam=args.cross_exam, rebuttal=not args.no_rebuttal,
                  account=getattr(args, "account", None), full=getattr(args, "full", False))
+    if getattr(args, "note", None):
+        attach_answer_gate(r, args)
     if getattr(args, "record", False) and r.get("status") in ("OK", "BLOCK"):
         E.ledger_append([ledger_entry(r)])
     print(json.dumps(r, ensure_ascii=False, indent=2) if args.json else render_markdown(r))
     if (r.get("cross_exam") or {}).get("status") == "REFUSED":
         print(str(r["cross_exam"].get("error")), file=sys.stderr)
         raise SystemExit(2)
+
+
+def attach_answer_gate(r: dict, args) -> None:
+    """A written verdict note passes the answer gate before it is shown: every factual sentence needs a quotation from
+    the research run that supports it, sentences without one are marked UNSUPPORTED (removed with --note-strict), and the
+    header with the count per label is part of the report. The deterministic report above it is the tool's own
+    measurement, not model prose, and is not gated. With --cross-exam the sentences that passed are also judged by the
+    two cross-examination judges (G8/G9); otherwise the header says entailment is not checked."""
+    if not getattr(args, "note_run", None):
+        raise SystemExit("--note needs --note-run: the research run folder whose evidence the note cites")
+    C = E._sibling("cmds")
+    G = E._sibling("gate")
+    try:
+        note = G._read_text_file(args.note, G.MAX_REPORT_CHARS)
+        out = C.gate_text(args.note_run, note, strict=bool(getattr(args, "note_strict", False)),
+                          cross_exam=getattr(args, "cross_exam", None) == "auto")
+    except (G.GateError, E._sibling("store").StoreError, E._sibling("crossexam").CrossExamError) as e:
+        raise SystemExit(f"answer gate: {e}")
+    except OSError as e:
+        raise SystemExit(f"answer gate: {e.strerror or e}")
+    r["answer_gate"] = {"header": out["header"], "gated_note": out["gated_report"], "entailment_note": out["entailment_note"],
+                        "mode": "remove" if getattr(args, "note_strict", False) else "mark"}
+    d = Path(r["dir"])
+    (d / "report.json").write_text(json.dumps(r, ensure_ascii=False, indent=2), encoding="utf-8")
+    (d / "report.md").write_text(render_markdown(r), encoding="utf-8")
 
 
 def cmd_cross_exam(args):
@@ -2135,10 +2170,11 @@ def register(sub):
     d.add_argument("--repo", help="owner/name, to add trust signals from GitHub")
     d.add_argument("--offline", action="store_true")
     d.set_defaults(fn=cmd_deep_audit)
+    E._sibling("cmds").register(sub)
 
 
 KNOWN = {"fetch", "signals", "inventory", "have", "search", "repo", "quarantine", "audit", "ledger", "accounts", "doctor", "bans",
-         "check", "clip", "frames", "shots", "match", "deep-audit", "mcp", "cross-exam"}
+         "check", "clip", "frames", "shots", "match", "deep-audit", "mcp", "cross-exam", "research", "gate", "handle", "read"}
 
 
 def rewrite_argv(argv: list[str]) -> list[str]:

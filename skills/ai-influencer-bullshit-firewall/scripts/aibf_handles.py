@@ -926,7 +926,7 @@ def _sites_table(rules: dict) -> list[dict]:
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        prog="aibf_handles.py",
+        prog="aibf handle",
         description="Check whether ONE exact account name exists on named public sites. Evidence for one specific public "
                     "claim, not a people-search tool: one name per call, explicit opt-in, a stated purpose, at most "
                     f"{MAX_SITES_PER_RUN} named sites, sequential requests with a delay, no login, no proxy, no batch, no schedule. "

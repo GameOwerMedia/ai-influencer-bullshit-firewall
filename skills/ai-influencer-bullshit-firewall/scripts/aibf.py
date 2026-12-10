@@ -1902,6 +1902,8 @@ def main(argv: list[str] | None = None):
     parser = build_parser()
     trace.register(parser._subparsers._group_actions[0])
     argv = trace.rewrite_argv(list(sys.argv[1:] if argv is None else argv))
+    if argv and argv[0] in ("research", "gate", "handle", "read") and "-h" not in argv[:1] and "--help" not in argv[:1]:
+        sys.exit(_sibling("cmds").run(argv))      # these four hand their arguments to the module that implements them
     args = parser.parse_args(argv)
     args.fn(args)
 

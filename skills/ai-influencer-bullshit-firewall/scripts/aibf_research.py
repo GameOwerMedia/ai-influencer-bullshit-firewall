@@ -1163,7 +1163,7 @@ def _emit(obj) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        prog="aibf_research",
+        prog="aibf research",
         description="Deep-research engine: run folder, search, fetch, evidence, gaps, stop. Output is JSON. "
                     "Exit codes: 0 ok, 1 refused or nothing to do, 2 bad input, 3 internal error.")
     sub = ap.add_subparsers(dest="cmd", required=True)
