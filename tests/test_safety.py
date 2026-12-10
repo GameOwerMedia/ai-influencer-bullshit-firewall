@@ -354,14 +354,38 @@ def test_only_ports_80_and_443_are_fetched(S, url):
     assert "port" in S.url_problem(url) and "port" in S.url_syntax_problem(url)
 
 
-def test_the_contract_fetcher_and_the_opener_share_one_address_policy(S):
+def test_the_contract_fetcher_and_the_opener_share_one_address_policy(S, monkeypatch):
     """aibf_netfetch (used by the research and reader modules) delegates to aibf_safety: same table, same ports."""
     import importlib.util
     spec = importlib.util.spec_from_file_location("aibf_netfetch", SCRIPTS / "aibf_netfetch.py")
     nf = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "aibf_netfetch", nf)
     spec.loader.exec_module(nf)
     for ip in REFUSED:
         assert bool(nf.address_problem(ip)) == bool(S.address_problem(ip)) is True, ip
     for ip in PUBLIC:
         assert nf.address_problem(ip) is None and S.address_problem(ip) is None, ip
     assert nf.url_problem("http://example.com:8080/") == S.url_syntax_problem("http://example.com:8080/")
+
+
+@pytest.mark.parametrize("url", ["http://localhost/", "http://printer.local/", "http://intranet/", "http://db.internal/",
+                                 "http://127.0.0.1/", "http://[::1]/", "http://[fd00::1]/", "http://user:pw@example.com/",
+                                 "file:///etc/hosts", "http://example.com:6379/"])
+def test_url_syntax_problem_refuses_private_names_and_literals_without_dns(S, url):
+    assert S.url_syntax_problem(url), url
+
+
+def test_research_default_fetcher_is_the_shared_policy_not_a_second_guard(S, monkeypatch):
+    """The research module no longer carries its own address table or connector: its URL check and its default
+    fetcher answer exactly as aibf_safety does."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("aibf_research", SCRIPTS / "aibf_research.py")
+    cr = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "aibf_research", cr)
+    spec.loader.exec_module(cr)
+    assert not hasattr(cr, "_blocked_ip") and not hasattr(cr, "_BLOCKED_NETS") and not hasattr(cr, "_PinnedHTTP")
+    for url in ("http://127.0.0.1/", "http://example.com:8080/", "http://localhost/", "https://example.com/ok"):
+        assert bool(cr.url_problem(url)) == bool(S.url_syntax_problem(url)), url
+    for bad in ("http://127.0.0.1:9/", "http://169.254.169.254/", "http://[::ffff:127.0.0.1]/", "http://example.com:8080/"):
+        with pytest.raises(cr.FetchRefused):
+            cr.guarded_get(bad)

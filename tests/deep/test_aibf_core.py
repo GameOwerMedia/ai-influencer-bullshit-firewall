@@ -215,9 +215,9 @@ class UrlAndSearchTests(unittest.TestCase):
         for ip in ("127.0.0.1", "10.0.0.1", "172.16.5.5", "192.168.0.9", "100.64.0.1", "100.127.255.255", "169.254.1.1",
                    "0.0.0.0", "224.0.0.1", "240.0.0.1", "::1", "fe80::1", "fc00::1", "::ffff:192.168.1.1", "2002:c0a8:0101::1",
                    "198.18.0.1", "192.0.2.5"):
-            self.assertTrue(cr._blocked_ip(ipaddress.ip_address(ip)), ip)
+            self.assertIsNotNone(cr._netfetch().address_problem(ip), ip)
         for ip in ("8.8.8.8", "1.1.1.1", "2606:4700:4700::1111", "::ffff:8.8.8.8"):
-            self.assertFalse(cr._blocked_ip(ipaddress.ip_address(ip)), ip)
+            self.assertIsNone(cr._netfetch().address_problem(ip), ip)
 
     def test_query_dedup_and_budget(self):
         tmp, st, eng, _ = mini_run({}, budgets={"queries": 2})
@@ -293,7 +293,8 @@ class UrlAndSearchTests(unittest.TestCase):
 
 class GuardedFetcherOnLoopback(unittest.TestCase):
     """Exercises guarded_get end to end against a throw-away HTTP server on 127.0.0.1 (no outside network).
-    The loopback block is lifted only inside this test, by patching the address check."""
+    Only 127.0.0.1 and the test server's port are let through, by patching the shared address policy; every
+    other private address (the redirect test) is still refused."""
 
     @classmethod
     def setUpClass(cls):
@@ -350,15 +351,15 @@ class GuardedFetcherOnLoopback(unittest.TestCase):
         cls.port = cls.srv.server_address[1]
         cls.thread = threading.Thread(target=cls.srv.serve_forever, daemon=True)
         cls.thread.start()
-        cls._old_blocked, cls._old_ports = cr._blocked_ip, set(cr.ALLOWED_PORTS)
-        cr._blocked_ip = lambda ip: not ip.is_loopback and cls._old_blocked(ip)
-        cr.ALLOWED_PORTS.add(cls.port)
+        cls.safety = cr._netfetch()._safety()          # the repository's one address policy
+        cls._old_address, cls._old_ports = cls.safety.address_problem, cls.safety.ALLOWED_PORTS
+        cls.safety.address_problem = lambda ip: None if ip == "127.0.0.1" else cls._old_address(ip)
+        cls.safety.ALLOWED_PORTS = (80, 443, cls.port)
 
     @classmethod
     def tearDownClass(cls):
-        cr._blocked_ip = cls._old_blocked
-        cr.ALLOWED_PORTS.clear()
-        cr.ALLOWED_PORTS.update(cls._old_ports)
+        cls.safety.address_problem = cls._old_address
+        cls.safety.ALLOWED_PORTS = cls._old_ports
         cls.srv.shutdown()
         cls.srv.server_close()
 
@@ -590,7 +591,7 @@ class FetchTests(unittest.TestCase):
             self.assertEqual(st.source_ids(), ["S1"])
             log = st.read_json("fetchlog.json")
             self.assertEqual(len(log), 6)
-            self.assertEqual(eng.fetch("http://127.0.0.1/x")["refused"], "non-public address 127.0.0.1")
+            self.assertTrue(eng.fetch("http://127.0.0.1/x")["refused"].startswith("non-public address 127.0.0.1"))
             self.assertEqual(eng.fetch("https://h.example/ok?utm_source=a")["duplicate"], True)
 
     def test_bad_response_shape(self):

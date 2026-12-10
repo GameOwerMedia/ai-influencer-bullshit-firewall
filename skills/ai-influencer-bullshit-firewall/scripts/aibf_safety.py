@@ -119,6 +119,7 @@ def guarded_create_connection(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, s
 
 
 ALLOWED_PORTS = (80, 443)
+_PRIVATE_SUFFIXES = (".local", ".internal", ".localhost", ".lan", ".home", ".corp", ".intranet")
 
 
 def url_syntax_problem(url) -> str | None:
@@ -142,6 +143,16 @@ def url_syntax_problem(url) -> str | None:
         return "credentials in the URL are not allowed"
     if port is not None and port not in ALLOWED_PORTS and not ALLOW_NON_PUBLIC:
         return f"port {port} is not allowed"
+    host = (u.hostname or "").lower().rstrip(".")
+    try:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        if not ALLOW_NON_PUBLIC and ("." not in host or host == "localhost" or host.endswith(_PRIVATE_SUFFIXES)):
+            return f"non-public host {host!r}"
+    else:
+        why = address_problem(str(literal))
+        if why:
+            return f"non-public address {host}: {why}"
     return None
 
 

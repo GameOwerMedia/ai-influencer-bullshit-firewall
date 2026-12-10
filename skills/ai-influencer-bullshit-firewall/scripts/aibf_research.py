@@ -30,19 +30,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import html
-import http.client
-import ipaddress
 import json
 import random
 import re
-import socket
-import ssl
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import zlib
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
@@ -68,7 +63,6 @@ SYNDICATED_JACCARD = 0.25
 EXCERPT_CONTAINMENT = 0.8
 MAX_LINKS = 200
 MAX_RESULTS = 50
-ALLOWED_PORTS = {80, 443, 8080, 8443}      # a result URL on any other port is refused (no probing of local services)
 
 
 class ResearchError(Exception):
@@ -102,50 +96,10 @@ _PLATFORMS = {"github.com", "x.com", "twitter.com", "instagram.com", "medium.com
 
 
 def url_problem(url) -> str | None:
-    """Reason a URL must not be fetched, or None. Pure string checks, no DNS."""
-    if not isinstance(url, str) or not url.strip() or len(url) > 2048:
+    """Reason a URL must not be fetched, or None. Pure string checks, no DNS (aibf_safety.url_syntax_problem)."""
+    if not isinstance(url, str) or not url.strip():
         return "empty or longer than 2048 characters"
-    try:
-        p = urllib.parse.urlsplit(url.strip())
-        host = (p.hostname or "").lower()
-        port = p.port
-    except ValueError:
-        return "malformed URL"
-    if p.scheme not in ("http", "https"):
-        return f"scheme {p.scheme!r} refused (http and https only)"
-    if p.username or p.password:
-        return "credentials in the URL refused"
-    if not host:
-        return "no host"
-    if port is not None and port not in ALLOWED_PORTS:
-        return f"port {port} refused"
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        if "." not in host or host == "localhost" or host.endswith((".local", ".internal", ".localhost", ".lan", ".home")):
-            return f"non-public host {host!r}"
-    else:
-        if _blocked_ip(ip):
-            return f"non-public address {host}"
-    return None
-
-
-_BLOCKED_NETS = [ipaddress.ip_network(n) for n in (
-    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24",
-    "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24",
-    "224.0.0.0/4", "240.0.0.0/4", "::/128", "::1/128", "fc00::/7", "fe80::/10", "ff00::/8", "2001:db8::/32",
-    "64:ff9b::/96", "100::/64")]
-
-
-def _blocked_ip(ip) -> bool:
-    """True for any address that is not a plain public unicast address (CGNAT included)."""
-    if isinstance(ip, ipaddress.IPv6Address):
-        for inner in (ip.ipv4_mapped, ip.sixtofour, (ip.teredo or (None, None))[1]):
-            if inner is not None and _blocked_ip(inner):
-                return True
-        if ip.ipv4_mapped is not None:
-            return False
-    return (not ip.is_global) or any(ip in n for n in _BLOCKED_NETS if n.version == ip.version)
+    return _netfetch().url_problem(url.strip())
 
 
 def canonical_url(url: str) -> str:
@@ -181,7 +135,7 @@ def normalize_query(q: str) -> str:
     return " ".join(re.findall(r"\w+", t))
 
 
-# --------------------------------------------------------------------------- the reference guarded fetcher
+# --------------------------------------------------------------------------- the fetcher (one implementation)
 
 
 @dataclass
@@ -193,96 +147,33 @@ class HttpResponse:
     truncated: bool = False
 
 
-class _Pinned:
-    """Resolve, check every address, then connect to the checked address itself (no second lookup)."""
-
-    def _pinned_socket(self):
-        infos = socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)
-        if not infos:
-            raise FetchError("DNS returned nothing")
-        for info in infos:
-            ip = ipaddress.ip_address(info[4][0].split("%")[0])
-            if _blocked_ip(ip):
-                raise FetchRefused(f"{self.host} resolves to non-public address {ip}")
-        fam, typ, proto, _, sa = infos[0]
-        sock = socket.socket(fam, typ, proto)
-        sock.settimeout(self.timeout)
-        sock.connect(sa)
-        return sock
-
-
-class _PinnedHTTP(_Pinned, http.client.HTTPConnection):
-    def connect(self):
-        self.sock = self._pinned_socket()
-
-
-class _PinnedHTTPS(_Pinned, http.client.HTTPSConnection):
-    def connect(self):
-        sock = self._pinned_socket()
-        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
-
-
-def _gunzip(body: bytes, encoding: str, cap: int) -> tuple[bytes, bool]:
-    enc = encoding.lower().strip()
-    if enc not in ("gzip", "x-gzip", "deflate"):
-        return body, False
-    wbits = 16 + zlib.MAX_WBITS if "gzip" in enc else zlib.MAX_WBITS
-    d = zlib.decompressobj(wbits)
-    try:
-        out = d.decompress(body, cap + 1)
-    except zlib.error:
-        return body, False
-    return out[:cap], len(out) > cap
+def _netfetch():
+    """aibf_netfetch (sibling module): the contract fetcher around the repository's one address policy, aibf_safety."""
+    import importlib.util
+    mod = sys.modules.get("aibf_netfetch")
+    if mod is None:
+        path = Path(__file__).with_name("aibf_netfetch.py")
+        spec = importlib.util.spec_from_file_location("aibf_netfetch", path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["aibf_netfetch"] = mod
+        spec.loader.exec_module(mod)
+    return mod
 
 
 def guarded_get(url: str, timeout: float = 20, max_bytes: int = MAX_RAW_BYTES, max_redirects: int = 5,
                 deadline: float = 60) -> HttpResponse:
-    """Reference fetcher: public http(s) only, every address checked and pinned, every redirect re-checked,
-    no cookies, no proxy, no credentials, body and gzip expansion capped, overall deadline."""
-    t_end = time.monotonic() + deadline
-    current = url.strip()
-    for _hop in range(max_redirects + 1):
-        why = url_problem(current)
-        if why:
-            raise FetchRefused(why)
-        p = urllib.parse.urlsplit(current)
-        cls = _PinnedHTTPS if p.scheme == "https" else _PinnedHTTP
-        kw = {"context": ssl.create_default_context()} if p.scheme == "https" else {}
-        conn = cls(p.hostname, p.port, timeout=timeout, **kw)
-        try:
-            target = urllib.parse.quote(p.path or "/", safe="/%:@!$&'()*+,;=-._~")
-            if p.query:
-                target += "?" + urllib.parse.quote(p.query, safe="%:@!$&'()*+,;=-._~/?")
-            conn.request("GET", target, headers={
-                "Host": p.netloc.split("@")[-1], "User-Agent": UA, "Accept-Encoding": "gzip",
-                "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.2",
-                "Accept-Language": "en;q=0.8,pl;q=0.8,*;q=0.4"})
-            r = conn.getresponse()
-            headers = {k.lower(): v for k, v in r.getheaders()}
-            if r.status in (301, 302, 303, 307, 308) and headers.get("location"):
-                current = urllib.parse.urljoin(current, headers["location"])
-                r.read(0)
-                continue
-            chunks, total = [], 0
-            while total <= max_bytes:
-                if time.monotonic() > t_end:
-                    raise FetchError("overall deadline reached")
-                chunk = r.read(65536)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                total += len(chunk)
-            raw = b"".join(chunks)
-            trunc = len(raw) > max_bytes
-            body, trunc2 = _gunzip(raw[:max_bytes], headers.get("content-encoding", ""), max_bytes)
-            return HttpResponse(r.status, headers, body, current, trunc or trunc2)
-        except FetchError:
-            raise
-        except (OSError, http.client.HTTPException, ssl.SSLError, ValueError) as exc:
-            raise FetchError(f"{type(exc).__name__}: {str(exc)[:120]}") from None
-        finally:
-            conn.close()
-    raise FetchError("too many redirects")
+    """The default fetcher: aibf_netfetch.make_fetcher, i.e. the same address policy as every other command of
+    this repository (public http(s) only, ports 80 and 443, every address checked and pinned, every redirect
+    re-checked, no cookies, no proxy, no credentials, body and gzip expansion capped). ``deadline`` is kept for
+    callers of the older signature; the per-socket timeout bounds each step."""
+    nf = _netfetch()
+    try:
+        r = nf.make_fetcher(timeout=timeout, max_bytes=max_bytes, max_redirects=max_redirects)(url)
+    except nf.Refused as exc:
+        raise FetchRefused(str(exc)) from None
+    except nf.FetchError as exc:
+        raise FetchError(str(exc)) from None
+    return HttpResponse(r.status, r.headers, r.body, r.url, r.truncated)
 
 
 def _coerce_response(resp, url: str) -> HttpResponse:
