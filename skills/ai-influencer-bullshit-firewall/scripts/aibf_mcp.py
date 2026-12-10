@@ -20,6 +20,7 @@ Read-only: the pipeline never logs in, never posts and never runs code from a qu
 from __future__ import annotations
 
 import contextlib
+import errno
 import importlib.util
 import io
 import json
@@ -44,13 +45,19 @@ def _load(name: str):
 
 
 def _names_a_local_file(x: str) -> bool:
+    """True when the input is the path of an existing file, or when that cannot be told: the refusal of a local path holds
+    for a path of any length. A name too long for the system to exist cannot be a file, so that one is no path."""
     s = x.strip()
-    if re.match(r"^https?://", s, re.I) or "\n" in s or len(s) > 1024:
+    if re.match(r"^https?://", s, re.I) or "\n" in s:
         return False
+    if "\x00" in s:
+        return True
     try:
         return Path(s).is_file()
-    except (OSError, ValueError):
-        return False
+    except OSError as exc:
+        return exc.errno != errno.ENAMETOOLONG
+    except ValueError:
+        return True
 
 
 def check_post(url: str | None = None, text: str | None = None, browser: str = "auto", offline: bool = False,
