@@ -456,7 +456,7 @@ def test_a_successful_refresh_swaps_in_the_new_copy_and_drops_the_old(tmp_path, 
     assert (q / "README.md").read_text(encoding="utf-8") == "version two"
     staging = q.parent / ".staging"
     assert not staging.exists() or not any(staging.iterdir())
-    assert not (q.parent / f"{q.name}.previous").exists()
+    assert not (q.parent / ".previous" / q.name).exists()
     Q.remove_tree(q)
 
 
@@ -474,7 +474,7 @@ def test_duplicate_regular_file_members_keep_first_and_record_conflict(tmp_path)
 
 def test_refresh_preserves_previous_when_swap_and_restore_both_fail(tmp_path, monkeypatch):
     src, home, q = _refresh_setup(tmp_path, monkeypatch)
-    prev = q.parent / f"{q.name}.previous"
+    prev = q.parent / ".previous" / q.name
     v2 = make_tar(tmp_path / "v2.tar.gz", [("repo-2/b.py", "file", "y = 2\n")])
     monkeypatch.setattr(Q, "_download_capped", _fake_download(v2))
     real_replace = Path.replace
@@ -512,7 +512,7 @@ def test_refresh_restores_previous_on_keyboard_interrupt_during_swap(tmp_path, m
     with pytest.raises(KeyboardInterrupt):
         Q.fetch_into_quarantine(src, home, refresh=True)
     assert q.exists() and (q / "a.py").read_text(encoding="utf-8") == "x = 1\n"
-    assert not (q.parent / f"{q.name}.previous").exists()
+    assert not (q.parent / ".previous" / q.name).exists()
     Q.remove_tree(q)
 
 
@@ -560,11 +560,58 @@ def test_stale_metadata_or_uncommitted_previous_is_not_a_cache_hit(tmp_path, mon
     meta = Q.fetch_into_quarantine(src, home, refresh=False)
     assert meta.get("cached") is not True and (q / "b.py").exists()
     # Uncommitted previous sibling (kill after tree.replace and before meta replace): also not a cache hit.
-    prev = q.parent / f"{q.name}.previous"
-    prev.mkdir()
+    prev = q.parent / ".previous" / q.name
+    prev.mkdir(parents=True)
     (prev / "old.py").write_text("old", encoding="utf-8")
     v3 = make_tar(tmp_path / "v3.tar.gz", [("repo-3/c.py", "file", "z = 3\n")])
     monkeypatch.setattr(Q, "_download_capped", _fake_download(v3))
     meta3 = Q.fetch_into_quarantine(src, home, refresh=False)
     assert meta3.get("cached") is not True and (q / "c.py").exists() and not prev.exists()
     Q.remove_tree(q)
+
+
+def test_repo_named_dot_previous_is_not_deleted_or_swapped_by_sibling(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    src_x = Q.parse_source("owner/x")
+    src_xp = Q.parse_source("owner/x.previous")
+    arc_x1 = make_tar(tmp_path / "x1.tar.gz", [("x-1/a.py", "file", "x1\n")])
+    arc_xp = make_tar(tmp_path / "xp.tar.gz", [("xp-1/p.py", "file", "other\n")])
+    monkeypatch.setattr(Q, "_download_capped", _fake_download(arc_x1))
+    Q.fetch_into_quarantine(src_x, home)
+    monkeypatch.setattr(Q, "_download_capped", _fake_download(arc_xp))
+    Q.fetch_into_quarantine(src_xp, home)
+    q_x = Q.quarantine_dir(home, src_x)
+    q_xp = Q.quarantine_dir(home, src_xp)
+    # Refreshing owner/x must not delete owner/x.previous.
+    arc_x2 = make_tar(tmp_path / "x2.tar.gz", [("x-2/a.py", "file", "x2\n")])
+    monkeypatch.setattr(Q, "_download_capped", _fake_download(arc_x2))
+    Q.fetch_into_quarantine(src_x, home, refresh=True)
+    assert (q_x / "a.py").read_text(encoding="utf-8") == "x2\n"
+    assert q_xp.exists() and (q_xp / "p.py").read_text(encoding="utf-8") == "other\n"
+    # When owner/x is missing, startup recovery must not move owner/x.previous into owner/x.
+    Q.remove_tree(q_x)
+    arc_x3 = make_tar(tmp_path / "x3.tar.gz", [("x-3/a.py", "file", "x3\n")])
+    monkeypatch.setattr(Q, "_download_capped", _fake_download(arc_x3))
+    meta3 = Q.fetch_into_quarantine(src_x, home, refresh=False)
+    assert meta3.get("cached") is not True
+    assert (q_x / "a.py").read_text(encoding="utf-8") == "x3\n" and not (q_x / "p.py").exists()
+    assert q_xp.exists() and (q_xp / "p.py").read_text(encoding="utf-8") == "other\n"
+    Q.remove_tree(q_x)
+    Q.remove_tree(q_xp)
+
+
+def test_legacy_staging_recovery_ignores_dotted_sibling_repo(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    src_x = Q.parse_source("owner/x")
+    q_x = Q.quarantine_dir(home, src_x)
+    sibling_orphan = q_x.parent / ".staging" / "owner__x.js.1.1" / "previous"
+    sibling_orphan.mkdir(parents=True)
+    (sibling_orphan / "js.py").write_text("from js\n", encoding="utf-8")
+    arc_x = make_tar(tmp_path / "x.tar.gz", [("x-1/a.py", "file", "from x\n")])
+    monkeypatch.setattr(Q, "_download_capped", _fake_download(arc_x))
+    meta = Q.fetch_into_quarantine(src_x, home, refresh=False)
+    assert meta.get("cached") is not True
+    assert (q_x / "a.py").read_text(encoding="utf-8") == "from x\n" and not (q_x / "js.py").exists()
+    assert (sibling_orphan / "js.py").exists()
+    Q.remove_tree(q_x)
+    Q.remove_tree(q_x.parent / ".staging")

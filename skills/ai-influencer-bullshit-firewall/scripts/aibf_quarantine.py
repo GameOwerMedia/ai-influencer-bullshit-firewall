@@ -570,10 +570,12 @@ def _find_previous(q: Path, prev: Path, staging_root: Path) -> Path | None:
     if prev.exists():
         return prev
     if staging_root.is_dir():
-        for d in sorted(staging_root.glob(f"{q.name}.*"), reverse=True):
-            cand = d / "previous"
-            if cand.exists():
-                return cand
+        pat = re.compile(re.escape(q.name) + r"\.\d+\.\d+")
+        for d in sorted(staging_root.iterdir(), reverse=True):
+            if d.is_dir() and pat.fullmatch(d.name):
+                cand = d / "previous"
+                if cand.exists():
+                    return cand
     return None
 
 
@@ -595,18 +597,20 @@ def fetch_into_quarantine(src: dict, home: Path, refresh: bool = False, limits: 
     """FETCH + EXTRACT. Downloads the snapshot into a staging folder, extracts it safely, writes
     <name>.quarantine.json next to it, makes the tree read-only and moves it into place.
     On any refusal the staging folder is deleted, so no partial quarantine is left behind. An existing copy
-    (--refresh) is replaced only after the new one is complete: it is moved aside beside q (never inside
+    (--refresh) is replaced only after the new one is complete: it is moved aside under .previous (never inside
     stage), the new tree is moved in, metadata is replaced atomically, and the old tree is deleted last;
     if anything fails before that, the old copy and its metadata are kept."""
     limits = limits or Limits.from_env()
     q = quarantine_dir(home, src)
     meta_path = q.parent / f"{q.name}.quarantine.json"
-    prev = q.parent / f"{q.name}.previous"
+    prev_root = q.parent / ".previous"
+    prev = prev_root / q.name
     staging_root = q.parent / ".staging"
     if not q.exists():
         orphan = _find_previous(q, prev, staging_root)
-        if orphan is not None:
-            _restore(orphan, q)
+        if orphan is not None and _restore(orphan, q):
+            with contextlib.suppress(OSError):
+                prev_root.rmdir()
     if q.exists() and not refresh and meta_path.exists() and not prev.exists():
         with contextlib.suppress(ValueError, OSError):
             if meta_path.stat().st_mtime_ns >= q.stat().st_mtime_ns:
@@ -654,6 +658,8 @@ def fetch_into_quarantine(src: dict, home: Path, refresh: bool = False, limits: 
                 os.chmod(q, 0o755)                  # a read-only folder cannot be moved to another parent on some systems
             aside = (stage / "abandoned") if have_prev else prev
             try:
+                if not have_prev:
+                    prev_root.mkdir(parents=True, exist_ok=True)
                 q.replace(aside)
             except OSError as e:
                 with contextlib.suppress(OSError):
@@ -705,5 +711,7 @@ def fetch_into_quarantine(src: dict, home: Path, refresh: bool = False, limits: 
                     swapped_new = False
             _restore(prev, q)
         remove_tree(stage)
+        with contextlib.suppress(OSError):
+            prev_root.rmdir()
         with contextlib.suppress(OSError):
             staging_root.rmdir()
