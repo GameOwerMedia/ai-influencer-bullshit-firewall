@@ -15,7 +15,7 @@ No tag or release has been made yet; 0.1.0 below was never tagged either.
 - `aibf read`: public readers (web page, feed, GitHub, Wikipedia, Wikidata, Internet Archive, Mastodon and ActivityPub, Bluesky, Hacker News, DOI, YouTube through your own yt-dlp). The Internet Archive reader and the opt-in third-party reader proxy are not verified live.
 - `aibf handle`: the one-name account check on named sites, with its guardrails in code (one name, explicit acknowledgement and purpose, at most eight sites, no batch, no schedule, stop at the first block). Seventeen sites are checkable; fourteen are listed as unavailable without a login.
 - MCP: the research steps, `gate_check` and `read_public` next to `check_post`. The account check, the third-party reader flag, the YouTube reader and any path or tool argument are not exposed.
-- `tests/deep` (149) and `tests/reach` (699) run in the suite and in CI; `tests/test_wiring.py` covers the wiring; `python tests/deep/catch_rate.py` prints the measured catch rate of the deterministic gates.
+- `tests/deep` (155) and `tests/reach` (703) run in the suite and in CI; `tests/test_wiring.py` covers the wiring; `python tests/deep/catch_rate.py` prints the measured catch rate of the deterministic gates.
 - NOTICE credits sherlock-project/sherlock (MIT) and Panniantong/Agent-Reach (MIT) as ideas only: no code or data file was copied.
 
 ### Changed
@@ -27,6 +27,9 @@ No tag or release has been made yet; 0.1.0 below was never tagged either.
 
 ### Fixed
 
+- `read web` and `read feed` fetched the page even when robots.txt answered with a 5xx or timed out. They now follow RFC 9309: a 4xx answer (also 401 and 403) means no rules and the page is fetched; a 5xx, a timeout or no answer means the page is not fetched and the result says "could not read robots.txt, assumed disallowed", not that the site disallows it.
+- The answer-gate header said the judges had checked the answer even when they had answered only some sentences. It now says "partially checked by the supplied judges (G8/G9): N of M sentences checked, K not checked", and "entailment not checked" when none was answered. A malformed verdicts file (unknown key, a value that is not an object, a one-judge `g9`, an unknown verdict word, a sentence id that does not exist) is refused with exit code 2.
+- The contract fetcher sends a default User-Agent when the caller passes none, and a refusal raised while reading a response (the https-to-http downgrade) keeps its type and message.
 - A single static pattern hit no longer decides that a repository is malware. The audit floored the level at 900 and stamped MALWARE on one category, anywhere in the repository, so a well-known downloader that documents reading browser cookies came out BULLSHIT and REJECT. Hits under test, fixture, example and docs paths are listed with file and line and weigh little. MALWARE now needs a combination (a signature-engine match, two malware-class patterns in code that runs, credential reading and an outbound send in one file, or obfuscated code in an install hook). Without one, the audit risk is capped at 35, the audit verdict is CAUTION at most and the action is READ FIRST (QUARANTINE).
 - `research fetch` sent no User-Agent, so some sites answered 403 where the readers worked; every engine fetch now sends the module's User-Agent.
 - A format character inside a name (an invisible operator, a bidi control) split the name and hid its second half from the gate; every Unicode format character is now dropped before comparison.
