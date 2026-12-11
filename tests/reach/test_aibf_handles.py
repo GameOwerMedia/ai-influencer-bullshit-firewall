@@ -979,6 +979,20 @@ def test_a_sign_in_message_under_any_key_or_inside_a_list_makes_a_json_answer_no
 
 
 @pytest.mark.parametrize("rid,status,body", [
+    ("github", 200, '{"message": "please log in", "message": "fine", "login": "fixtureowl"}'),         # a repeated key: the first value counts too
+    ("github", 200, '{"login": "fixtureowl", "login": "fixtureowl", "notice": "must be signed in", "notice": "fine"}'),
+    ("github", 404, '{"x": {"errors": ["you must be logged in"], "errors": []}, "x2": 1}'),
+    ("codeberg", 404, '{"a": [{"detail": "sign in to view", "detail": null, "detail": "ok"}]}'),
+])
+def test_a_sign_in_message_under_a_repeated_json_key_is_still_seen(rid, status, body):
+    rule = RULES["by_id"][rid]
+    r = site(rule, "fixtureowl", net_with(rule, status, body))
+    assert r["state"] == h.BLOCKED and r["error_code"] == "LOGIN_REQUIRED", (rid, status, r)
+    plain = site(rule, "fixtureowl", net_with(rule, 200 if rid == "github" else status, '{"login": "fixtureowl", "login": "fixtureowl", "bio": "fine"}'))
+    assert plain["state"] != h.BLOCKED
+
+
+@pytest.mark.parametrize("rid,status,body", [
     ("github", 200, '{"login": "fixtureowl", "please log in": 1}'),                 # the message is a key
     ("github", 404, '{"nested": {"Sign in required": true}}'),
     ("github", 200, '{"login": "fixtureowl", "notice": "\\u0070lease \\u006cog in"}'),     # the parsed text, not the escapes, is read
