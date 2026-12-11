@@ -948,10 +948,13 @@ def test_a_sign_in_page_that_repeats_the_name_is_not_exists():
     assert site(rule, "fixtureowl", net_with(rule, 200, page))["state"] == h.EXISTS
 
 
-def test_a_json_answer_is_never_taken_for_a_sign_in_page():
+def test_a_password_field_in_a_json_string_is_not_a_sign_in_page_but_a_sign_in_message_is_one_anywhere():
     rule = RULES["by_id"]["github"]
-    body = '{"login":"fixtureowl","bio":"please log in to continue and see <input type=password>"}'
+    body = '{"login":"fixtureowl","bio":"see <input type=password> on my site"}'
     assert site(rule, "fixtureowl", net_with(rule, 200, body))["state"] == h.EXISTS
+    body = '{"login":"fixtureowl","bio":"please log in to continue and see <input type=password>"}'
+    r = site(rule, "fixtureowl", net_with(rule, 200, body))
+    assert r["state"] == h.BLOCKED and r["error_code"] == "LOGIN_REQUIRED", r
 
 
 @pytest.mark.parametrize("rid,status", [("github", 404), ("github", 200), ("codeberg", 404), ("mastodon-social", 404)])
@@ -959,7 +962,20 @@ def test_a_sign_in_message_in_a_json_answer_is_neither_not_found_nor_exists(rid,
     rule = RULES["by_id"][rid]
     body = '{"message":"You must be logged in to see this profile","login":"fixtureowl","handle":"fixtureowl"}'
     r = site(rule, "fixtureowl", net_with(rule, status, body))
-    assert r["state"] == h.BLOCKED and r["error_code"] == "LOGIN_WALL", (rid, status, r["state"])
+    assert r["state"] == h.BLOCKED and r["error_code"] == "LOGIN_REQUIRED", (rid, status, r["state"])
+
+
+@pytest.mark.parametrize("rid,status,body", [
+    ("github", 200, '{"errors": ["you must be logged in"], "login": "fixtureowl"}'),
+    ("github", 404, '{"errors": ["you must be logged in"]}'),
+    ("github", 404, '{"detail": [{"msg": "You  MUST be\\nlogged in"}]}'),
+    ("github", 200, '{"login": "fixtureowl", "meta": {"notes": [{"text": "Authentication required"}]}}'),
+    ("codeberg", 404, '{"anything": {"deep": [["sign in to view"]]}}'),
+])
+def test_a_sign_in_message_under_any_key_or_inside_a_list_makes_a_json_answer_no_answer(rid, status, body):
+    rule = RULES["by_id"][rid]
+    r = site(rule, "fixtureowl", net_with(rule, status, body))
+    assert r["state"] == h.BLOCKED and r["error_code"] == "LOGIN_REQUIRED", (rid, status, r)
 
 
 @pytest.mark.parametrize("body", ["{}", "null", "[[]]", '{"a":[]}', '""', "0", "false"])
