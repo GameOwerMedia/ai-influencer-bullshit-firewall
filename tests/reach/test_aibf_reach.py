@@ -1732,6 +1732,27 @@ def test_text_inside_noscript_counts_as_visible_text_for_a_bot_check():
     assert check_envelope(mk(web_net(page_body=long_page("<noscript><p>Your browser has scripts turned off.</p></noscript>")))[0].web(PAGE))["status"] == "OK"
 
 
+def test_an_unclosed_title_is_cut_at_200_characters_and_does_not_swallow_the_body():
+    page = "<html><head><title>Report " + "word " * 80 + "<body><p>Please verify you are human to continue.</p><noscript>Checking your browser.</noscript></body></html>"
+    d = cr.html_to_text(page)
+    assert len(d["title"]) <= cr.UNCLOSED_TITLE_MAX and d["title"].startswith("Report word")
+    assert "verify you are human" in d["text"] and "Checking your browser" in d["noscript"]
+    closed = cr.html_to_text("<html><head><title>Hello</title></head><body><p>Body text.</p></body></html>")
+    assert closed["title"] == "Hello" and closed["text"] == "Body text."
+    deep = "<title>a" * 3000                                              # nothing makes this loop or recurse without end
+    assert len(cr.html_to_text(deep)["title"]) <= cr.UNCLOSED_TITLE_MAX
+
+
+def test_a_bot_check_sentence_behind_an_unclosed_title_is_a_bot_check_on_a_404_and_on_a_200():
+    unclosed = "<html><head><title>Report " + "word " * 80 + "<body><p>Please verify you are human to continue.</p></body></html>"
+    for st in (404, 410, 200):
+        res = mk(web_net(page_status=st, page_body=unclosed))[0].web(PAGE)
+        assert res["status"] == "PLATFORM_BLOCKED", (st, res["status"])
+    quiet = "<html><head><title>Report " + "word " * 80 + "<body><p>No such page exists here.</p></body></html>"
+    assert mk(web_net(page_status=404, page_body=quiet))[0].web(PAGE)["status"] == "NOT_FOUND"
+    assert mk(web_net(page_status=404, page_body="<html><head><title>Just a moment...</title></head><body></body></html>"))[0].web(PAGE)["status"] == "PLATFORM_BLOCKED"
+
+
 def test_a_script_file_name_or_markup_never_makes_a_404_or_any_other_error_page_a_bot_check():
     body = '<html><head><script src="/static/captcha.js"></script><link href="/px-captcha.css"></head><body><p>No such page</p></body></html>'
     for st, want in ((404, "NOT_FOUND"), (410, "NOT_FOUND"), (403, "PLATFORM_BLOCKED"), (503, "UPSTREAM_BROKEN")):

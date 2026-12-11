@@ -84,6 +84,8 @@ REDIRECT_STATUSES = (301, 302, 303, 307, 308)
 HOST_DELAY = 1.0
 COOLDOWN_SECONDS = 3600
 PARSE_BUDGET_SECONDS = 8.0
+MAX_UNCLOSED_TITLES = 20
+UNCLOSED_TITLE_MAX = 200         # characters kept of a <title> that is never closed; the rest of the document is read as the page
 SHORT_TEXT = 1500
 NO_TEXT_BELOW = 40
 FEED_MAX_ITEMS = 50
@@ -418,6 +420,35 @@ class _TextExtractor(HTMLParser):
         self._len += len(data)
 
 
+def _release_unclosed_title(ex: _TextExtractor, deadline: float) -> None:
+    """A <title> that is never closed holds the rest of the document as its text (the parser reads a title as plain text). Its title
+    is then cut at UNCLOSED_TITLE_MAX characters, and the rest is read as the markup it is, so a body sentence is never lost in
+    the title. A rest that opens another unclosed title is cut the same way, up to MAX_UNCLOSED_TITLES times."""
+    cur = ex
+    for _ in range(MAX_UNCLOSED_TITLES):
+        if not cur._in_title:
+            return
+        swallowed, cur._in_title = cur.title, False
+        rest = swallowed[UNCLOSED_TITLE_MAX:]
+        if cur is ex:
+            ex.title = swallowed[:UNCLOSED_TITLE_MAX]
+        if not rest.strip():
+            return
+        cur = _TextExtractor()
+        for i in range(0, len(rest), 32768):
+            cur.feed(rest[i:i + 32768])
+            if time.monotonic() > deadline:
+                raise _Budget()
+        try:
+            cur.close()
+        except Exception:  # noqa: BLE001 - a malformed tail never matters for text extraction
+            pass
+        ex.parts.extend(cur.parts)
+        ex.noscript.extend(cur.noscript[:max(0, 200 - len(ex.noscript))])
+        ex.has_password_input = ex.has_password_input or cur.has_password_input
+        ex.has_form = ex.has_form or cur.has_form
+
+
 def html_to_text(html: str, *, budget: float = PARSE_BUDGET_SECONDS) -> dict:
     """Readable text plus page metadata. Raises _Budget if the page takes too long to parse."""
     ex = _TextExtractor()
@@ -430,6 +461,8 @@ def html_to_text(html: str, *, budget: float = PARSE_BUDGET_SECONDS) -> dict:
         ex.close()
     except Exception:  # noqa: BLE001 - a malformed tail never matters for text extraction
         pass
+    if ex._in_title:
+        _release_unclosed_title(ex, deadline)
     raw = "".join(ex.parts)
     lines = [re.sub(r"[ \t ]+", " ", ln).strip() for ln in raw.split("\n")]
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
