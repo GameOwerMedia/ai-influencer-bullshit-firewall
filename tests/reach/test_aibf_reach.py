@@ -1644,7 +1644,7 @@ def test_the_reference_fetcher_resolves_a_host_once_for_the_third_party_check():
     assert f.host_problem("outside.example.com") is None
     assert f.host_problem("mixed.example.com")                       # any address that is not public is enough
     assert f.host_problem("10.1.2.3") and f.host_problem("93.184.216.34") is None
-    assert f.host_problem("gone.example.com") is None                # no address: not judged
+    assert f.host_problem("gone.example.com")                        # no address at all: the guard cannot say it is public, so it refuses
     assert seen.count("inside.example.com") == 1
     assert cr.Reach(f, env={}).host_problem is f.host_problem
 
@@ -1655,3 +1655,30 @@ def test_a_robots_txt_that_is_redirected_to_another_host_could_not_be_checked_wh
         net.add(PAGE, 200, fx_bytes("web_article.html"), {"content-type": "text/html"})
         res = check_envelope(mk(net)[0].web(PAGE))
         assert res["status"] == "ROBOTS_UNCHECKED" and PAGE not in net.urls() and res["content"] == [], answer
+
+
+def test_a_guard_that_cannot_decide_or_fails_does_not_let_a_url_go_to_the_archive():
+    class BadHost(Exception):
+        code = "BAD_INPUT"
+
+    def crashes(host):
+        raise RuntimeError("resolver crashed")
+
+    def incomplete(host):
+        return f"{host}: the name lookup could not be completed (TIMEOUT); it was not handed to a third party"
+
+    def bad_name(host):
+        raise BadHost("cannot be encoded")
+    for guard, status in ((crashes, "REFUSED_BY_GUARD"), (incomplete, "REFUSED_BY_GUARD"), (bad_name, "BAD_INPUT")):
+        net = FakeNet()
+        r, _ = mk(net, host_problem=guard)
+        res = check_envelope(r.archive_availability("https://intranet.example.com/page"))
+        assert res["status"] == status and net.calls == [], (guard.__name__, res["status"])
+
+
+def test_a_fetcher_that_calls_the_address_bad_input_gives_bad_input_not_a_broken_upstream():
+    class BadAddress(Exception):
+        code = "BAD_INPUT"
+    net = FakeNet().add("https://example.com/robots.txt", exc=BadAddress("x"))
+    res = check_envelope(mk(net)[0].web("https://example.com/page"))
+    assert res["status"] == "BAD_INPUT"

@@ -671,12 +671,15 @@ class Reach:
             tn = type(exc).__name__.lower()
             if code == "REFUSED_BY_GUARD" or "refus" in tn or "guard" in tn or "ssrf" in tn:
                 err = REFUSED_BY_GUARD
+            elif code == "BAD_INPUT":
+                err = BAD_INPUT                          # the fetcher says the address itself is not a usable URL
             elif code == "TIMEOUT" or "timeout" in tn or isinstance(exc, TimeoutError):
                 err = TIMEOUT
             else:
                 err = UPSTREAM_BROKEN
             att.update(outcome="error", error_code=err, elapsed_ms=round((self.clock() - t0) * 1000))
             run.fail(err, {REFUSED_BY_GUARD: "the address guard refused this destination",
+                           BAD_INPUT: "the address is not a usable http or https URL",
                            TIMEOUT: "the request timed out; this says nothing about the content",
                            UPSTREAM_BROKEN: "the request failed before any answer"}[err])
             return None
@@ -788,15 +791,19 @@ class Reach:
         return obj
 
     def _may_hand_over(self, run: _Run, url: str) -> bool:
-        """False (with REFUSED_BY_GUARD on the run) when the host of ``url`` resolves to an address that is not public: a refused
-        address is not handed to a service that would fetch it for us either."""
+        """False (with REFUSED_BY_GUARD on the run) when the host of ``url`` resolves to an address that is not public, or when that
+        could not be found out (the guard fails closed): a refused address is not handed to a service that would fetch it for us
+        either. A host name that cannot be encoded is BAD_INPUT."""
         if self.host_problem is None:
             return True
         host = _host(url)
         try:
             bad = self.host_problem(host)
-        except Exception:  # noqa: BLE001 - a lookup that fails is not an answer about the address
-            bad = None
+        except Exception as exc:  # noqa: BLE001 - a guard that cannot decide refuses
+            if getattr(exc, "code", None) == "BAD_INPUT":
+                run.fail(BAD_INPUT, f"the host name {host!r} cannot be encoded; it was not handed to a third party")
+                return False
+            bad = f"the address check failed ({type(exc).__name__})"
         if bad:
             run.fail(REFUSED_BY_GUARD, f"{host} does not resolve to a public address ({str(bad)[:120]}); it was not handed to a third party")
             return False
@@ -812,7 +819,7 @@ class Reach:
             robots = f"{origin}/robots.txt"
             resp = self._get(run, robots, backend="robots", limit=MAX_ROBOTS_BYTES, accept_404=True)
             if resp is None:
-                if run.status == REFUSED_BY_GUARD or run.status == RATE_LIMITED:
+                if run.status in (REFUSED_BY_GUARD, RATE_LIMITED, BAD_INPUT):
                     return False                   # a refusal is never read as "allowed"
                 answered = run.attempts[-1].get("http_status") if run.attempts else None
                 if run.attempts and run.attempts[-1].get("off_host"):

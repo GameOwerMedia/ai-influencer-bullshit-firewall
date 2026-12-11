@@ -48,7 +48,7 @@ import zlib
 from pathlib import Path
 from dataclasses import dataclass, field
 
-__all__ = ["FetchError", "Refused", "Response", "make_fetcher", "address_problem", "url_problem"]
+__all__ = ["FetchError", "Refused", "BadUrl", "Response", "make_fetcher", "address_problem", "url_problem"]
 
 DEFAULT_TIMEOUT = 20.0
 DEFAULT_MAX_BYTES = 2_000_000
@@ -59,13 +59,17 @@ MAX_LOOKUPS_IN_FLIGHT = 8        # name lookups that may be waiting at once (a l
 _LOOKUPS = threading.BoundedSemaphore(MAX_LOOKUPS_IN_FLIGHT)
 CHUNK = 65536
 ALLOWED_METHODS = ("GET", "HEAD")
+_DESTINATION_REASONS = ("non-public ", "port ")   # the url_problem texts about where a URL points; every other text is about its syntax
 DEFAULT_USER_AGENT = "aibf-netfetch (read-only fetcher of public pages; AIBF, ai-influencer-bullshit-firewall)"
 DROPPED_HEADERS = ("cookie", "authorization", "proxy-authorization", "host", "content-length")
 
 
 
 class FetchError(Exception):
-    """A transport failure. ``code`` is one of TIMEOUT, DNS, CONNECT, TLS, TOO_MANY_REDIRECTS, BAD_RESPONSE."""
+    """A transport failure. ``code`` is one of TIMEOUT, DNS, CONNECT, TLS, TOO_MANY_REDIRECTS, BAD_RESPONSE, BAD_INPUT.
+    ``nxdomain`` is True only for a DNS answer that says the name does not exist (not for a timeout or a temporary failure)."""
+
+    nxdomain = False
 
     def __init__(self, message: str, code: str = "CONNECT"):
         super().__init__(message)
@@ -77,6 +81,14 @@ class Refused(FetchError):
 
     def __init__(self, message: str):
         super().__init__(message, "REFUSED_BY_GUARD")
+
+
+class BadUrl(FetchError):
+    """The address is not a usable http or https URL (syntax, scheme, credentials, a host name that cannot be encoded). The caller's
+    input is wrong; it is not a refusal of a destination."""
+
+    def __init__(self, message: str):
+        super().__init__(message, "BAD_INPUT")
 
 
 @dataclass
@@ -112,13 +124,25 @@ def url_problem(url: str) -> str | None:
     return _safety().url_syntax_problem(url)
 
 
+def _ascii_host(host: str) -> str:
+    """The IDNA form of a host name; a name that cannot be encoded is a bad URL."""
+    if host.isascii():
+        return host
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError:
+        raise BadUrl("the host name cannot be encoded") from None
+
+
 def _resolve(host: str, port: int) -> list[str]:
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
-        raise FetchError(f"DNS failure for {host}: {exc}", "DNS") from None
+        err = FetchError(f"DNS failure for {host}: {exc}", "DNS")
+        err.nxdomain = exc.errno == socket.EAI_NONAME          # only "this name does not exist"; a temporary failure is not that
+        raise err from None
     except UnicodeError:
-        raise FetchError("host name cannot be encoded", "DNS") from None
+        raise BadUrl("the host name cannot be encoded") from None
     out: list[str] = []
     for info in infos:
         addr = info[4][0]
@@ -175,8 +199,12 @@ def _open(scheme: str, host: str, ip: str, port: int, timeout: float):
 def _arm(conn, seconds: float):
     """A timer that cuts the connection when the overall deadline is reached. The socket timeouts bound each single read, but a
     peer that sends one byte just inside them keeps the status line or the headers coming for as long as it likes; closing the
-    socket from here ends that read at the deadline whatever the peer does."""
+    socket from here ends that read at the deadline whatever the peer does. ``timer.fired`` tells the reader afterwards that the
+    end of the data it saw was this cut and not the peer's."""
+    fired = threading.Event()
+
     def fire():
+        fired.set()
         sock = getattr(conn, "sock", None)
         if sock is None:
             return
@@ -187,6 +215,7 @@ def _arm(conn, seconds: float):
                 pass
     t = threading.Timer(max(0.001, seconds), fire)
     t.daemon = True
+    t.fired = fired
     t.start()
     return t
 
@@ -206,8 +235,9 @@ def _decode_body(raw: bytes, encoding: str, max_bytes: int) -> tuple[bytes, bool
     raise FetchError(f"unsupported content-encoding {enc!r}", "BAD_RESPONSE")
 
 
-def _read_body(resp, conn, max_bytes: int, deadline_at: float, clock, timeout: float, host: str) -> bytes:
-    """Read at most max_bytes + 1 bytes, one socket read at a time, each limited by what is left of the overall deadline."""
+def _read_body(resp, conn, max_bytes: int, deadline_at: float, clock, timeout: float, host: str, timer=None) -> bytes:
+    """Read at most max_bytes + 1 bytes, one socket read at a time, each limited by what is left of the overall deadline. An end of
+    data that the deadline cut (the timer closed the socket) is a timeout, never a complete body."""
     step = getattr(resp, "read1", None) or resp.read
     chunks, total = [], 0
     while total <= max_bytes:
@@ -222,6 +252,8 @@ def _read_body(resp, conn, max_bytes: int, deadline_at: float, clock, timeout: f
                 pass
         chunk = step(min(CHUNK, max_bytes + 1 - total))
         if not chunk:
+            if timer is not None and timer.fired.is_set():
+                raise FetchError(f"overall deadline reached while reading {host}", "TIMEOUT")
             break
         chunks.append(chunk)
         total += len(chunk)
@@ -257,9 +289,9 @@ def make_fetcher(*, timeout: float = DEFAULT_TIMEOUT, max_bytes: int = DEFAULT_M
                 raise FetchError("overall deadline reached before the next request", "TIMEOUT")
             why = url_problem(current)
             if why:
-                raise Refused(why)
+                raise (Refused if why.startswith(_DESTINATION_REASONS) else BadUrl)(why)
             p = urllib.parse.urlsplit(current)
-            host = p.hostname.encode("idna").decode("ascii") if not p.hostname.isascii() else p.hostname
+            host = _ascii_host(p.hostname)
             port = p.port or (443 if p.scheme == "https" else 80)
             try:                                  # an IP literal is judged as written, without asking DNS
                 addrs = [str(ipaddress.ip_address(host))]
@@ -311,14 +343,15 @@ def make_fetcher(*, timeout: float = DEFAULT_TIMEOUT, max_bytes: int = DEFAULT_M
                 if follow_redirects and status in (301, 302, 303, 307, 308) and rh.get("location"):
                     try:
                         nxt = urllib.parse.urljoin(current, rh["location"])
+                        nxt_scheme = urllib.parse.urlsplit(nxt).scheme.lower()
                     except ValueError:
-                        raise FetchError("the redirect target is not a valid URL", "BAD_RESPONSE") from None
-                    if p.scheme == "https" and urllib.parse.urlsplit(nxt).scheme.lower() == "http":
+                        raise BadUrl("the redirect target is not a valid URL") from None
+                    if p.scheme.lower() == "https" and nxt_scheme == "http":
                         raise Refused("refusing https-to-http redirect downgrade")
                     chain.append(current)
                     current = nxt
                     continue
-                raw = b"" if method == "HEAD" else _read_body(resp, conn, max_bytes, deadline_at, clock, timeout, host)
+                raw = b"" if method == "HEAD" else _read_body(resp, conn, max_bytes, deadline_at, clock, timeout, host, timer)
             except FetchError:
                 raise                                 # a refusal (for example the https-to-http downgrade) keeps its type and message
             except socket.timeout:
@@ -340,14 +373,29 @@ def make_fetcher(*, timeout: float = DEFAULT_TIMEOUT, max_bytes: int = DEFAULT_M
     def host_problem(host: str) -> str | None:
         """Why a host must not be handed to a third party that would fetch it for us (an archive, a reading proxy): its name is
         resolved here once, with the same lookup, limits and address policy as a request, and any address that is not public is a
-        reason. A name that does not resolve is not judged (the page may be gone, which is what an archive is for)."""
+        reason. The guard fails closed: a lookup that could not be completed (a timeout, the cap on waiting lookups, a temporary
+        failure, no address at all) is a reason too. The one exception is a definite "this name does not exist" (the page may be
+        gone, which is what an archive is for): that is not judged here, and it is never fetched directly. A host name that cannot
+        be encoded raises BadUrl (the input is malformed)."""
         try:
             addrs = [str(ipaddress.ip_address(host))]
         except ValueError:
             try:
-                addrs = _resolve_within(resolve, host, 443, deadline_default)
-            except FetchError:
-                return None
+                addrs = _resolve_within(resolve, _ascii_host(host), 443, deadline_default)
+            except BadUrl:
+                raise
+            except socket.gaierror as exc:               # an injected resolver may raise the raw error
+                if exc.errno == socket.EAI_NONAME:
+                    return None
+                return f"{host}: the name lookup failed ({exc}); it was not handed to a third party"
+            except FetchError as exc:
+                if exc.nxdomain:
+                    return None
+                return f"{host}: the name lookup could not be completed ({exc.code}: {str(exc)[:80]}); it was not handed to a third party"
+            except Exception as exc:                     # noqa: BLE001 - a guard that cannot decide refuses
+                return f"{host}: the name lookup failed ({type(exc).__name__}); it was not handed to a third party"
+        if not addrs:
+            return f"{host}: the name lookup returned no address; it was not handed to a third party"
         for a in addrs:
             bad = address_problem(a)
             if bad:

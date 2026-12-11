@@ -127,12 +127,35 @@ def test_redirect_to_a_private_address_is_refused_at_the_hop():
 
 
 @pytest.mark.parametrize("location", ["http://127.0.0.1/", "http://[::1]/", "http://2130706433/", "http://0x7f.1/", "http://017700000001/", "http://localhost:80/",
-                                      "file:///etc/passwd", "ftp://example.com/x", "http://u:p@example.com/", "http://example.com:6379/"])
+                                      "http://example.com:6379/"])
 def test_redirect_targets_are_checked(location):
     hosts = {"127.0.0.1": ["127.0.0.1"], "2130706433": ["127.0.0.1"], "0x7f.1": ["127.0.0.1"], "017700000001": ["127.0.0.1"], "localhost": ["127.0.0.1"]}
     f, log = fetcher([FakeResponse(301, [("Location", location)], b""), FakeResponse(200, [], b"leak")], hosts=hosts)
     with pytest.raises(nf.Refused):
         f("https://example.com/", "GET", {})
+    assert len(log) == 1
+
+
+@pytest.mark.parametrize("location", ["file:///etc/passwd", "ftp://example.com/x", "FTP://example.com/x", "https://u:p@example.com/", "http://["])
+def test_a_redirect_to_an_unsupported_scheme_or_credentials_or_a_malformed_address_is_bad_input_not_a_guard_refusal(location):
+    f, log = fetcher([FakeResponse(301, [("Location", location)], b""), FakeResponse(200, [], b"leak")])
+    with pytest.raises(nf.BadUrl) as e:
+        f("https://example.com/", "GET", {})
+    assert e.value.code == "BAD_INPUT" and not isinstance(e.value, nf.Refused) and len(log) == 1
+
+
+def test_a_start_address_with_a_host_name_that_cannot_be_encoded_is_bad_input_not_a_crash():
+    f, log = fetcher([FakeResponse(200, [], b"x")])
+    for url in ("https://" + "ż" * 70 + ".example.com/", "https://a..ż.example.com/"):
+        with pytest.raises(nf.BadUrl):
+            f(url, "GET", {})
+    assert log == []
+
+
+def test_the_scheme_of_a_redirect_is_compared_case_insensitively_for_the_downgrade():
+    f, log = fetcher([FakeResponse(302, [("Location", "HTTP://example.com/x")], b""), FakeResponse(200, [], b"forged")])
+    with pytest.raises(nf.Refused):
+        f("HTTPS://example.com/x", "GET", {})
     assert len(log) == 1
 
 
@@ -415,12 +438,12 @@ def test_a_peer_that_drips_its_answer_one_byte_at_a_time_is_cut_at_the_deadline(
     assert e.value.code == "TIMEOUT" and took < 3, (e.value.code, took)
 
 
-def test_a_redirect_to_an_address_that_is_not_a_url_is_a_bad_response_not_a_crash():
+def test_a_redirect_to_an_address_that_is_not_a_url_is_bad_input_not_a_crash():
     clk = _Tick()
     f, _ = _slow_fetcher(clk, [FakeResponse(302, [("Location", "http://[")], b"")], step=0, hosts=["93.184.216.34"], deadline=60)
     with pytest.raises(nf.FetchError) as e:
         f("https://example.com/a", "GET", {})
-    assert e.value.code == "BAD_RESPONSE"
+    assert e.value.code == "BAD_INPUT"
 
 
 def test_a_lookup_error_keeps_its_type_through_the_time_limit():
@@ -442,3 +465,124 @@ def test_the_nofollow_sibling_returns_a_redirect_answer_and_keeps_every_guard():
     assert log == []
     with pytest.raises(nf.Refused):
         f.nofollow("https://example.com/", "POST", {})
+
+
+# ------------------------------------------------------------------------------------------------ the guard for a third party fails closed
+
+def _guard(resolver, **kw):
+    return nf.make_fetcher(resolver=resolver, **kw).host_problem
+
+
+def test_a_name_lookup_that_did_not_finish_is_a_refusal_not_permission():
+    import threading
+    gate = threading.Event()
+
+    def stuck(host, port):
+        gate.wait(10)
+        return ["10.0.0.5"]
+    try:
+        why = _guard(stuck, deadline=0.2)("intranet.example.com")
+        assert why and "intranet.example.com" in why and "TIMEOUT" in why
+    finally:
+        gate.set()
+
+
+def test_a_full_set_of_waiting_lookups_is_a_refusal_not_permission():
+    import threading
+    import time
+    gate = threading.Event()
+    guard = _guard(lambda h, p: (gate.wait(20), ["10.0.0.5"])[1], deadline=0.05)
+    try:
+        answers = [guard(f"host{n}.example.com") for n in range(nf.MAX_LOOKUPS_IN_FLIGHT + 3)]
+        assert all(answers), answers
+        assert "waiting" in answers[-1]
+    finally:
+        gate.set()
+        for _ in range(100):
+            if nf._LOOKUPS._value == nf.MAX_LOOKUPS_IN_FLIGHT:
+                break
+            time.sleep(0.05)
+
+
+def test_a_temporary_lookup_failure_an_empty_answer_and_an_error_are_refusals():
+    def servfail(host, port):
+        raise socket.gaierror(socket.EAI_AGAIN, "temporary failure")
+
+    def other_code(host, port):
+        raise nf.FetchError("odd", "DNS")
+
+    def broken(host, port):
+        raise RuntimeError("resolver crashed")
+    for resolver in (servfail, other_code, broken, lambda h, p: []):
+        why = _guard(resolver)("gone.example.com")
+        assert why and "gone.example.com" in why, resolver
+
+
+def test_only_a_name_that_does_not_exist_is_left_to_the_archive():
+    def nxdomain(host, port):
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+    assert _guard(nxdomain)("gone.example.com") is None
+    err = nf.FetchError("DNS failure", "DNS")
+    err.nxdomain = True
+    assert _guard(lambda h, p: (_ for _ in ()).throw(err))("gone.example.com") is None
+
+
+def test_the_reference_resolver_marks_only_a_missing_name_as_nxdomain(monkeypatch):
+    def fake(host, port, type=0):
+        raise socket.gaierror(code, "x")
+    monkeypatch.setattr(nf.socket, "getaddrinfo", fake)
+    code = socket.EAI_NONAME
+    with pytest.raises(nf.FetchError) as e:
+        nf._resolve("a.example.com", 443)
+    assert e.value.nxdomain is True and e.value.code == "DNS"
+    code = socket.EAI_AGAIN
+    with pytest.raises(nf.FetchError) as e:
+        nf._resolve("a.example.com", 443)
+    assert e.value.nxdomain is False
+
+
+def test_a_host_name_that_cannot_be_encoded_is_bad_input_in_the_guard():
+    with pytest.raises(nf.BadUrl):
+        _guard(lambda h, p: ["93.184.216.34"])("a..ż.example.com")
+
+
+# ------------------------------------------------------------------------------------------------ a body cut by the deadline is not complete
+
+def test_a_close_delimited_body_cut_by_the_deadline_is_a_timeout_not_a_page():
+    """No length, no chunking: the end of the data is the end of the connection, so the cut at the deadline looks like a clean end."""
+    import http.client
+    import threading
+    import time
+    stop = threading.Event()
+
+    def drip(sock):
+        try:
+            sock.recv(4096)
+            sock.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nA fine start of an article. ")
+            while not stop.is_set():
+                sock.sendall(b"x")
+                time.sleep(0.05)
+        except OSError:
+            pass
+        finally:
+            sock.close()
+
+    def opener(scheme, host, ip, port, timeout):
+        a, b = socket.socketpair()
+        threading.Thread(target=drip, args=(b,), daemon=True).start()
+        conn = http.client.HTTPConnection(host, port, timeout=timeout)
+
+        def connect():
+            a.settimeout(5)
+            conn.sock = a
+        conn.connect = connect
+        return conn
+    f = nf.make_fetcher(resolver=lambda h, p: ["93.184.216.34"], opener=opener, deadline=0.6, timeout=5)
+    t0 = time.monotonic()
+    try:
+        with pytest.raises(nf.FetchError) as e:
+            f("https://example.com/", "GET", {})
+        took = time.monotonic() - t0
+    finally:
+        stop.set()
+    assert e.value.code == "TIMEOUT" and took < 3, (e.value.code, took)
