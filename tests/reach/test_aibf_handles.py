@@ -1087,6 +1087,26 @@ def test_a_second_predicate_cannot_stand_in_for_the_name_comparison(extra):
     assert same["state"] == h.EXISTS, same
 
 
+@pytest.mark.parametrize("marker", [
+    {"type": "json_field", "path": "login", "exists": True, "equals": "{name}"},
+    {"type": "json_field", "path": "login", "non_empty": True, "contains": "{name}"},
+    {"type": "json_field", "path": "login", "non_empty": True, "exists": True, "equals_name": True},
+    {"all_of": [{"type": "json_field", "path": "id", "exists": True}, {"type": "json_field", "path": "login", "equals": "{name}"}]},
+    {"any_of": [{"type": "json_field", "path": "login", "exists": True, "equals": "{name}"}, {"type": "json_field", "path": "handle", "equals_name": True}]},
+])
+def test_a_marker_that_names_a_comparison_with_the_name_needs_it_whatever_else_it_states(marker):
+    """The comparison with the queried name is judged first and its failure ends the marker; a second predicate (a field that
+    exists, is not empty, holds a fixed phrase) cannot make the record of another account a match."""
+    rule = copy.deepcopy(RULES["by_id"]["github"])
+    rule["presence"]["marker"] = marker
+    assert h.validate_rule(rule) == []
+    other = site(rule, "alice", net_with(rule, 200, '{"id":1,"login":"bob","handle":"bob"}', name="alice"))
+    assert other["state"] == h.UNKNOWN, other
+    for body in ('{"id":1,"login":"alice","handle":"alice"}', '{"id":1,"login":"Alice","handle":"alice"}'):
+        assert site(rule, "alice", net_with(rule, 200, body, name="alice"))["state"] == h.EXISTS, body
+    assert site(rule, "alice", net_with(rule, 200, '{"id":1,"login":["alice"],"handle":null}', name="alice"))["state"] == h.UNKNOWN
+
+
 def test_a_list_value_is_not_the_name_even_when_it_is_not_empty():
     rule = copy.deepcopy(RULES["by_id"]["github"])
     rule["presence"]["marker"] = {"type": "json_field", "path": "login", "equals_name": True, "non_empty": True}

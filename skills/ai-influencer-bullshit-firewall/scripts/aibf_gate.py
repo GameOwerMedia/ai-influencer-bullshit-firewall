@@ -1104,7 +1104,32 @@ def _best_date(meta: dict) -> str:
     return pub if pub and pub != "unknown" else "unknown"
 
 
-_WRAPPERS = " \"'()[]{}<>\u00ab\u00bb\u2039\u203a"      # quotes and brackets around a sentence (the text is normalised first, so curly ones are plain)
+_WRAPPERS = " \"'()[]{}<>\u00ab\u00bb\u2039\u203a\u201c\u201d\u2018\u2019\u300c\u300d\u300e\u300f"      # quotes and brackets around a sentence (the text is normalised first, so curly ones are plain)
+_CLOSERS = " \"')]}\u00bb\u201d\u2019\u300d\u300f"      # what may follow the last character of a sentence: closing quotes and brackets of every kind
+_QUOTE_CLOSERS = "\"'\u00bb\u201d\u2019\u300d\u300f"
+_QUOTE_OPENERS = "\"'\u00ab\u201c\u2018\u300c\u300e"
+_QUOTE_MARKS = "\"\u00ab\u00bb\u201c\u201d\u300c\u300d\u300e\u300f"
+
+
+def is_own_question(text: str) -> bool:
+    """True when the sentence's own last character is a question mark: after the closing quotes and brackets that follow it are
+    set aside, the last character is "?", and that mark does not sit inside a quotation the sentence reports ("Smith said
+    "why?"" is a statement about Smith). A question mark inside a quotation counts only when the quotation is the whole sentence
+    (it opens at the start and nothing else is quoted inside it). When unsure it is not a question."""
+    s = text.rstrip()
+    core = s.rstrip(_CLOSERS)
+    if not core.endswith("?"):
+        return False
+    quote_closers = [c for c in s[len(core):] if c in _QUOTE_CLOSERS]
+    if not quote_closers:
+        return True
+    lead = s[:len(s) - len(s.lstrip(_WRAPPERS))]
+    if sum(1 for c in lead if c in _QUOTE_OPENERS) < len(quote_closers):
+        return False                                          # the quotation opens after the sentence began: it is reported
+    inside = core[len(lead):]
+    if any(c in _QUOTE_MARKS for c in inside):
+        return False
+    return not re.search(r"(?<![^\W\d_])'|'(?![^\W\d_])", inside)      # a single quote inside that is not an apostrophe between letters
 
 
 def evaluate_sentence(ctx: Context, unit: dict, idx: int, lang: str, strict_untagged: bool, fresh_policy: str,
@@ -1132,7 +1157,7 @@ def evaluate_sentence(ctx: Context, unit: dict, idx: int, lang: str, strict_unta
         return dict(res, label="NON-FACTUAL", reason=f"tagged {tag}", checked=False)
     if tag and has_digit_anchor:
         res["flags"].append(f"tag {tag} ignored: the sentence contains a number or a date")
-    if clean.rstrip().endswith("?") and not has_digit_anchor and not cites:
+    if is_own_question(clean) and not has_digit_anchor and not has_name and not cites:       # a name, a number or a date is a claim even in a question
         return dict(res, label="NON-FACTUAL", reason="question", checked=False)
     factual = bool(cites or bad or has_digit_anchor or has_name or strict_untagged)
     if not factual:

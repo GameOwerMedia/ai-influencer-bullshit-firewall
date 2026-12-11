@@ -258,6 +258,39 @@ def test_short_declarative_sentences_stay_non_factual_by_default_and_are_unsuppo
     assert strict["[opinion] Prices rose."]["reason"] == "tagged opinion"
 
 
+def test_a_question_is_only_a_sentence_whose_own_last_character_is_a_question_mark(run):
+    own = ["Why did the ferry stop?", "(Why did the ferry stop?)", "\"Why did the ferry stop?\"", "[Why did the ferry stop?]"]
+    reported = ["He said \"why did the ferry stop?\"", "The clerk wrote 'why did the ferry stop?'", "She asked \"who is there?\" and \"why?\"",
+                "The ferry stopped, he said, \"why?\""]
+    for strict in (False, True):
+        rows = by_text(G.run_gate(run, report(CITED, *own, *reported), "mark", strict_untagged=strict))
+        for s in own:
+            assert rows[s]["label"] == "NON-FACTUAL" and rows[s]["reason"] == "question", (strict, s, rows[s]["reason"])
+        for s in reported:
+            assert rows[s]["reason"] != "question", (strict, s)
+    strict = by_text(G.run_gate(run, report(CITED, *reported), "mark", strict_untagged=True))
+    for s in reported:
+        assert strict[s]["label"] == "UNSUPPORTED" and strict[s]["gate"] == "G2", (s, strict[s])
+
+
+def test_a_question_with_a_name_a_number_or_a_date_is_a_claim_and_not_exempt(run):
+    asked = ["Did Mayor Smith resign?", "Why did 40 ferries stop?", "Was the pier closed on 3 March 2024?", "Did the Harbour Bridge collapse?"]
+    rows = by_text(G.run_gate(run, report(CITED, *asked), "mark"))
+    for s in asked:
+        assert rows[s]["label"] == "UNSUPPORTED" and rows[s]["gate"] == "G2" and rows[s]["reason"] != "question", (s, rows[s])
+    assert by_text(G.run_gate(run, report(CITED, "Why did the ferry stop?"), "mark"))["Why did the ferry stop?"]["reason"] == "question"
+
+
+def test_quotes_and_brackets_of_every_kind_are_stripped_before_the_words_are_counted_under_strict(run):
+    sents = ["\u300cIt failed.\u300d", "\u300eIt failed.\u300f", "{It failed.}", "(\"It failed.\")", "[\u201cPrices rose.\u201d]"]
+    strict = by_text(G.run_gate(run, report(CITED, *sents), "mark", strict_untagged=True))
+    for s in sents:
+        assert strict[s]["label"] == "UNSUPPORTED" and strict[s]["checked"] is True, (s, strict[s]["label"], strict[s]["reason"])
+    plain = by_text(G.run_gate(run, report(CITED, *sents), "mark"))
+    for s in sents:
+        assert plain[s]["reason"] == "too short to be a claim", (s, plain[s]["reason"])
+
+
 def test_a_short_sentence_in_quotes_or_brackets_is_counted_by_what_is_inside_under_strict(run):
     sents = ['"It failed."', "(It failed.)", "\u201cPrices rose.\u201d", "[Inflation fell.]", 'He said "It failed."']
     strict = by_text(G.run_gate(run, report(CITED, *sents), "mark", strict_untagged=True))

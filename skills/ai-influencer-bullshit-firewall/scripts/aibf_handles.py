@@ -516,6 +516,24 @@ def _same_account(found: str, wanted: str, sig: dict) -> bool:
     return found == wanted if sig.get("case_sensitive") else found.casefold() == wanted.casefold()
 
 
+def _name_comparison_fails(sig: dict, v, name: str) -> bool:
+    """True when a marker states a comparison with the queried name (equals_name, or equals / contains whose value holds {name})
+    and the field does not satisfy it. It is judged first, before any other predicate of the marker (exists, non_empty, a fixed
+    contains): the marker is then no match, and no other predicate can stand in for it."""
+    named = sig.get("equals_name") or any(isinstance(sig.get(k), str) and "{name}" in sig[k] for k in ("equals", "contains"))
+    if not named:
+        return False
+    if not isinstance(v, str):
+        return True
+    if sig.get("equals_name") and not _same_account(v, name, sig):
+        return True
+    if isinstance(sig.get("equals"), str) and "{name}" in sig["equals"] and not _same_account(v, _fill(sig["equals"], name), sig):
+        return True
+    if isinstance(sig.get("contains"), str) and "{name}" in sig["contains"] and not re.search(re.escape(_fill(sig["contains"], name)), v, re.I):
+        return True
+    return False
+
+
 def _signal_match(sig: dict, ctx: _Ctx) -> str | None:
     """The exact short slice of the response that satisfied a signal, or None when it did not."""
     ws = sig.get("when_status")
@@ -546,6 +564,8 @@ def _signal_match(sig: dict, ctx: _Ctx) -> str | None:
     # every predicate the signal states must hold (a conjunction): a field that merely exists never stands for a field
     # that also has to be the queried name
     v = _jget(j, sig["path"])
+    if _name_comparison_fails(sig, v, ctx.name):
+        return None
     found: list[str] = []
     if sig.get("exists"):
         if v is _MISSING:
