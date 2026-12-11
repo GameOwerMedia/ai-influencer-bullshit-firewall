@@ -223,18 +223,21 @@ def _long_robots(tail: str) -> bytes:
     return (head + "#" * pad + "\n" + tail + "ecret-area\nDisallow: /later\n").encode()
 
 
-def test_robots_txt_is_read_up_to_512000_bytes_and_a_cut_rule_is_dropped():
-    body = _long_robots("Disallow: /s")         # the cut falls after "Disallow: /s"; kept, it would forbid everything under /s
+def test_a_robots_txt_that_was_cut_at_the_limit_is_not_guessed_at():
+    """The rules of a cut file are unknown: nothing is fetched, whatever the visible part says, and nothing is remembered."""
+    body = _long_robots("Disallow: /s")         # the cut falls after "Disallow: /s"
     assert len(body) > 512_000
-    for path, ok in (("/private/x", False), ("/secret-area", True), ("/later", True), ("/open", True)):
+    for path in ("/private/x", "/secret-area", "/later", "/open"):
         page = f"https://news.example.com{path}"
         net = FakeNet().add(ROBOTS, 200, body).add(page, 200, fx_bytes("web_article.html"), {"content-type": "text/html"})
-        res = mk(net)[0].web(page)
-        assert (res["status"] == "OK") is ok, (path, res["status"])
-    # a long file whose rules all lie inside the first 512000 bytes is read in full
+        res = check_envelope(mk(net)[0].web(page))
+        assert res["status"] == "ROBOTS_UNCHECKED" and page not in net.urls() and res["content"] == [], (path, res["status"])
+    # a long file whose rules all lie inside the limit is read in full
     small = ("User-agent: *\nDisallow: /private/\n" + "#" * 450_000 + "\n").encode()
     net = FakeNet().add(ROBOTS, 200, small).add("https://news.example.com/private/x", 200, "x")
     assert mk(net)[0].web("https://news.example.com/private/x")["status"] == "DISALLOWED_BY_ROBOTS"
+    net = FakeNet().add(ROBOTS, 200, small).add(PAGE, 200, fx_bytes("web_article.html"), {"content-type": "text/html"})
+    assert mk(net)[0].web(PAGE)["status"] == "OK"
 
 
 def test_a_guard_refusal_at_the_robots_step_refuses_the_whole_read():
@@ -1682,3 +1685,61 @@ def test_a_fetcher_that_calls_the_address_bad_input_gives_bad_input_not_a_broken
     net = FakeNet().add("https://example.com/robots.txt", exc=BadAddress("x"))
     res = check_envelope(mk(net)[0].web("https://example.com/page"))
     assert res["status"] == "BAD_INPUT"
+
+
+# =============================================================================================== block pages are judged by what a visitor reads
+
+def test_a_bot_check_phrase_in_the_title_of_a_very_long_page_is_still_a_bot_check():
+    page = ("<html><head><title>Verify you are human</title></head><body><p>" + "filler words of an ordinary page " * 4000 + "</p></body></html>")
+    assert len(cr.html_to_text(page)["text"]) > 80_000
+    res = check_envelope(mk(web_net(page_body=page))[0].web(PAGE))
+    assert res["status"] == "PLATFORM_BLOCKED" and res["content"] == []
+
+
+def test_text_inside_noscript_counts_as_visible_text_for_a_bot_check():
+    page = "<html><head><title>x</title></head><body><noscript><p>Checking your browser before accessing the site. Please enable cookies.</p></noscript></body></html>"
+    assert mk(web_net(page_body=page))[0].web(PAGE)["status"] == "PLATFORM_BLOCKED"
+    long_ns = long_page("<noscript><p>Please verify you are human to continue.</p></noscript>")
+    assert mk(web_net(page_body=long_ns))[0].web(PAGE)["status"] == "PLATFORM_BLOCKED"
+    assert check_envelope(mk(web_net(page_body=long_page("<noscript><p>Your browser has scripts turned off.</p></noscript>")))[0].web(PAGE))["status"] == "OK"
+
+
+def test_a_script_file_name_or_markup_never_makes_a_404_or_any_other_error_page_a_bot_check():
+    body = '<html><head><script src="/static/captcha.js"></script><link href="/px-captcha.css"></head><body><p>No such page</p></body></html>'
+    for st, want in ((404, "NOT_FOUND"), (410, "NOT_FOUND"), (403, "PLATFORM_BLOCKED"), (503, "UPSTREAM_BROKEN")):
+        res = mk(web_net(page_status=st, page_body=body))[0].web(PAGE)
+        assert res["status"] == want and "bot challenge" not in str(res["error"]["message"]), (st, res["status"])
+    prose = "<html><body><p>The page you asked for is gone. Access denied pages and a captcha are not what this is.</p></body></html>"
+    assert mk(web_net(page_status=404, page_body=prose))[0].web(PAGE)["status"] == "NOT_FOUND"
+
+
+def test_a_child_that_writes_one_byte_too_many_on_either_pipe_and_exits_at_once_is_not_a_success(monkeypatch):
+    monkeypatch.setattr(cr, "YTDLP_MAX_OUT", 2_000)
+    monkeypatch.setattr(cr, "YTDLP_MAX_ERR", 2_000)
+    for pipe, cap in (("stdout", 2_000), ("stderr", 2_000)):
+        rc, out, err = cr._default_runner(_child(f"import sys\nsys.{pipe}.write('x' * {cap + 1})\nsys.{pipe}.flush()\n"), dict(os.environ), os.getcwd(), 60)
+        assert rc != 0 and cr.OUTPUT_LIMIT_MARK.encode() in err, (pipe, rc)
+        rc, out, err = cr._default_runner(_child(f"import sys\nsys.{pipe}.write('x' * {cap})\nsys.{pipe}.flush()\n"), dict(os.environ), os.getcwd(), 60)
+        assert rc == 0 and cr.OUTPUT_LIMIT_MARK.encode() not in err, (pipe, rc)
+
+
+def test_a_third_party_read_after_a_direct_fetch_that_used_its_whole_deadline_gets_its_own_time():
+    page = "https://news.example.com/app"
+    clk = Clock()
+    seen = []
+
+    def jina(url, method="GET", headers=None, deadline=None):
+        seen.append(deadline)
+        return Resp(200, "Title: App\n\nMarkdown Content:\n" + "A readable sentence about the harbour. " * 20, {"content-type": "text/plain"}, url)
+
+    def direct(url, method="GET", headers=None, deadline=None):
+        if url.endswith("/robots.txt"):
+            return Resp(404, "", {}, url)
+        if "r.jina.ai" in url:
+            return jina(url, method, headers, deadline)
+        clk.t += cr.PAGE_DEADLINE - 1
+        return Resp(500, "broken", {}, url)
+    r = cr.Reach(direct, now=now, clock=clk, sleep=clk.sleep, env={}, allow_third_party=("jina",))
+    res = check_envelope(r.web(page, third_party="jina"))
+    assert res["status"] == "OK" and res["third_party"] is not None, res["status"]
+    assert seen and (seen[0] is None or seen[0] > 10)

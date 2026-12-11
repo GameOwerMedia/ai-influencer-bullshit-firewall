@@ -337,6 +337,8 @@ class _TextExtractor(HTMLParser):
         self.has_password_input = False
         self.has_form = False
         self._skip = 0
+        self._noscript = 0           # depth of <noscript>: its text is what a visitor without scripts reads
+        self.noscript: list[str] = []
         self._in_title = False
         self._in_head = False
         self._ld: list[str] | None = None
@@ -371,6 +373,8 @@ class _TextExtractor(HTMLParser):
             self._ld = []
         if tag in _SKIP_TAGS:
             self._skip += 1
+            if tag == "noscript":
+                self._noscript += 1
         elif tag in _BLOCK_TAGS and not self._in_head:
             self.parts.append("\n")
 
@@ -384,6 +388,8 @@ class _TextExtractor(HTMLParser):
             self._ld = None
         if tag in _SKIP_TAGS:
             self._skip = max(0, self._skip - 1)
+            if tag == "noscript":
+                self._noscript = max(0, self._noscript - 1)
         elif tag in _BLOCK_TAGS and not self._in_head:
             self.parts.append("\n")
 
@@ -394,6 +400,8 @@ class _TextExtractor(HTMLParser):
         if self._in_title:
             self.title += data
             return
+        if self._noscript and self._skip == self._noscript and not self._in_head and len(self.noscript) < 200:
+            self.noscript.append(data[:2000])
         if self._skip or self._in_head or self._len > MAX_TEXT_CHARS * 2:
             return
         self.parts.append(data)
@@ -428,7 +436,7 @@ def html_to_text(html: str, *, budget: float = PARSE_BUDGET_SECONDS) -> dict:
                 for k in ("headline", "datePublished", "dateModified"):
                     if k in o and k not in ld and isinstance(o[k], str):
                         ld[k] = o[k][:200]
-    return {"text": text, "title": " ".join(ex.title.split())[:300], "canonical": ex.canonical,
+    return {"text": text, "noscript": " ".join(" ".join(ex.noscript).split())[:5000], "title": " ".join(ex.title.split())[:300], "canonical": ex.canonical,
             "published": published[:100] or ld.get("datePublished", ""), "modified": ld.get("dateModified") or ex.meta.get("article:modified_time", ""),
             "headline": ld.get("headline", ""), "description": (ex.meta.get("og:description") or ex.meta.get("description") or "")[:500],
             "site_name": ex.meta.get("og:site_name", "")[:200], "author": ex.meta.get("author", "")[:200],
@@ -443,6 +451,16 @@ def strip_tags(fragment: str, limit: int = 4000) -> str:
     except _Budget:
         return sanitize(re.sub(r"<[^>]*>", " ", fragment), limit)[0]
     return sanitize(d["text"], limit)[0]
+
+
+def _visible_lower(html: str) -> str:
+    """What a visitor reads in a page: its text, its <noscript> text and its title, lower case. Markup, script names and style
+    rules are not part of it."""
+    try:
+        d = html_to_text(html, budget=2.0)
+    except _Budget:
+        return re.sub(r"<[^>]*>", " ", html).lower()
+    return f"{d['text']}\n{d['noscript']}\n{d['title']}".lower()
 
 
 # =================================================================================================
@@ -716,9 +734,12 @@ class Reach:
             att["error_code"] = RATE_LIMITED
             run.fail(RATE_LIMITED, f"HTTP 403 from {host} with the rate limit exhausted; not retried")
             return None
-        low_head = resp.text()[:20_000].lower() if st in (400, 403, 404, 410, 503) else ""
+        low_head = _visible_lower(resp.text()[:20_000]) if st in (400, 403, 404, 410, 503) else ""
+        # what the page says to a visitor, never its markup or a script name; a 404 or 410 is a bot check only by a sentence that is
+        # about a check, not by the words "captcha" or "access denied" that an ordinary not-found page can use
+        phrases = _CHALLENGE if st not in (404, 410) else tuple(m for m in _CHALLENGE if m not in ("captcha", "access denied"))
         if resp.headers.get("cf-mitigated", "").lower() == "challenge" or (
-                st in (400, 403, 404, 410, 503) and any(m in low_head for m in _CHALLENGE)):
+                st in (400, 403, 404, 410, 503) and any(m in low_head for m in phrases)):
             att["error_code"] = PLATFORM_BLOCKED
             run.fail(PLATFORM_BLOCKED, f"HTTP {st} from {host}: a bot challenge; no way around it is attempted")
             return None
@@ -838,12 +859,16 @@ class Reach:
                 return False
             if resp.status in (404, 410) or not (200 <= resp.status < 300):
                 rp = None
+            elif resp.truncated:
+                # cut at the size limit: the rules of the rest of the file are unknown, and a half rule ("Disallow: /" of "/secret")
+                # must not be guessed at, so nothing is fetched and nothing is remembered for this origin
+                run.notes.append("robots.txt is longer than the limit, assumed disallowed")
+                run.fail(ROBOTS_UNCHECKED, f"robots.txt of {p.netloc} is longer than {MAX_ROBOTS_BYTES} bytes and was cut, so its rules "
+                                           "cannot be known; nothing was fetched. The site did not say it disallows this page")
+                return False
             else:
                 rp = urllib.robotparser.RobotFileParser()
-                lines = resp.text().splitlines()
-                if resp.truncated and lines:
-                    lines.pop()                    # cut at the limit: the last line may be half a rule ("Disallow: /" of "/secret")
-                rp.parse(lines)
+                rp.parse(resp.text().splitlines())
             run.robots[origin] = rp
         if rp is None or rp.can_fetch(TOOL_NAME, url):
             return True
@@ -923,6 +948,7 @@ class Reach:
         title = " ".join(page["title"].lower().split())
         visible = text.lower()
         read = visible + "\n" + title                  # what a visitor reads: the page text and the title of the tab
+        seen = visible + "\n" + page["noscript"].lower()   # a visitor without scripts reads the <noscript> text too
         if (_LOGIN_PATH.search(final.path) and not _LOGIN_PATH.search(req.path)) or (
                 fh != rh and fh.startswith(("login.", "accounts.", "consent."))):
             run.fail(LOGIN_REQUIRED, "the request was redirected to a login page")
@@ -931,8 +957,8 @@ class Reach:
         # A long page only by the phrases an ordinary article does not use about itself; a short page (little more than the
         # notice) also by the looser ones, in its text, or when its whole title is one of them ("Access Denied | Site").
         title_parts = [t.strip(" .!…") for t in re.split(r"\s[|\-–—]\s", title)]
-        if any(m in read[:80_000] for m in _CHALLENGE_STRONG) or (
-                short and (any(m in visible[:80_000] for m in _CHALLENGE) or any(t in _CHALLENGE for t in title_parts))):
+        if any(m in title or m in seen[:80_000] for m in _CHALLENGE_STRONG) or (
+                short and (any(m in seen[:80_000] for m in _CHALLENGE) or any(t in _CHALLENGE for t in title_parts))):
             run.fail(PLATFORM_BLOCKED, "the page is a bot check or captcha; no way around it is attempted")
             return None
         if req.path not in ("", "/") and final.path in ("", "/"):
