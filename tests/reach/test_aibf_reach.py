@@ -1647,3 +1647,11 @@ def test_the_reference_fetcher_resolves_a_host_once_for_the_third_party_check():
     assert f.host_problem("gone.example.com") is None                # no address: not judged
     assert seen.count("inside.example.com") == 1
     assert cr.Reach(f, env={}).host_problem is f.host_problem
+
+
+def test_a_robots_txt_that_is_redirected_to_another_host_could_not_be_checked_whatever_that_host_says():
+    for answer in (404, 200):
+        net = FakeNet().add(ROBOTS, answer, "User-agent: *\nAllow: /\n" if answer == 200 else "", final_url="https://elsewhere.example.net/robots.txt")
+        net.add(PAGE, 200, fx_bytes("web_article.html"), {"content-type": "text/html"})
+        res = check_envelope(mk(net)[0].web(PAGE))
+        assert res["status"] == "ROBOTS_UNCHECKED" and PAGE not in net.urls() and res["content"] == [], answer

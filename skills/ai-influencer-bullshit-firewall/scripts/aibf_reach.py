@@ -696,6 +696,7 @@ class Reach:
             return None
         if pin_host and final_host != host:
             att["error_code"] = UPSTREAM_BROKEN
+            att["off_host"] = True
             run.fail(UPSTREAM_BROKEN, f"request to {host} redirected off-host to {final_host}; the response was not used")
             return None
         self._note_rate_limit(run, resp)
@@ -814,6 +815,8 @@ class Reach:
                 if run.status == REFUSED_BY_GUARD or run.status == RATE_LIMITED:
                     return False                   # a refusal is never read as "allowed"
                 answered = run.attempts[-1].get("http_status") if run.attempts else None
+                if run.attempts and run.attempts[-1].get("off_host"):
+                    answered = None              # redirected to another host: what that host answered is not this host's robots.txt
                 run.status, run.error = OK, None
                 if isinstance(answered, int) and 400 <= answered < 500:
                     # RFC 9309: a 4xx answer (also 401 and 403) means there is no robots.txt: no rules apply
