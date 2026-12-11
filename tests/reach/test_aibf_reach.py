@@ -1753,6 +1753,40 @@ def test_a_bot_check_sentence_behind_an_unclosed_title_is_a_bot_check_on_a_404_a
     assert mk(web_net(page_status=404, page_body="<html><head><title>Just a moment...</title></head><body></body></html>"))[0].web(PAGE)["status"] == "PLATFORM_BLOCKED"
 
 
+def test_a_login_wall_inside_an_unclosed_title_is_a_login_wall_at_any_length():
+    wall = '<html><head><title><input type="password">please sign in to continue ' + "word " * 10 + "<body><p>" + "filler words of an ordinary page " * 80 + "</p></body></html>"
+    d = cr.html_to_text(wall)
+    assert len(d["text"]) > cr.SHORT_TEXT and d["has_password_input"] is True and len(d["title"]) <= cr.UNCLOSED_TITLE_MAX
+    res = check_envelope(mk(web_net(page_body=wall))[0].web(PAGE))
+    assert res["status"] == "LOGIN_REQUIRED" and res["content"] == [], res["status"]
+    closed = ("<html><head><title>Welcome</title></head><body><p>" + "filler words of an ordinary page " * 80 + "</p></body></html>")
+    assert check_envelope(mk(web_net(page_body=closed))[0].web(PAGE))["status"] == "OK"
+
+
+def test_a_bot_check_sentence_in_a_later_unclosed_title_is_not_lost_on_a_404():
+    body = "<html><head><title>" + "A" * 200 + "<title>verify you are human " + "word " * 30 + "</body></html>"
+    d = cr.html_to_text(body)
+    assert "verify you are human" in d["text"].lower()
+    res = check_envelope(mk(web_net(page_status=404, page_body=body))[0].web(PAGE))
+    assert res["status"] == "PLATFORM_BLOCKED", res["status"]
+    quiet = "<html><head><title>" + "A" * 200 + "<title>no such page " + "word " * 30 + "</body></html>"
+    assert mk(web_net(page_status=404, page_body=quiet))[0].web(PAGE)["status"] == "NOT_FOUND"
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 407, 410, 429, 451, 500])
+@pytest.mark.parametrize("final", ["https://news.example.com/denied", "http://news.example.com/robots.txt", "https://news.example.com:8443/robots.txt",
+                                   "https://news.example.com/robots.txt?x=1"])
+def test_a_robots_txt_answer_that_came_from_another_address_of_the_same_host_is_never_no_rules(status, final):
+    net = FakeNet().add(ROBOTS, status, "", final_url=final)
+    net.add(PAGE, 200, fx_bytes("web_article.html"), {"content-type": "text/html"})
+    res = check_envelope(mk(net)[0].web(PAGE))
+    assert res["status"] == "ROBOTS_UNCHECKED" and PAGE not in net.urls() and res["content"] == [], (status, final, res["status"])
+    for st in (400, 401, 403, 404, 410):                                 # a 4xx from the exact address asked is still "no rules"
+        exact = FakeNet().add(ROBOTS, st, "")
+        exact.add(PAGE, 200, fx_bytes("web_article.html"), {"content-type": "text/html"})
+        assert check_envelope(mk(exact)[0].web(PAGE))["status"] == "OK", st
+
+
 def test_a_script_file_name_or_markup_never_makes_a_404_or_any_other_error_page_a_bot_check():
     body = '<html><head><script src="/static/captcha.js"></script><link href="/px-captcha.css"></head><body><p>No such page</p></body></html>'
     for st, want in ((404, "NOT_FOUND"), (410, "NOT_FOUND"), (403, "PLATFORM_BLOCKED"), (503, "UPSTREAM_BROKEN")):

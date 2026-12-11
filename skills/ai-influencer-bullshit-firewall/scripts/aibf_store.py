@@ -89,9 +89,14 @@ _ZERO_WIDTH = {0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF, 0x00AD, 0x200E, 0x200F}
 
 def _invisible(ch: str) -> bool:
     """A character that draws nothing and only splits a word: the listed zero-width ones and every other format
-    character (Unicode category Cf: invisible operators, bidi controls, isolates). Without this a name such as
-    "Mo<U+2062>reau" splits into two tokens and the second one is lost."""
-    return ord(ch) in _ZERO_WIDTH or unicodedata.category(ch) == "Cf"
+    character (Unicode category Cf: invisible operators, bidi controls, isolates), the combining grapheme joiner (U+034F) and
+    every control character (Cc) that is not white space: NUL and the rest. Tab, line breaks and the other white-space
+    controls stay what they are. Without this a name such as "Mo<U+2062>reau" splits into two tokens and the second one is lost,
+    and "10<NUL>857" reads as two numbers."""
+    if ord(ch) in _ZERO_WIDTH or ord(ch) == 0x034F:
+        return True
+    cat = unicodedata.category(ch)
+    return cat == "Cf" or (cat == "Cc" and not ch.isspace())
 
 
 def _own_number(ch: str) -> bool:

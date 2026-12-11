@@ -477,6 +477,22 @@ def _jget(obj, path: str):
     return cur
 
 
+class _Obj(dict):
+    """A parsed JSON object. A key that is repeated keeps its last value as the dict value (what a lookup reads); the earlier values
+    are in ``earlier`` as (key, value) pairs, so the walk for a sign-in message sees every value the answer holds."""
+    earlier: list
+
+
+def _object_pairs(pairs):
+    obj = _Obj()
+    obj.earlier = []
+    for k, v in pairs:
+        if k in obj:
+            obj.earlier.append((k, obj[k]))
+        obj[k] = v
+    return obj
+
+
 class _Ctx:
     """One response prepared for signal matching. JSON is parsed once, lazily, and never trusted to parse."""
 
@@ -493,7 +509,7 @@ class _Ctx:
         if not self._parsed:
             self._parsed = True
             try:
-                self._json = json.loads(self.text)
+                self._json = json.loads(self.text, object_pairs_hook=_object_pairs)
             except (ValueError, RecursionError, MemoryError):
                 self._json = _MISSING
         return self._json
@@ -696,7 +712,7 @@ def _json_sign_in(node) -> tuple[str | None, bool]:
                 if m in low:
                     return m, True
         elif isinstance(cur, dict):
-            for k, v in cur.items():
+            for k, v in list(cur.items()) + list(getattr(cur, "earlier", ())):
                 stack.append((k, depth + 1))
                 stack.append((v, depth + 1))
         elif isinstance(cur, list):
