@@ -173,7 +173,17 @@ def _is_word(ch: str) -> bool:
     return ch.isalnum() or ch == "_"
 
 
-_JOINERS = set("'’ʼ-‐‑")     # an apostrophe or a hyphen between two letters is inside the word (a dash is not)
+_DASHES_THAT_SPLIT = "–—"     # en dash and em dash separate words; every other character that reads as a hyphen does not
+
+
+def _joiner(ch: str) -> bool:
+    """True when an original character reads as an apostrophe or a hyphen once normalised (the straight and curly forms, prime,
+    acute, grave, the Unicode hyphens and minus signs, the full-width forms). Between two word characters it is part of the
+    word, so a quote cannot begin or end inside the word through a look-alike character. En and em dash are not joiners."""
+    if ch in _DASHES_THAT_SPLIT:
+        return False
+    piece = _QUOTE_MAP.get(ord(ch)) or unicodedata.normalize("NFKC", ch).translate(_QUOTE_MAP)      # the same order the text is normalised in
+    return piece in ("'", "-")
 
 
 def find_verbatim(text: str, span: str) -> tuple[int, int] | None:
@@ -189,7 +199,7 @@ def find_verbatim(text: str, span: str) -> tuple[int, int] | None:
 
         def inside(i: int) -> bool:
             """nt[i] is an apostrophe or hyphen of the original text with a letter or digit on each side."""
-            return 0 < i < len(nt) - 1 and text[starts[i]] in _JOINERS and _is_word(nt[i - 1]) and _is_word(nt[i + 1])
+            return 0 < i < len(nt) - 1 and _joiner(text[starts[i]]) and _is_word(nt[i - 1]) and _is_word(nt[i + 1])
         pos = 0
         while True:
             k = nt.find(ns, pos)

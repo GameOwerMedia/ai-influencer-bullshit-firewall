@@ -269,3 +269,120 @@ def test_the_robots_counter_is_kept_apart_from_the_pages_counter(run):
     eng.fetch("https://b.example/one")
     counters = run.meta()["counters"]
     assert counters["fetches"] == 2 and counters["robots"] == 2
+
+
+# ------------------------------------------------------------------ the last fetch, a refused hop, a redirected robots.txt
+
+def test_a_redirect_on_the_last_fetch_is_held_to_the_robots_ceiling_not_to_the_page_counter(tmp_path):
+    """The page slot of the redirected page is already counted; reading the robots.txt of the host it ended on must not read as
+    a spent page budget and stop the run."""
+    st = cs.RunStore.create(tmp_path / "r", "Test question?", budgets={"fetches": 2})
+    net = RedirectNet(moves={"https://a.example/two": "https://b.example/two"})
+    eng = engine(st, net)
+    assert "source" in eng.fetch("https://a.example/one")
+    res = eng.fetch("https://a.example/two")
+    assert "source" in res and st.meta()["stop_reason"] is None
+    assert st.meta()["counters"]["fetches"] == 2 and st.meta()["counters"]["robots"] == 2
+    with pytest.raises(cr.BudgetExceeded):
+        eng.fetch("https://c.example/three")                  # the page budget is spent now, and only now
+
+
+class HopNet(RedirectNet):
+    """A fetcher that leaves redirects alone: a URL listed in hops answers 302 with that Location. Its ``nofollow`` is itself."""
+
+    def __init__(self, robots=None, pages=None, hops=None):
+        super().__init__(robots, pages)
+        self.hops = hops or {}
+        self.nofollow = self
+
+    def __call__(self, url):
+        if not url.endswith("/robots.txt") and url in self.hops:
+            self.requests.append(url)
+            return {"status": 302, "headers": {"location": self.hops[url]}, "body": b"", "url": url}
+        return super().__call__(url)
+
+
+def test_every_hop_is_checked_against_its_own_robots_txt_before_it_is_requested(run):
+    robots = {"https://a.example/robots.txt": (200, b"User-agent: *\nDisallow: /secret\n")}
+    net = HopNet(robots=robots, hops={"https://a.example/ok": "https://a.example/secret", "https://a.example/secret": "https://a.example/ok"})
+    res = engine(run, net).fetch("https://a.example/ok")
+    assert res["code"] == "DISALLOWED_BY_ROBOTS" and res["final_url"].endswith("/secret") and "redirected" in res["refused"]
+    assert net.page_requests() == ["https://a.example/ok"] and run.source_ids() == []          # the disallowed hop was never requested
+    assert run.meta()["counters"]["fetches"] == 1                       # the one request that was made is the one that was counted
+
+
+def test_a_disallowed_middle_hop_stops_the_chain_before_an_allowed_end(tmp_path):
+    st = cs.RunStore.create(tmp_path / "r", "Test question?")
+    robots = {"https://a.example/robots.txt": (200, b"User-agent: *\nDisallow: /b\n")}
+    net = HopNet(robots=robots, hops={"https://a.example/a": "https://a.example/b", "https://a.example/b": "https://a.example/c"})
+    res = engine(st, net).fetch("https://a.example/a")
+    assert res["code"] == "DISALLOWED_BY_ROBOTS" and net.page_requests() == ["https://a.example/a"]
+
+
+def test_a_hop_to_another_host_and_to_another_scheme_asks_that_origin_first(run):
+    robots = {"https://b.example/robots.txt": (200, b"User-agent: *\nDisallow: /\n")}
+    net = HopNet(robots=robots, hops={"https://a.example/go": "https://b.example/page"})
+    assert engine(run, net).fetch("https://a.example/go")["code"] == "DISALLOWED_BY_ROBOTS"
+    assert net.page_requests() == ["https://a.example/go"] and "https://b.example/robots.txt" in net.robots_requests()
+    net = HopNet(robots={"https://s.example/robots.txt": (200, b"User-agent: *\nDisallow: /\n")}, hops={"http://s.example/go": "https://s.example/page"})
+    assert engine(run, net).fetch("http://s.example/go")["code"] == "DISALLOWED_BY_ROBOTS"
+    assert net.robots_requests() == ["http://s.example/robots.txt", "https://s.example/robots.txt"]
+
+
+@pytest.mark.parametrize("to", ["ftp://x.example/a", "http://10.0.0.5/a", "https://user:pw@x.example/a", "http://["])
+def test_a_hop_to_an_address_the_policy_refuses_is_not_requested(run, to):
+    net = HopNet(hops={"https://a.example/go": to})
+    res = engine(run, net).fetch("https://a.example/go")
+    assert "refused" in res and "was not requested" in res["refused"] and net.page_requests() == ["https://a.example/go"]
+
+
+def test_an_https_page_that_redirects_to_http_is_not_followed(run):
+    net = HopNet(hops={"https://a.example/go": "http://a.example/page"})
+    res = engine(run, net).fetch("https://a.example/go")
+    assert "downgrade" in res["refused"] and net.page_requests() == ["https://a.example/go"]
+
+
+def test_a_chain_of_redirects_is_followed_to_the_limit_and_then_stops(run):
+    hops = {f"https://a.example/{n}": f"https://a.example/{n + 1}" for n in range(20)}
+    net = HopNet(hops=hops)
+    res = engine(run, net).fetch("https://a.example/0")
+    assert "redirects" in res["failed"] and len(net.page_requests()) == cr.MAX_REDIRECT_HOPS + 1
+    net = HopNet(hops={"https://a.example/x": "https://a.example/y"}, pages={"https://a.example/y": PAGE})
+    assert "source" in engine(run, net).fetch("https://a.example/x")
+    assert run.meta()["counters"]["fetches"] == 2 and run.meta()["counters"]["robots"] == 2          # one slot per page (not per hop), one robots.txt per origin and engine
+
+
+def test_a_robots_txt_that_is_redirected_to_another_host_could_not_be_checked(run):
+    class Moved(Net):
+        def __call__(self, url):
+            self.requests.append(url)
+            if url.endswith("/robots.txt"):
+                return {"status": 200, "headers": {}, "body": b"User-agent: *\nAllow: /\n", "url": "https://elsewhere.example/robots.txt"}
+            return {"status": 200, "headers": {"content-type": "text/html"}, "body": PAGE, "url": url}
+    net = Moved()
+    res = engine(run, net).fetch("https://a.example/page")
+    assert res["code"] == cr.ROBOTS_UNCHECKED and "another host" in res["refused"] and net.page_requests() == []
+
+
+class Timed(Net):
+    """Records the time each request was told it had."""
+
+    def __init__(self):
+        super().__init__()
+        self.told = []
+
+    def __call__(self, url, deadline=None):
+        self.told.append(deadline)
+        return super().__call__(url)
+
+
+def test_the_robots_txt_read_and_the_page_share_one_deadline(run):
+    net = Timed()
+    assert "source" in engine(run, net).fetch("https://a.example/page")
+    assert len(net.told) == 2 and all(0 < t <= cr.PAGE_DEADLINE for t in net.told) and net.told[1] <= net.told[0]
+
+
+def test_the_default_fetcher_has_a_variant_that_leaves_redirects_alone():
+    assert cr.guarded_get.nofollow is cr.guarded_get_nofollow
+    assert cr.Engine(None, http_get=cr.guarded_get).http_get_nofollow is cr.guarded_get_nofollow
+    assert cr.Engine(None, http_get=lambda u: None).http_get_nofollow is None
