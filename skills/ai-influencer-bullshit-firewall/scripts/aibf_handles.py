@@ -538,23 +538,40 @@ def _signal_match(sig: dict, ctx: _Ctx) -> str | None:
         return None
     if t == "json_empty":
         return "[]" if isinstance(j, list) and not j else None          # the documented answer is an empty list; null and {} are not it
+    # every predicate the signal states must hold (a conjunction): a field that merely exists never stands for a field
+    # that also has to be the queried name
     v = _jget(j, sig["path"])
+    found: list[str] = []
     if sig.get("exists"):
-        return f"{_clip(sig['path'])} present" if v is not _MISSING else None
+        if v is _MISSING:
+            return None
+        found.append(f"{_clip(sig['path'])} present")
+    wants_value = bool(sig.get("non_empty")) or "contains" in sig or bool(sig.get("equals_name")) or "equals" in sig
+    if not wants_value:
+        return found[0] if found else None
     if v is _MISSING or v is None:
         return None
     if sig.get("non_empty"):
-        return f"{_clip(sig['path'])} non-empty" if v not in ("", [], {}) and v is not False else None
-    if not isinstance(v, str):
-        return None
-    if "contains" in sig:
-        raw = re.search(re.escape(_fill(sig["contains"], ctx.name)), v, re.I)
-        return _clip(raw.group(0)) if raw else None
-    if sig.get("equals_name"):
-        return _clip(v) if _same_account(v, ctx.name, sig) else None
-    if "equals" in sig:
-        return _clip(v) if _same_account(v, _fill(sig["equals"], ctx.name), sig) else None
-    return None
+        if v in ("", [], {}) or v is False:
+            return None
+        found.append(f"{_clip(sig['path'])} non-empty")
+    if "contains" in sig or sig.get("equals_name") or "equals" in sig:
+        if not isinstance(v, str):
+            return None
+        if "contains" in sig:
+            raw = re.search(re.escape(_fill(sig["contains"], ctx.name)), v, re.I)
+            if not raw:
+                return None
+            found.append(_clip(raw.group(0)))
+        if sig.get("equals_name"):
+            if not _same_account(v, ctx.name, sig):
+                return None
+            found.append(_clip(v))
+        if "equals" in sig:
+            if not _same_account(v, _fill(sig["equals"], ctx.name), sig):
+                return None
+            found.append(_clip(v))
+    return _clip(" + ".join(found))
 
 
 def _signal_hit(sig: dict, ctx: _Ctx) -> bool:

@@ -1009,6 +1009,25 @@ def test_a_presence_marker_that_carries_the_name_is_accepted(marker):
     assert h.validate_rule(rule) == []
 
 
+@pytest.mark.parametrize("extra", [{"exists": True}, {"non_empty": True}, {"contains": "o"}])
+def test_a_second_predicate_cannot_stand_in_for_the_name_comparison(extra):
+    """A marker that states the name comparison and another predicate needs both: the record of another account that
+    merely has the field (or a value with the letter in it) is not this account."""
+    rule = copy.deepcopy(RULES["by_id"]["github"])
+    rule["presence"]["marker"] = {"type": "json_field", "path": "login", "equals_name": True, **extra}
+    assert h.validate_rule(rule) == []
+    other = site(rule, "olive", net_with(rule, 200, '{"login":"bob"}', name="olive"))
+    assert other["state"] == h.UNKNOWN, other
+    same = site(rule, "olive", net_with(rule, 200, '{"login":"olive"}', name="olive"))
+    assert same["state"] == h.EXISTS, same
+
+
+def test_a_list_value_is_not_the_name_even_when_it_is_not_empty():
+    rule = copy.deepcopy(RULES["by_id"]["github"])
+    rule["presence"]["marker"] = {"type": "json_field", "path": "login", "equals_name": True, "non_empty": True}
+    assert site(rule, "alice", net_with(rule, 200, '{"login":["bob"]}', name="alice"))["state"] == h.UNKNOWN
+
+
 def test_every_shipped_presence_marker_carries_the_name():
     assert all(h._binds_name(r["presence"]["marker"]) for r in CHECKABLE)
 
