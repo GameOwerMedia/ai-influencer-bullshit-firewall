@@ -64,7 +64,9 @@ _DATA_DOC_RX = re.compile(r"\b(?:proprietary|curated|licensed|private)\s+(?:data
 _PROMPT_NEAR_RX = re.compile(r"system|you are|prompt|instruction", re.I)
 _STRING_RX = re.compile(r"[\"'`][^\"'`\n]{400,}[\"'`]")
 _COMMENT_RX = re.compile(r"^\s*(?:#|//|/\*|\*|--|import\b|from\b\S+\simport\b|using\b|package\b|[{}()\[\];,]*\s*$)")
-_KEY_FALLBACK = re.compile(r"sk-[A-Za-z0-9_-]{20,}|sk-ant-[A-Za-z0-9_-]{20,}")
+# A key-shaped string inside a PATH is cut out before the path is used anywhere, because paths are printed as evidence.
+_KEY_IN_PATH = re.compile(r"(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|(?:ghp|gho|ghs|ghu|ghr|hf)_[A-Za-z0-9]{30,}"
+                          r"|xox[abprs]-[A-Za-z0-9-]{10,})")
 
 
 def load_rules(path: Path | None = None) -> dict | None:
@@ -179,10 +181,11 @@ def _long_prompt_files(files: dict[str, str]) -> tuple[list[str], int]:
 
 
 def _norm_key(k) -> str:
+    """A path as it is used and printed: forward slashes, no leading ./ or /, and no key-shaped string."""
     key = str(k).replace("\\", "/")
     while key.startswith("./"):
         key = key[2:]
-    return key.lstrip("/")
+    return _KEY_IN_PATH.sub("[key-redacted]", key.lstrip("/"))
 
 
 def _is_real_weight(path: str, text: str, sizes: dict[str, int]) -> bool:

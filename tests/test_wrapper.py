@@ -170,6 +170,32 @@ def test_a_key_shaped_string_is_reported_by_file_and_the_value_is_nowhere():
     assert key not in everything and key[:12] not in everything
 
 
+def test_a_key_shaped_string_in_a_file_path_is_redacted_in_every_piece_of_evidence():
+    key = fake_key()
+    files = {"package.json": '{"dependencies":{"openai":"^4.0.0"}}', f"src/{key}.js": "fetch('https://api.openai.com/v1/chat/completions')",
+             f"docs/{key}/README.md": "Our proprietary AI is built from scratch.", f"weights/{key}.safetensors": ""}
+    r = W.classify(files, {f"weights/{key}.safetensors": 5})
+    paths = [e for s in r["signals"] + r["counter_signals"] for e in s["evidence"]] + [h["path"] for h in r["claim_hits"]]
+    assert any(p.startswith("src/[key-redacted].js") for p in paths) and any(p.startswith("docs/[key-redacted]/README.md") for p in paths)
+    everything = json.dumps(r) + "\n".join(W.render(r)) + repr(r)
+    assert key not in everything and key[:12] not in everything
+    assert r["class"] == "THIN_WRAPPER" and r["mismatch"] is True          # the redacted names are still read as code and docs
+
+
+def test_the_wrapper_command_and_the_mcp_function_do_not_print_a_key_in_a_path(tmp_path):
+    key = fake_key()
+    (tmp_path / "src").mkdir()
+    (tmp_path / "package.json").write_text('{"dependencies":{"openai":"^4.0.0"}}', encoding="utf-8")
+    (tmp_path / "README.md").write_text("Our proprietary AI.", encoding="utf-8")
+    (tmp_path / "src" / f"{key}.js").write_text(THIN["src/app.js"], encoding="utf-8")
+    files, notes = W.read_tree(tmp_path)
+    text = "\n".join(W.render(W.classify(files), notes)) + json.dumps(W.classify(files))
+    assert key not in text and "src/[key-redacted].js" in text
+    mcp = aibf_module._sibling("mcp")
+    out = json.dumps(mcp.wrapper({f"src/{key}.js": THIN["src/app.js"], "package.json": THIN["package.json"], "README.md": "Our proprietary AI."}))
+    assert key not in out and "[key-redacted]" in out
+
+
 # ------------------------------------------------------------------ reading a folder is only reading
 
 def test_read_tree_reads_text_never_runs_it_and_skips_a_link(tmp_path):
