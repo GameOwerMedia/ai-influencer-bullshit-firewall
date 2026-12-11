@@ -49,7 +49,13 @@ def _talk_to_stdio_server(argv, messages, *, env, cwd, timeout=60):
     proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, encoding="utf-8", env=env, cwd=cwd)
     lines, errors = queue.Queue(), []
-    readers = [threading.Thread(target=lambda: [lines.put(line) for line in proc.stdout] or lines.put(None), daemon=True),
+
+    def read_stdout():
+        for line in proc.stdout:
+            lines.put(line)
+        lines.put(None)                                  # the server closed its output
+
+    readers = [threading.Thread(target=read_stdout, daemon=True),
                threading.Thread(target=lambda: errors.extend(proc.stderr), daemon=True)]
     for reader in readers:
         reader.start()
