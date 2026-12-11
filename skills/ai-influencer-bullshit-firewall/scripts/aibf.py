@@ -335,8 +335,8 @@ def run(cmd, timeout=600, cwd=None, env=None):
     if exe is None:
         return 127, "", f"{cmd[0] if cmd else ''}: not found"
     try:
-        r = subprocess.run([exe, *[str(c) for c in cmd[1:]]], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=timeout, env=env or ENV, cwd=cwd or neutral_cwd())
+        r = SAFE.run_tree([exe, *[str(c) for c in cmd[1:]]], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=timeout, env=env or ENV, cwd=cwd or neutral_cwd())
     except subprocess.TimeoutExpired:
         return 124, "", f"{cmd[0]}: timed out after {timeout}s"
     return r.returncode, r.stdout or "", r.stderr or ""

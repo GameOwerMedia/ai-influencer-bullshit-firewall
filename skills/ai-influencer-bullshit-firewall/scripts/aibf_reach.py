@@ -570,11 +570,23 @@ class _Run:
                 "rate_limit": self.rate_limit, "notes": self.notes, "third_party": self.third_party, "notice": NOTICE}
 
 
+def _load_safety():
+    """aibf_safety.py ships next to this script (its run_tree stops a whole process tree)."""
+    if "aibf_safety" in sys.modules:
+        return sys.modules["aibf_safety"]
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("aibf_safety", Path(__file__).with_name("aibf_safety.py"))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["aibf_safety"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def _default_runner(argv, env, cwd, timeout):
     """Run a command and keep at most YTDLP_MAX_OUT bytes of its output and YTDLP_MAX_ERR of its errors. The command writes
     into two pipes that are read here while it runs; when a cap is passed the reading end is closed, so the command's next
     write fails and it stops, and a huge answer never sits in memory. Raises subprocess.TimeoutExpired after ``timeout``
-    seconds (the command is stopped by subprocess.run), like a plain subprocess.run."""
+    seconds (the command and everything it started is stopped), like a plain subprocess.run."""
     caps = {"out": YTDLP_MAX_OUT, "err": YTDLP_MAX_ERR}
     bufs = {"out": bytearray(), "err": bytearray()}
     pipes = {key: os.pipe() for key in caps}                 # key -> (read end, write end)
@@ -604,8 +616,10 @@ def _default_runner(argv, env, cwd, timeout):
     for t in threads:
         t.start()
     try:
-        done = subprocess.run(argv, stdout=pipes["out"][1], stderr=pipes["err"][1], timeout=timeout, cwd=cwd, env=env,
-                              stdin=subprocess.DEVNULL, shell=False)
+        # run_tree stops the whole process tree on a timeout: a venv's python.exe on Windows is a launcher, and the real
+        # interpreter it started would otherwise keep running.
+        done = _load_safety().run_tree(argv, stdout=pipes["out"][1], stderr=pipes["err"][1], timeout=timeout, cwd=cwd, env=env,
+                                       stdin=subprocess.DEVNULL, shell=False)
     finally:
         for key in caps:
             try:

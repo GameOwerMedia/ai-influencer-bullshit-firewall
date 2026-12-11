@@ -1593,6 +1593,16 @@ def test_the_default_runner_stops_a_command_that_writes_more_than_the_cap(monkey
     assert rc != 0 and cr.OUTPUT_LIMIT_MARK.encode() in err and len(err) < 5_000 + 200
 
 
+def test_the_default_runner_stops_the_whole_process_tree_on_a_timeout(tmp_path, monkeypatch):
+    import subprocess
+    from tree_helpers import assert_the_grandchild_is_gone, returns_promptly, tree_argv, wait_for_the_grandchild
+    beat = tmp_path / "beat.txt"
+    wait_for_the_grandchild(monkeypatch, beat)
+    with returns_promptly(), pytest.raises(subprocess.TimeoutExpired):
+        cr._default_runner(tree_argv(beat), dict(os.environ), str(tmp_path), 1)
+    assert_the_grandchild_is_gone(beat)
+
+
 def test_the_default_runner_still_times_out_like_subprocess_run():
     import subprocess
     t0 = time.monotonic()

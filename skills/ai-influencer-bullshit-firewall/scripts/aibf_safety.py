@@ -13,9 +13,11 @@ from __future__ import annotations
 import http.client
 import ipaddress
 import os
+import signal
 import socket
 import socketserver
 import stat
+import subprocess
 import threading
 import urllib.error
 import urllib.parse
@@ -365,6 +367,52 @@ def which(name: str, path: str | None = None) -> str | None:
             if os.path.isfile(f) and os.access(f, os.X_OK):
                 return f
     return None
+
+
+# ------------------------------------------------------------------ child programs
+
+def kill_tree(proc) -> None:
+    """Stop a child program and everything it started. On Windows a venv's python.exe is a launcher that starts the real
+    interpreter as its own child, so killing only the pid we hold leaves the real program running: taskkill /T takes the
+    whole tree. Elsewhere the child leads its own process group (run_tree starts it so) and the group gets SIGKILL."""
+    if os.name == "nt":
+        exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
+        try:
+            subprocess.run([exe, "/T", "/F", "/PID", str(proc.pid)], capture_output=True, stdin=subprocess.DEVNULL, timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+def run_tree(argv, timeout=None, capture_output=False, **kw) -> subprocess.CompletedProcess:
+    """subprocess.run that, when the timeout expires (or the caller is interrupted), stops the whole process tree and not
+    only the direct child. Raises subprocess.TimeoutExpired like subprocess.run does."""
+    if capture_output:
+        kw["stdout"] = kw["stderr"] = subprocess.PIPE
+    if os.name != "nt":
+        kw.setdefault("start_new_session", True)
+    with subprocess.Popen(argv, **kw) as proc:
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            kill_tree(proc)
+            try:
+                out, err = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                out = err = None
+            raise subprocess.TimeoutExpired(argv, timeout, output=out, stderr=err) from None
+        except BaseException:
+            kill_tree(proc)
+            raise
+        return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
 def is_link(p) -> bool:

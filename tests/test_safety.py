@@ -304,30 +304,55 @@ def test_run_turns_timeout_into_nonzero_exit(aibf, tmp_path, monkeypatch):
     """The child proves it is running (it writes its pid) before the timeout is allowed to expire, so the test does
     not depend on how long a start takes on a loaded machine; the wait for the pid file has a generous deadline."""
     pidfile = tmp_path / "child.pid"
-    children = []
+    real_popen = subprocess.Popen
 
-    def run_after_handshake(args, **kw):
-        timeout = kw.pop("timeout")
-        kw.pop("capture_output", None)
-        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw) as child:
-            children.append(child)
-            deadline = time.monotonic() + 60
-            while not pidfile.exists() and child.poll() is None and time.monotonic() < deadline:
-                time.sleep(0.05)
-            assert pidfile.exists(), "the child never started"
-            try:
-                child.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                child.terminate()
-                child.communicate()
-                raise
-        raise AssertionError("the child ended before the timeout")
+    class HandshakePopen(real_popen):
+        def communicate(self, *a, **kw):
+            if str(pidfile) in [str(x) for x in self.args] and not getattr(self, "_seen", False):
+                self._seen = True
+                deadline = time.monotonic() + 60
+                while not (pidfile.exists() and pidfile.read_text().strip()) and self.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.05)
+            return super().communicate(*a, **kw)
 
-    monkeypatch.setattr(aibf.subprocess, "run", run_after_handshake)
+    monkeypatch.setattr(aibf.subprocess, "Popen", HandshakePopen)
     code_src = "import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(120)"
     code, out, err = aibf.run([sys.executable, "-c", code_src, str(pidfile)], timeout=0.5)
     assert code != 0 and out == "" and "timed out" in err and "\n" not in err
-    assert int(pidfile.read_text()) == children[0].pid and children[0].poll() is not None   # it started, then it was stopped
+    assert pidfile.read_text().strip().isdigit()                      # it started, then it was stopped
+
+
+def test_run_stops_the_whole_process_tree_on_a_timeout(aibf, tmp_path, monkeypatch):
+    """A timeout must not leave the program's own child running (on Windows the real interpreter behind a venv launcher)."""
+    from tree_helpers import assert_the_grandchild_is_gone, returns_promptly, tree_argv, wait_for_the_grandchild
+    beat = tmp_path / "beat.txt"
+    wait_for_the_grandchild(monkeypatch, beat)
+    with returns_promptly():
+        code, out, err = aibf.run(tree_argv(beat), timeout=1)
+    assert code == 124 and "timed out" in err
+    assert_the_grandchild_is_gone(beat)
+
+
+def test_run_tree_stops_the_whole_process_tree_and_keeps_the_timeout_error(S, tmp_path, monkeypatch):
+    from tree_helpers import assert_the_grandchild_is_gone, returns_promptly, tree_argv, wait_for_the_grandchild
+    beat = tmp_path / "beat.txt"
+    wait_for_the_grandchild(monkeypatch, beat)
+    with returns_promptly(), pytest.raises(subprocess.TimeoutExpired):
+        S.run_tree(tree_argv(beat), timeout=1, capture_output=True)
+    assert_the_grandchild_is_gone(beat)
+    done = S.run_tree([sys.executable, "-I", "-c", "import sys; print('ok'); sys.exit(3)"], timeout=60, capture_output=True, text=True)
+    assert (done.returncode, done.stdout.strip()) == (3, "ok")
+
+
+def test_the_dormant_shbf_runner_stops_the_whole_process_tree_on_a_timeout(tmp_path, monkeypatch):
+    from conftest import aibf_module
+    from tree_helpers import assert_the_grandchild_is_gone, returns_promptly, tree_argv, wait_for_the_grandchild
+    beat = tmp_path / "beat.txt"
+    wait_for_the_grandchild(monkeypatch, beat)
+    with returns_promptly():
+        code, out, err, state = aibf_module._sibling("hooks")._run_capped(tree_argv(beat), dict(os.environ), str(tmp_path), 1)
+    assert state == "TIMEOUT"
+    assert_the_grandchild_is_gone(beat)
 
 
 # ------------------------------------------------------------------ links and junctions

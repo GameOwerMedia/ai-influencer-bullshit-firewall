@@ -364,12 +364,35 @@ def _child_env(env, state: Path) -> dict:
     return child
 
 
+def _kill_tree(proc) -> None:
+    """Stop a child and everything it started: the whole tree on Windows (a venv's python.exe is a launcher whose real
+    interpreter is a child of it), the process group elsewhere. Same as aibf_safety.kill_tree; this module stays
+    standalone, so it carries its own copy."""
+    if os.name == "nt":
+        exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
+        try:
+            subprocess.run([exe, "/T", "/F", "/PID", str(proc.pid)], capture_output=True, stdin=subprocess.DEVNULL, timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    else:
+        try:
+            os.killpg(proc.pid, 9)
+        except OSError:
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
 def _run_capped(argv, env, cwd, timeout, max_out=MAX_OUT):
     """Run one program, read at most max_out bytes of output, give up after timeout seconds.
     Returns (code, stdout bytes, stderr bytes, state) where state is OK, TIMEOUT or TOO_LARGE or FAILED."""
     kw = {}
     if os.name == "nt":
         kw["creationflags"] = 0x00004000      # BELOW_NORMAL_PRIORITY_CLASS
+    else:
+        kw["start_new_session"] = True        # its own process group, so a timeout can stop the whole tree
     try:
         proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, shell=False, **kw)
@@ -414,7 +437,7 @@ def _run_capped(argv, env, cwd, timeout, max_out=MAX_OUT):
                     break
     finally:
         if proc.poll() is None:
-            proc.kill()                       # only our own child, only on a timeout or an oversized answer
+            _kill_tree(proc)                  # only our own child and what it started, only on a timeout or an oversized answer
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
