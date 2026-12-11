@@ -113,6 +113,21 @@ def _subject_model(prefix: str, models_rx) -> str | None:
     return " ".join(reversed(picked))[:60] or None
 
 
+# A brag that is denied is not a brag: "not state of the art", "did not beat X on Y", "isn't #1", "never outperformed".
+# Only the words right before the trigger count, inside the same clause, so "I can't believe Zeta beats X" is still a brag.
+_CLAUSE_BREAK = re.compile(r"[,;:]|\b(?:but|although|though|however|while|whereas)\b", re.I)
+_NEGATED_TAIL = re.compile(
+    r"(?:\bnot|\bnever|\bcannot|\bno longer|\bfail(?:s|ed)? to|\b\w+n['\u2019]t)"
+    r"(?:\s+(?:yet|even|really|actually|quite|always|ever|the|a|an|to|be|been|being|able|currently|exactly|that|so|any|"
+    r"come|close|nearly|near|remotely|anywhere))*\s*$", re.I)
+
+
+def _negated(sent: str, pos: int) -> bool:
+    """True when the trigger at pos is denied by the words right before it in its clause."""
+    clause = _CLAUSE_BREAK.split(sent[:pos])[-1]
+    return bool(_NEGATED_TAIL.search(clause))
+
+
 def _metric_in(text: str, rules: dict) -> str | None:
     low = text.lower()
     for m in rules.get("metrics") or []:
@@ -193,6 +208,8 @@ def extract_benchmark_claims(text: str) -> list[dict]:
 
         # "<X> beats|outperforms|surpasses <Y> on <benchmark>"
         for m in _BEATS.finditer(sent):
+            if _negated(sent, m.start()):
+                continue
             base = _clean_span(m.group(2)) or None
             if base and re.fullmatch(r"(?i)(?:everything|everyone|all|the rest|anything)(?: else)?", base):
                 continue                                   # "beats everything" is the vague kind, handled below
@@ -207,6 +224,8 @@ def extract_benchmark_claims(text: str) -> list[dict]:
             for b in named:
                 add(make(wording if (b or sc) else "unfalsifiable", m.start(), baseline=base, score=sc, subject=True, bench=b))
         for m in _BETTER.finditer(sent):
+            if _negated(sent, m.start()):
+                continue
             base = _clean_span(m.group(1)) or None
             if base and re.fullmatch(r"(?i)(?:the rest|everything(?: else)?|anything(?: else)?|all the others|everyone)", base):
                 continue
@@ -214,19 +233,19 @@ def extract_benchmark_claims(text: str) -> list[dict]:
                 add(make("beats", m.start(), baseline=base, score=pct.group(1).replace(" ", "") + "%" if pct else None, subject=True))
         # "#1 on <benchmark or leaderboard>"; "#1 on Product Hunt" is not a benchmark
         m = _NUMBER_ONE.search(sent)
-        if m and (_bench_near(sent, m.end(), table) or has_leaderboard_word):
+        if m and not _negated(sent, m.start()) and (_bench_near(sent, m.end(), table) or has_leaderboard_word):
             add(make("number-one", m.end(), score="1"))
         # "+N% on <benchmark>"
         m = _GAIN.search(sent)
-        if m and (_bench_near(sent, m.end(), table) or has_leaderboard_word):
+        if m and not _negated(sent, m.start()) and (_bench_near(sent, m.end(), table) or has_leaderboard_word):
             add(make("percent-gain", m.end(), score=m.group(0).split("%")[0].replace(" ", "") + "%"))
         # "scores 92.3% on <benchmark>"
         for m in _SCORE.finditer(sent):
-            if _bench_near(sent, m.end(), table):
+            if not _negated(sent, m.start()) and _bench_near(sent, m.end(), table):
                 add(make("reported-score", m.end(), score=m.group(1).replace(" ", "")))
         # SOTA / state of the art: specific when a benchmark is named after it, vague otherwise
         m = _SOTA.search(sent)
-        if m:
+        if m and not _negated(sent, m.start()):
             b = _bench_near(sent, m.end(), table) if any_bench else None
             if b and b not in benches_done:
                 add(make("state-of-the-art", m.end()))
@@ -237,7 +256,7 @@ def extract_benchmark_claims(text: str) -> list[dict]:
             low = sent.lower()
             for phrase in unf:
                 i = low.find(phrase)
-                if i >= 0 and phrase not in ("sota", "state of the art", "state-of-the-art"):
+                if i >= 0 and phrase not in ("sota", "state of the art", "state-of-the-art") and not _negated(sent, i):
                     add(make("unfalsifiable", i))
                     break
     return rows

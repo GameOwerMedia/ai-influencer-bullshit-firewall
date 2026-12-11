@@ -162,6 +162,14 @@ def test_one_unchecked_brag_is_25_points(T, tmp_path):
     assert r["claim_checks"]["points"] == 25 and r["bullshit_level"] == base + 25
 
 
+def test_a_denied_statement_adds_no_part_f_points(T, tmp_path):
+    base = "Comment AI and I'll DM you the link."
+    plain = T.pipeline([base], offline=True, out_dir=tmp_path / "a")
+    for i, denied in enumerate(["Our model is not state of the art.", "Zeta-7B did not beat GPT-4o on HumanEval."]):
+        r = T.pipeline([f"{base} {denied}"], offline=True, out_dir=tmp_path / f"d{i}")
+        assert "claim_checks" not in r and r["bullshit_level"] == plain["bullshit_level"], denied
+
+
 def test_unset_shbf_starts_no_process_and_uses_no_network(aibf, T, tmp_path, monkeypatch):
     H = aibf._sibling("hooks")
 

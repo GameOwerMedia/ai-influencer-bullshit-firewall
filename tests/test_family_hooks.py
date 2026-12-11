@@ -44,6 +44,38 @@ def test_extraction_table(text, expected):
     assert sorted((r["wording"], r["benchmark"]) for r in rows) == sorted(expected), rows
 
 
+NEGATED = [
+    "Our model is not state of the art, but it is useful for small jobs.",
+    "Zeta-7B did not beat GPT-4o on HumanEval.",
+    "Zeta is not SOTA on MMLU.",
+    "Zeta isn't #1 on LMArena.",
+    "Zeta isn’t #1 on LMArena.",
+    "Zeta has never outperformed Claude on SWE-bench.",
+    "Zeta doesn't even come close to beating GPT-4o on MMLU.",
+    "Zeta cannot surpass Claude on GPQA.",
+    "Zeta did not score 92.3% on GPQA.",
+    "This is not the best model ever.",
+    "Zeta fails to beat GPT-4o on HumanEval.",
+]
+
+
+@pytest.mark.parametrize("text", NEGATED)
+def test_a_denied_statement_is_not_a_brag_and_earns_no_part_f_points(text):
+    assert H.extract_benchmark_claims(text) == []
+    assert H.benchmark_block(text, offline=True) is None
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Zeta is not state of the art, but Zeta-7B beats GPT-4o on HumanEval.", [("beats", "HumanEval")]),
+    ("Zeta-7B is not only SOTA on MMLU, it is also #1 on LMArena.", [("state-of-the-art", "MMLU"), ("number-one", "LMArena")]),
+    ("I can't believe Zeta-7B beats GPT-4o on HumanEval.", [("beats", "HumanEval")]),
+    ("Not one other model beats Zeta-7B on MMLU.", [("beats", "MMLU")]),
+])
+def test_a_denial_does_not_hide_a_real_brag_next_to_it(text, expected):
+    rows = H.extract_benchmark_claims(text)
+    assert sorted((r["wording"], r["benchmark"]) for r in rows) == sorted(expected), rows
+
+
 def test_a_row_has_exactly_the_documented_fields_and_a_quoted_span():
     (row,) = H.extract_benchmark_claims("Zeta-7B beats GPT-4o on HumanEval, pass@1 of 91%.")
     assert set(row) == {"model", "benchmark", "metric", "score", "baseline", "wording", "span"}
