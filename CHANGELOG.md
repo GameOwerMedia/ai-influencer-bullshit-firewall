@@ -20,7 +20,7 @@ No tag or release has been made yet; 0.1.0 below was never tagged either.
 - `aibf read`: public readers (web page, feed, GitHub, Wikipedia, Wikidata, Internet Archive, Mastodon and ActivityPub, Bluesky, Hacker News, DOI, YouTube through your own yt-dlp). The Internet Archive reader and the opt-in third-party reader proxy are not verified live.
 - `aibf handle`: the one-name account check on named sites, with its guardrails in code (one name, explicit acknowledgement and purpose, at most eight sites, no batch, no schedule, stop at the first block). Seventeen sites are checkable; fourteen are listed as unavailable without a login.
 - MCP: the research steps, `gate_check` and `read_public` next to `check_post`. The account check, the third-party reader flag, the YouTube reader and any path or tool argument are not exposed.
-- `tests/deep` (155) and `tests/reach` (705) run in the suite and in CI; `tests/test_wiring.py` covers the wiring; `python tests/deep/catch_rate.py` prints the measured catch rate of the deterministic gates.
+- `tests/deep` (155) and `tests/reach` (992) run in the suite and in CI; `tests/test_wiring.py` covers the wiring; `python tests/deep/catch_rate.py` prints the measured catch rate of the deterministic gates.
 - NOTICE credits sherlock-project/sherlock (MIT) and Panniantong/Agent-Reach (MIT) as ideas only: no code or data file was copied.
 
 ### Changed
@@ -97,6 +97,12 @@ No tag or release has been made yet; 0.1.0 below was never tagged either.
 - robots.txt is never read through a redirect. Any 3xx answer for it, also to the same host over another scheme, to a `www.` variant or to another path, is `ROBOTS_UNCHECKED` and the page is not fetched; the same holds when a fetcher that follows redirects by itself shows another address for it (`read web`, `read feed`, `research fetch`).
 - A question is only a sentence whose own last character is a question mark, after closing quotes and brackets of every kind are set aside; a question mark inside a quotation that the sentence reports ("He said "why?"") does not make it a question, and a question that holds a name, a number or a date is a claim like any sentence. The same quotes and brackets are set aside before the words are counted under `--strict-untagged`.
 - A page whose `<title>` is never closed no longer hides its body: the title is cut at 200 characters and the rest of the page is read as the page, so a bot-check sentence behind it is found.
+- A denied statement is no longer a benchmark brag: "not state of the art", "did not beat X on Y", "isn't #1" and "never outperformed" give no row and no part F points.
+- A timeout of a child program now ends the whole process tree (`aibf_safety.run_tree`, also used by the reader runner of the account check and by the dormant SHBF call). On Windows a venv's `python.exe` is a launcher, and the real interpreter it started went on running after the timeout; elsewhere the child leads its own process group.
+- The wrapper check no longer takes a weights path alone as an own model: an empty file, or one under 1 MiB when its size is known, is a placeholder, and a real weights file counts as evidence only together with code that loads a model or trains one. An empty `weights/model.safetensors` no longer hides WRAPPER_CLAIM_MISMATCH.
+- The wrapper check cuts a key-shaped string out of a file path before it prints the path as evidence.
+- For `aibf check --caption`, `family.subject.ref` is the sha256 of the pasted text (it was the hash of the empty string); `report.json` carries it as `caption_sha256`.
+- README and this changelog gave two different counts for `tests/reach`; both now state the collected number. SKILL.md no longer suggests `pip install aibf` (there is no PyPI release; install from a clone with `pip install .`).
 
 ## [0.1.0] - 2026-12-10
 

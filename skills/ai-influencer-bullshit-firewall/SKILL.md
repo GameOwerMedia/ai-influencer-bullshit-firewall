@@ -73,7 +73,7 @@ evidence-backed plan for the user's own setup.
 All mechanical work is one Python script, `scripts/aibf.py` in this skill's folder
 (the folder that contains this SKILL.md). Any agent that can run a shell command can use it;
 below, `<skill-folder>` stands for that folder (quote the path, it may contain spaces).
-If the package is installed (`pip install aibf`), the `aibf` command works from anywhere:
+If the package is installed (`pip install .` in a clone of the repository; there is no PyPI release), the `aibf` command works from anywhere:
 
 ```
 python "<skill-folder>/scripts/aibf.py" doctor                          # what is installed, where state lives
