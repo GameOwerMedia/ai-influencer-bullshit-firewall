@@ -114,6 +114,23 @@ def test_the_family_block_is_in_report_json_and_not_in_the_markdown(T, tmp_path)
     assert [p["key"] for p in j["family"]["parts"]] == ["bait", "source", "code", "provenance", "reputation", "claims"]
 
 
+def test_the_subject_of_pasted_caption_text_is_the_sha256_of_that_text(T, tmp_path):
+    one, two = "Acme Motion is a small utility for editing videos.", "Acme Cut is another small utility for trimming clips."
+    refs = {}
+    for name, text in (("one", one), ("two", two)):
+        r = T.pipeline([], caption=text, offline=True, out_dir=tmp_path / name)
+        refs[name] = r["family"]["subject"]
+        assert refs[name] == {"type": "post", "ref": hashlib.sha256(text.encode("utf-8")).hexdigest(), "retrieved": refs[name]["retrieved"]}
+        j = json.loads((tmp_path / name / "report.json").read_text(encoding="utf-8"))
+        assert j["family"]["subject"] == refs[name] and text not in json.dumps(j["family"])
+    assert refs["one"]["ref"] != refs["two"]["ref"] != hashlib.sha256(b"").hexdigest()
+    # the same text as a positional input names the same post
+    assert T.pipeline([one], offline=True, out_dir=tmp_path / "pos")["family"]["subject"]["ref"] == refs["one"]["ref"]
+    # a link still wins and loses its query
+    r = T.pipeline(["https://social.example/p/123?utm=x"], caption=one, offline=True, out_dir=tmp_path / "url")
+    assert r["family"]["subject"]["ref"] == "https://social.example/p/123"
+
+
 def test_an_unreachable_post_has_a_family_block_with_no_level(T, tmp_path, monkeypatch):
     monkeypatch.setattr(T, "fetch_page", lambda url, browser="auto": {"ok": False, "tried": [], "blocked": "HTTP 403"})
     monkeypatch.setattr(T, "clip", lambda *a, **k: {"status": "BLOCKED_BY_SITE"})

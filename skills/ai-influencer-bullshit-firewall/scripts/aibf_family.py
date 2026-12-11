@@ -77,6 +77,9 @@ def _subject(report: dict, retrieved: str) -> dict:
     if url:
         ref = _clean(re.sub(r"[?#].*$", "", url.strip()), 300)
         return {"type": "post", "ref": ref, "retrieved": retrieved}
+    pasted = report.get("caption_sha256")
+    if not inputs and isinstance(pasted, str) and re.fullmatch(r"[0-9a-f]{64}", pasted):
+        return {"type": "post", "ref": pasted, "retrieved": retrieved}       # text from --caption: the sha256 of that text
     blob = "\n".join(inputs)[:20000]
     return {"type": "post", "ref": hashlib.sha256(blob.encode("utf-8", "replace")).hexdigest(), "retrieved": retrieved}
 

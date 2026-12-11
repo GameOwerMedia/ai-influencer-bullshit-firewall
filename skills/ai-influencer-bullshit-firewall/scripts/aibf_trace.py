@@ -2480,6 +2480,9 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
     d = E.abs_path(out_dir or (E.home() / "checks" / f"{_stamp()}_{_safe_name(key.split('/')[-1] or key)}"))
     d.mkdir(parents=True, exist_ok=True)
     report: dict = {"input": inputs, "dir": d.as_posix(), "notes": [], "steps": []}
+    if caption:
+        # The pasted text is not an input, so the family block names its post by this hash (the text itself is not kept).
+        report["caption_sha256"] = hashlib.sha256(caption.encode("utf-8", "replace")).hexdigest()
     sources: dict[str, str] = {}
     blocked_site = False
 
