@@ -43,12 +43,15 @@ def test_url_problem(url, bad):
 class FakeResponse:
     def __init__(self, status, headers, body):
         self.status, self._h, self._b = status, headers, body
+        self._pos = 0
 
     def getheaders(self):
         return list(self._h)
 
-    def read(self, n=-1):
-        return self._b if n < 0 else self._b[:n]
+    def read(self, n=-1):                       # a stream: what was read is gone, and the end is an empty answer
+        chunk = self._b[self._pos:] if n is None or n < 0 else self._b[self._pos:self._pos + n]
+        self._pos += len(chunk)
+        return chunk
 
 
 class FakeConn:
@@ -236,3 +239,112 @@ def test_non_ascii_path_and_query_are_percent_encoded_before_the_request():
     f("https://example.com/q/\u017c\u00f3\u0142w?x=\u0105&y=a%20b", "GET", {})
     path = log[0]["path"]
     assert path.isascii() and path == "/q/%C5%BC%C3%B3%C5%82w?x=%C4%85&y=a%20b"
+
+
+# ------------------------------------------------------------------------------------------------ one deadline for the whole call
+
+class _Tick:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
+def _slow_fetcher(clk, script, *, step, hosts, **kw):
+    tried = []
+
+    def opener(scheme, host, ip, port, timeout):
+        tried.append((ip, timeout))
+        clk.t += step
+        if script is None:
+            raise socket.timeout("black hole")
+        return FakeConn(script, [], ip, host)
+    return nf.make_fetcher(resolver=lambda h, p: hosts, opener=opener, clock=clk, **kw), tried
+
+
+def test_many_unreachable_addresses_cannot_run_past_the_deadline():
+    hosts = [f"93.184.216.{i}" for i in range(20, 40)]
+    clk = _Tick()
+    f, tried = _slow_fetcher(clk, None, step=25, hosts=hosts, deadline=40)
+    with pytest.raises(nf.FetchError) as e:
+        f("https://example.com/", "GET", {})
+    assert e.value.code == "TIMEOUT" and "deadline" in str(e.value) and len(tried) == 2
+    assert tried[0][1] == 20 and tried[1][1] == 15            # a later attempt never gets more time than the deadline has left
+    f, tried = _slow_fetcher(_Tick(), None, step=0, hosts=hosts, deadline=1000)
+    with pytest.raises(nf.FetchError) as e:
+        f("https://example.com/", "GET", {})
+    assert e.value.code == "TIMEOUT" and len(tried) == nf.MAX_ADDRESSES_TRIED          # only a few of the checked addresses are tried
+
+
+def test_the_deadline_is_checked_before_every_redirect_hop():
+    clk = _Tick()
+    f, tried = _slow_fetcher(clk, [FakeResponse(302, [("Location", "/b")], b""), FakeResponse(200, [], b"late")], step=70, hosts=["93.184.216.34"], deadline=60)
+    with pytest.raises(nf.FetchError) as e:
+        f("https://example.com/a", "GET", {})
+    assert e.value.code == "TIMEOUT" and len(tried) == 1
+
+
+def test_eight_blackholed_addresses_cost_at_most_a_few_attempts_and_never_more_than_the_deadline():
+    hosts = [f"93.184.216.{i}" for i in range(20, 28)]
+    clk = _Tick()
+    f, tried = _slow_fetcher(clk, None, step=20, hosts=hosts, timeout=20, deadline=60)
+    with pytest.raises(nf.FetchError):
+        f("https://example.com/", "GET", {})
+    assert clk.t <= 60 and len(tried) <= nf.MAX_ADDRESSES_TRIED          # the worst case used to be 6 hops x 8 addresses x 20 seconds
+
+
+def test_a_body_sent_a_few_bytes_at_a_time_ends_at_the_deadline():
+    clk = _Tick()
+
+    class Trickle:
+        status = 200
+
+        def getheaders(self):
+            return []
+
+        def read1(self, n):
+            clk.t += 10
+            return b"x"
+    f, _ = _slow_fetcher(clk, [Trickle()], step=0, hosts=["93.184.216.34"], deadline=60)
+    with pytest.raises(nf.FetchError) as e:
+        f("https://example.com/", "GET", {})
+    assert e.value.code == "TIMEOUT" and "reading" in str(e.value)
+
+
+def test_a_name_lookup_that_never_answers_ends_at_the_deadline():
+    import threading
+    import time
+    gate = threading.Event()
+
+    def resolver(host, port):
+        gate.wait(10)
+        return ["93.184.216.34"]
+    f = nf.make_fetcher(resolver=resolver, opener=lambda *a: pytest.fail("connected without an address"), deadline=0.3)
+    t0 = time.monotonic()
+    with pytest.raises(nf.FetchError) as e:
+        f("https://example.com/", "GET", {})
+    took = time.monotonic() - t0
+    gate.set()
+    assert e.value.code == "TIMEOUT" and "lookup" in str(e.value) and took < 5
+
+
+def test_a_lookup_error_keeps_its_type_through_the_time_limit():
+    def resolver(host, port):
+        raise nf.FetchError("no such host", "DNS")
+    with pytest.raises(nf.FetchError) as e:
+        nf.make_fetcher(resolver=resolver)("https://nonexistent.example/", "GET", {})
+    assert e.value.code == "DNS"
+
+
+def test_the_nofollow_sibling_returns_a_redirect_answer_and_keeps_every_guard():
+    f, log = fetcher([FakeResponse(302, [("Location", "https://other.example.org/c")], b"moved"), FakeResponse(200, [], b"end")])
+    r = f.nofollow("https://example.com/a", "GET", {})
+    assert r.status == 302 and r.headers["location"] == "https://other.example.org/c" and r.url == "https://example.com/a" and len(log) == 1
+    assert not hasattr(f.nofollow, "nofollow")
+    f, log = fetcher([FakeResponse(200, [], b"x")], hosts={"example.com": ["10.0.0.1"]})
+    with pytest.raises(nf.Refused):
+        f.nofollow("https://example.com/", "GET", {})
+    assert log == []
+    with pytest.raises(nf.Refused):
+        f.nofollow("https://example.com/", "POST", {})

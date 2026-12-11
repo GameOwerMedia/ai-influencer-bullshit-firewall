@@ -31,6 +31,7 @@ import os
 import re
 import secrets
 import sys
+import threading
 import time
 import urllib.parse
 from pathlib import Path
@@ -71,7 +72,13 @@ STRONG_BLOCK_TEXT = ("just a moment", "checking your browser", "attention requir
                      "/__challenge/", "px-captcha", "cf-chl-", "request blocked", "bot verification", "incapsula incident")
 WEAK_BLOCK_TEXT = ("captcha", "access denied", "blocked")    # only trusted on small pages
 WEAK_BLOCK_MAX_BODY = 20_000
-LOGIN_PATH = re.compile(r"/(login|log-in|signin|sign-in|sign_in|accounts?/login|sso|auth|authenticate|session/new|i/flow/login)(/|$|\?)", re.I)
+LOGIN_PATH = re.compile(r"/(login|log-in|signin|sign-in|sign_in|accounts?/login|sso|auth|authenticate|session/new|i/flow/login)(?:\.\w{2,5})?(/|$|\?)", re.I)
+# a page that asks the visitor to sign in is a wall, never an answer about an account (own wording, small list)
+LOGIN_WALL_TEXT = ("sign in to continue", "log in to continue", "please log in", "please sign in", "you must be logged in",
+                   "you need to be logged in", "sign in to view", "log in to view", "create an account to continue")
+_PASSWORD_FIELD = re.compile(r"""<input\b[^>]*?\btype\s*=\s*["']?password""", re.I)
+ABSENCE_PHRASE_MIN = 12            # an absence phrase shorter than this would match too much of a page
+EXCERPT_MAX = 80                   # characters of a matched slice that are quoted in a result
 
 _AUTOMATION_ENV = ("CI", "GITHUB_ACTIONS", "TF_BUILD", "JENKINS_URL", "GITLAB_CI", "BUILDKITE", "CIRCLECI", "TRAVIS")
 _PURPOSE_REFUSED = re.compile(
@@ -227,8 +234,12 @@ def _check_signal(sig, label, problems, *, absence: bool):
     elif t == "json_field":
         if not isinstance(sig.get("path"), str):
             problems.append(f"{label}: 'path' must be a string")
-        if not any(k in sig for k in ("equals", "equals_name", "non_empty", "exists")):
-            problems.append(f"{label}: needs one of equals, equals_name, non_empty, exists")
+        if not any(k in sig for k in ("equals", "equals_name", "non_empty", "exists", "contains")):
+            problems.append(f"{label}: needs one of equals, equals_name, non_empty, exists, contains")
+        if "contains" in sig and not (isinstance(sig["contains"], str) and sig["contains"]):
+            problems.append(f"{label}: 'contains' must be a non-empty string")
+        if "underscore_is_space" in sig and not isinstance(sig["underscore_is_space"], bool):
+            problems.append(f"{label}: 'underscore_is_space' must be true or false")
     elif t == "redirect":
         try:
             re.compile(sig.get("final_url_regex", ""))
@@ -243,18 +254,59 @@ def _check_signal(sig, label, problems, *, absence: bool):
 
 
 def _check_marker(m, label, problems):
-    if isinstance(m, dict) and "any_of" in m:
-        items = m["any_of"]
-        if not (isinstance(items, list) and items):
-            problems.append(f"{label}: any_of must be a non-empty list")
+    for combo in ("any_of", "all_of"):
+        if isinstance(m, dict) and combo in m:
+            items = m[combo]
+            if not (isinstance(items, list) and items):
+                problems.append(f"{label}: {combo} must be a non-empty list")
+                return
+            for i, sub in enumerate(items):
+                _check_marker(sub, f"{label}.{combo}[{i}]", problems)
             return
-        for i, sub in enumerate(items):
-            _check_marker(sub, f"{label}.any_of[{i}]", problems)
-        return
     if isinstance(m, dict) and m.get("type") in ("status", "redirect"):
         problems.append(f"{label}: a positive marker must come from the page body, not from status or redirect")
         return
     _check_signal(m, label, problems, absence=False)
+
+
+def _binds_name(m) -> bool:
+    """True when a positive marker can only be satisfied by something that carries the queried name: a JSON field that must
+    equal the name (or contain it), or a text in which every alternative contains {name}. A marker that is merely 'a field is
+    present' or 'a fixed phrase is on the page' proves nothing about THIS name. Of several alternatives (any_of) all must
+    bind; of several required markers (all_of) one that binds is enough."""
+    if not isinstance(m, dict):
+        return False
+    if "any_of" in m:
+        return isinstance(m["any_of"], list) and bool(m["any_of"]) and all(_binds_name(x) for x in m["any_of"])
+    if "all_of" in m:
+        return isinstance(m["all_of"], list) and any(_binds_name(x) for x in m["all_of"])
+    t = m.get("type")
+    if t == "text":
+        c = m.get("contains")
+        c = [c] if isinstance(c, str) else c
+        return isinstance(c, list) and bool(c) and all(isinstance(x, str) and "{name}" in x for x in c)
+    if t == "json_field":
+        return (m.get("equals_name") is True
+                or (isinstance(m.get("equals"), str) and "{name}" in m["equals"])
+                or (isinstance(m.get("contains"), str) and "{name}" in m["contains"]))
+    return False
+
+
+def _check_absence_phrase(sig, label, problems):
+    """A phrase in the body may stand for 'no such account' only with the status it was observed with, and only when it is
+    long enough to be a sentence of the site and not a word that a footer or a banner also uses."""
+    t = sig.get("type")
+    if t == "text":
+        c = sig.get("contains")
+        phrases = [c] if isinstance(c, str) else (c if isinstance(c, list) else [])
+    elif t == "json_field" and "contains" in sig:
+        phrases = [sig["contains"]]
+    else:
+        return
+    if not sig.get("when_status"):
+        problems.append(f"{label}: a phrase in the body can mean 'absent' only together with 'when_status'")
+    if any(isinstance(x, str) and len(x) < ABSENCE_PHRASE_MIN for x in phrases):
+        problems.append(f"{label}: an absence phrase must be at least {ABSENCE_PHRASE_MIN} characters")
 
 
 def validate_rule(rule) -> list[str]:
@@ -295,6 +347,8 @@ def validate_rule(rule) -> list[str]:
     else:
         for i, sig in enumerate(absence):
             _check_signal(sig, f"{lbl} absence[{i}]", problems, absence=True)
+            if isinstance(sig, dict):
+                _check_absence_phrase(sig, f"{lbl} absence[{i}]", problems)
     pres = rule.get("presence")
     if not isinstance(pres, dict):
         problems.append(f"{lbl}: presence must be an object")
@@ -306,6 +360,9 @@ def validate_rule(rule) -> list[str]:
             problems.append(f"{lbl}: a positive marker is required (absence alone never means EXISTS)")
         else:
             _check_marker(pres["marker"], f"{lbl} presence.marker", problems)
+            if not _binds_name(pres["marker"]):
+                problems.append(f"{lbl} presence.marker: a positive marker must carry the queried name (equals_name, or {{name}} in "
+                                "every text alternative); a field that is merely present proves nothing about this name")
     kn = rule.get("known_name")
     try:
         validate_single_name(kn)
@@ -441,57 +498,92 @@ def _fill(tpl: str, name: str) -> str:
     return tpl.replace("{name}", name)
 
 
-def _norm(s: str) -> str:
-    return s.replace("_", " ").casefold()
+def _clip(value, limit: int = EXCERPT_MAX) -> str:
+    """A short printable slice of what matched (no control characters, no line breaks), for the evidence of a result."""
+    return re.sub(r"[^\x20-\x7e]", "?", str(value))[:limit]
+
+
+def _same_account(found: str, wanted: str, sig: dict) -> bool:
+    """The account string of the record and the queried name, compared as they are (case folded unless the site is case
+    sensitive). An underscore is the same as a space only for a site whose rule says so; 'alice_bob' is not 'Alice Bob'."""
+    if sig.get("underscore_is_space"):
+        found, wanted = found.replace("_", " "), wanted.replace("_", " ")
+    return found == wanted if sig.get("case_sensitive") else found.casefold() == wanted.casefold()
+
+
+def _signal_match(sig: dict, ctx: _Ctx) -> str | None:
+    """The exact short slice of the response that satisfied a signal, or None when it did not."""
+    ws = sig.get("when_status")
+    if ws is not None and ctx.status not in ws:
+        return None
+    t = sig["type"]
+    if t == "status":
+        return f"HTTP {ctx.status}" if ctx.status in sig["values"] else None
+    if t == "text":
+        c = sig["contains"]
+        for x in ([c] if isinstance(c, str) else c):
+            needle = _fill(x, ctx.name).lower()
+            at = ctx.lower.find(needle)
+            if at >= 0:
+                raw = re.search(re.escape(needle), ctx.text, re.I)
+                return _clip(raw.group(0) if raw else ctx.lower[at:at + len(needle)])
+        return None
+    if t == "body_equals":
+        return _clip(sig["value"]) if ctx.text.strip() == sig["value"] else None
+    if t == "redirect":
+        m = re.search(sig["final_url_regex"], ctx.final_url)
+        return _clip(m.group(0)) if m else None
+    j = ctx.json
+    if j is _MISSING:
+        return None
+    if t == "json_empty":
+        return "[]" if isinstance(j, list) and not j else None          # the documented answer is an empty list; null and {} are not it
+    v = _jget(j, sig["path"])
+    if sig.get("exists"):
+        return f"{_clip(sig['path'])} present" if v is not _MISSING else None
+    if v is _MISSING or v is None:
+        return None
+    if sig.get("non_empty"):
+        return f"{_clip(sig['path'])} non-empty" if v not in ("", [], {}) and v is not False else None
+    if not isinstance(v, str):
+        return None
+    if "contains" in sig:
+        raw = re.search(re.escape(_fill(sig["contains"], ctx.name)), v, re.I)
+        return _clip(raw.group(0)) if raw else None
+    if sig.get("equals_name"):
+        return _clip(v) if _same_account(v, ctx.name, sig) else None
+    if "equals" in sig:
+        return _clip(v) if _same_account(v, _fill(sig["equals"], ctx.name), sig) else None
+    return None
 
 
 def _signal_hit(sig: dict, ctx: _Ctx) -> bool:
-    ws = sig.get("when_status")
-    if ws is not None and ctx.status not in ws:
-        return False
-    t = sig["type"]
-    if t == "status":
-        return ctx.status in sig["values"]
-    if t == "text":
-        c = sig["contains"]
-        c = [c] if isinstance(c, str) else c
-        return any(_fill(x, ctx.name).lower() in ctx.lower for x in c)
-    if t == "body_equals":
-        return ctx.text.strip() == sig["value"]
-    if t == "redirect":
-        return bool(re.search(sig["final_url_regex"], ctx.final_url))
-    j = ctx.json
-    if j is _MISSING:
-        return False
-    if t == "json_empty":
-        return j is None or j == [] or j == {}
-    v = _jget(j, sig["path"])
-    if sig.get("exists"):
-        return v is not _MISSING
-    if v is _MISSING or v is None:
-        return False
-    if sig.get("non_empty"):
-        return v not in ("", [], {}) and v is not False
-    if not isinstance(v, str):
-        return False
-    if sig.get("equals_name"):
-        return v == ctx.name if sig.get("case_sensitive") else _norm(v) == _norm(ctx.name)
-    if "equals" in sig:
-        want = _fill(sig["equals"], ctx.name)
-        return v == want if sig.get("case_sensitive") else _norm(v) == _norm(want)
-    return False
+    return _signal_match(sig, ctx) is not None
+
+
+def _marker_match(marker: dict, ctx: _Ctx) -> str | None:
+    if "any_of" in marker:
+        for m in marker["any_of"]:
+            found = _marker_match(m, ctx)
+            if found is not None:
+                return found
+        return None
+    if "all_of" in marker:
+        found = [_marker_match(m, ctx) for m in marker["all_of"]]
+        return " + ".join(found) if all(f is not None for f in found) else None
+    return _signal_match(marker, ctx)
 
 
 def _marker_hit(marker: dict, ctx: _Ctx) -> bool:
-    if "any_of" in marker:
-        return any(_marker_hit(m, ctx) for m in marker["any_of"])
-    return _signal_hit(marker, ctx)
+    return _marker_match(marker, ctx) is not None
 
 
 def describe_signal(sig: dict) -> str:
     """Fixed wording for a rule signal (never page content)."""
     if "any_of" in sig:
         return " or ".join(describe_signal(s) for s in sig["any_of"])
+    if "all_of" in sig:
+        return " and ".join(describe_signal(s) for s in sig["all_of"])
     t = sig.get("type")
     if t == "status":
         return "HTTP " + "/".join(str(v) for v in sig["values"])
@@ -501,7 +593,7 @@ def describe_signal(sig: dict) -> str:
     if t == "body_equals":
         return f"body equal to {sig['value']}"
     if t == "json_empty":
-        return "empty JSON result"
+        return "empty JSON list"
     if t == "redirect":
         return f"redirect to {sig['final_url_regex']}"
     if t == "json_field":
@@ -511,6 +603,8 @@ def describe_signal(sig: dict) -> str:
             return f"JSON field '{sig['path']}' non-empty"
         if sig.get("equals_name"):
             return f"JSON field '{sig['path']}' equal to the name"
+        if "contains" in sig:
+            return f"JSON field '{sig['path']}' containing {sig['contains']!r}"
         return f"JSON field '{sig['path']}' equal to {sig.get('equals')!r}"
     return "signal"
 
@@ -540,10 +634,24 @@ def _block_text(ctx: _Ctx, *, weak_any_size: bool = False) -> str | None:
     return None
 
 
+def _login_wall(ctx: _Ctx) -> str | None:
+    """Why a body that is not JSON is a sign-in page: a password field, or one of the sign-in sentences. A sign-in page
+    answers nothing about an account, whatever else it says (it may well repeat the name that was asked for)."""
+    if ctx.json is not _MISSING:
+        return None
+    if _PASSWORD_FIELD.search(ctx.text[:300_000]):
+        return "a password field"
+    low = ctx.lower[:200_000]
+    for m in LOGIN_WALL_TEXT:
+        if m in low:
+            return f"the text {m!r}"
+    return None
+
+
 def evaluate(rule: dict, name: str, resp: _Resp, request_url: str) -> dict:
-    """Decide the state from one response. Returns {state, error_code, reason, signal}."""
-    def out(state, code, reason, signal=""):
-        return {"state": state, "error_code": code, "reason": reason, "signal": signal}
+    """Decide the state from one response. Returns {state, error_code, reason, signal, excerpt}."""
+    def out(state, code, reason, signal="", excerpt=None):
+        return {"state": state, "error_code": code, "reason": reason, "signal": signal, "excerpt": excerpt}
 
     status = resp.status
     if status in HARD_BLOCK_STATUS:
@@ -570,22 +678,31 @@ def evaluate(rule: dict, name: str, resp: _Resp, request_url: str) -> dict:
         if _block_text(ctx):
             return out(BLOCKED, "CHALLENGE_PAGE", f"HTTP {status} with a challenge page")
         return out(UNKNOWN, "UPSTREAM_5XX", f"HTTP {status}: the site had a server error; this is not evidence about the account")
+    wall = _login_wall(ctx)
+    if wall:
+        return out(BLOCKED, "LOGIN_WALL", f"the page asks the visitor to sign in ({wall}); a sign-in page says nothing about the account")
 
     pres = rule["presence"]
-    present = status in pres["status"] and _marker_hit(pres["marker"], ctx)
-    absent_sig = next((s for s in rule["absence"] if _signal_hit(s, ctx)), None)
+    seen = _marker_match(pres["marker"], ctx) if status in pres["status"] else None
+    present = seen is not None
+    absent_sig, absent_seen = None, None
+    for cand in rule["absence"]:
+        absent_seen = _signal_match(cand, ctx)
+        if absent_seen is not None:
+            absent_sig = cand
+            break
     bt = _block_text(ctx, weak_any_size=bool(present or absent_sig is not None))
     if bt:
         return out(BLOCKED, "CHALLENGE_PAGE", "the page looks like a bot check, captcha or access-denied page")
     if present and absent_sig is not None:
         return out(UNKNOWN, "CONFLICTING_SIGNALS", "the page shows both the positive marker and an absence signal")
     if present:
-        return out(EXISTS, None, "positive marker found", f"HTTP {status} and {describe_signal(pres['marker'])}")
+        return out(EXISTS, None, "positive marker found", f"HTTP {status} and {describe_signal(pres['marker'])}", seen)
     if absent_sig is not None:
         if ctx.truncated and absent_sig["type"] not in ("status", "redirect"):
             return out(UNKNOWN, "BODY_TRUNCATED", "the response was cut before a marker could be found")
         return out(NOT_FOUND, None, "the site's documented 'no such account' signal was seen",
-                   f"{describe_signal(absent_sig)}" + (f" with HTTP {status}" if absent_sig["type"] != "status" else ""))
+                   f"{describe_signal(absent_sig)}" + (f" with HTTP {status}" if absent_sig["type"] != "status" else ""), absent_seen)
     if ctx.truncated:
         return out(UNKNOWN, "BODY_TRUNCATED", "the response was cut before a marker could be found")
     if status in pres["status"]:
@@ -606,6 +723,7 @@ class HostPacer:
         self.host_delay, self.request_delay, self.clock, self.sleep = host_delay, request_delay, clock, sleep
         self._last_host: dict[str, float] = {}
         self._last_any: float | None = None
+        self._grant: _Grant | None = None       # only a run that passed its gates hands this out (see _granted_pacer); without it nothing is sent
 
     def wait(self, host: str) -> None:
         now = self.clock()
@@ -621,6 +739,23 @@ class HostPacer:
         t = self.clock()
         self._last_host[host] = t
         self._last_any = t
+
+
+class _Grant:
+    """The right to send a few requests: for which names, and how many."""
+    __slots__ = ("names", "left")
+
+    def __init__(self, names, requests):
+        self.names, self.left = frozenset(names), requests
+
+
+def _granted_pacer(*, names, requests, clock, sleep) -> HostPacer:
+    """The pacer of one run that already passed its gates (acknowledgement, purpose, one valid name, the pause between
+    checks). ``check_site`` sends nothing through any other pacer, so a loop over names or sites cannot reach the network
+    without those gates. A grant covers only the names it lists and only as many requests as it states."""
+    pacer = HostPacer(clock=clock, sleep=sleep)
+    pacer._grant = _Grant(names, requests)
+    return pacer
 
 
 def _utc(now) -> str:
@@ -645,7 +780,11 @@ def _error_code_of(exc: BaseException) -> str:
 
 
 def check_site(rule: dict, name: str, *, http_get, pacer: HostPacer, now=None) -> dict:
-    """Check one name on one site with at most one request. Never raises for a site problem."""
+    """Check one name on one site with at most one request. Never raises for a site problem.
+
+    It sends nothing unless the pacer carries a grant for exactly this name (check_username and selftest hand one out
+    after their own gates), and it refuses a name that validate_single_name would refuse: a request goes out only for
+    one valid name that the opt-in, the purpose and the pause between checks were given for."""
     base = {"site_id": rule["id"], "site": rule["site"], "state": UNKNOWN, "url": None, "probe_url": None,
             "method": rule.get("method"), "checked_at": _utc(now), "access": ACCESS, "attempts": [],
             "error_code": None, "reason": "", "evidence": None, "rule_verified": rule.get("verified") or rule.get("observed")}
@@ -653,6 +792,9 @@ def check_site(rule: dict, name: str, *, http_get, pacer: HostPacer, now=None) -
         base.update(state=UNKNOWN, error_code="CANNOT_CHECK_WITHOUT_LOGIN",
                     reason=f"cannot be checked without login ({rule['reason_code']}): {rule['reason']}")
         return finish(base, name)
+    if name not in (".", ".."):                  # a dot segment is answered below as INVALID_NAME, with no request
+        if validate_single_name(name) != name:
+            raise GuardrailRefusal("BAD_NAME", "the name is not one plain account name (a leading @ or white space is stripped by the caller)")
     rx = re.compile(rule["name_regex"])
     if name in (".", "..") or name in rule.get("reserved_names", []) or not rx.match(name):
         why = ("a dot path segment" if name in (".", "..")
@@ -664,6 +806,11 @@ def check_site(rule: dict, name: str, *, http_get, pacer: HostPacer, now=None) -
     profile = rule["profile_url"].replace("{name}", q)
     probe = rule["probe_url"].replace("{name}", q)
     base.update(url=profile, probe_url=probe)
+    grant = getattr(pacer, "_grant", None)
+    if not isinstance(grant, _Grant) or grant.left < 1 or name not in grant.names:
+        raise GuardrailRefusal("GATE_REQUIRED", "a request goes out only inside check_username or selftest, which first ask for the "
+                                                "opt-in, a stated purpose, exactly one name and the pause between checks; nothing was sent")
+    grant.left -= 1
     host = _host(probe)
     pacer.wait(host)
     t0 = pacer.clock()
@@ -697,7 +844,8 @@ def check_site(rule: dict, name: str, *, http_get, pacer: HostPacer, now=None) -
     attempt["error_code"] = verdict["error_code"]
     base["attempts"].append(attempt)
     base.update(state=verdict["state"], error_code=verdict["error_code"], reason=verdict["reason"],
-                evidence={"http_status": resp.status, "signal": verdict["signal"] or None, "final_host": _host(resp.url)})
+                evidence={"http_status": resp.status, "signal": verdict["signal"] or None, "excerpt": verdict["excerpt"],
+                          "final_host": _host(resp.url)})
     return finish(base, name)
 
 
@@ -708,7 +856,10 @@ def finish(result: dict, name: str) -> dict:
 
 def _method_text(r: dict) -> str:
     ev = r.get("evidence") or {}
-    return f"{r['method']} {r['probe_url']}: {ev.get('signal') or 'HTTP ' + str(ev.get('http_status'))}"
+    text = f"{r['method']} {r['probe_url']}: {ev.get('signal') or 'HTTP ' + str(ev.get('http_status'))}"
+    if ev.get("excerpt"):
+        text += f"; the response contained {json.dumps(ev['excerpt'])}"      # the exact slice that matched, quoted
+    return text
 
 
 def render_sentence(r: dict, name: str) -> str:
@@ -733,6 +884,7 @@ def render_sentence(r: dict, name: str) -> str:
 # =================================================================================================
 
 _PROCESS = {"last_name_check": None}
+_PROCESS_LOCK = threading.Lock()
 
 
 def _reset_process_state_for_tests() -> None:
@@ -759,13 +911,14 @@ def check_username(name, sites, *, acknowledge_opt_in, purpose, http_get, rules=
     purpose = validate_purpose(purpose)
     rules = rules or load_rules()
     chosen = select_sites(sites, rules)
-    last = _PROCESS["last_name_check"]
-    t_now = clock()
-    if last is not None and t_now - last < MIN_NAME_INTERVAL:
-        raise GuardrailRefusal("TOO_SOON", f"a second username check within {int(MIN_NAME_INTERVAL)} seconds in one process is "
-                                           "refused: one name per call, and no loops")
-    _PROCESS["last_name_check"] = t_now
-    pacer = HostPacer(clock=clock, sleep=sleep)
+    with _PROCESS_LOCK:          # the read, the refusal and the write are one step, so two overlapping calls cannot both pass
+        last = _PROCESS["last_name_check"]
+        t_now = clock()
+        if last is not None and t_now - last < MIN_NAME_INTERVAL:
+            raise GuardrailRefusal("TOO_SOON", f"a second username check within {int(MIN_NAME_INTERVAL)} seconds in one process is "
+                                               "refused: one name per call, and no loops")
+        _PROCESS["last_name_check"] = t_now
+    pacer = _granted_pacer(names=(name,), requests=len(chosen), clock=clock, sleep=sleep)
     results, stop = [], False
     for rule in chosen:
         if stop:
@@ -815,7 +968,7 @@ def selftest(site_ids, *, acknowledge_opt_in, http_get, rules=None, env=None, no
     _need_fetcher(http_get)
     rules = rules or load_rules()
     chosen = select_sites(site_ids, rules, limit=MAX_SELFTEST_SITES)
-    pacer = HostPacer(clock=clock, sleep=sleep)
+    pacer = _granted_pacer(names=(), requests=0, clock=clock, sleep=sleep)
     out = []
     for rule in chosen:
         item = {"site_id": rule["id"], "site": rule["site"], "passed": False, "problems": []}
@@ -828,6 +981,7 @@ def selftest(site_ids, *, acknowledge_opt_in, http_get, rules=None, env=None, no
             item["problems"].append("NO_RANDOM_CANDIDATE: could not build a random name that the rule regex accepts")
             out.append(item)
             continue
+        pacer._grant = _Grant((rnd, rule["known_name"]), 2)      # the two names of this rule's own test, nothing a caller chose
         r1 = check_site(rule, rnd, http_get=http_get, pacer=pacer, now=now)
         r2 = check_site(rule, rule["known_name"], http_get=http_get, pacer=pacer, now=now)
         item.update(random_name=rnd, random_state=r1["state"], random_error=r1["error_code"],

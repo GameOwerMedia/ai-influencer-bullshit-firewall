@@ -24,8 +24,12 @@ What this reference fetcher guarantees
     change between check and connect; every redirect hop goes through the same check;
   * proxy environment variables are ignored, no cookie jar, caller-supplied Cookie, Authorization and
     Proxy-Authorization headers are dropped;
-  * response size is capped (compressed and decompressed), redirects are capped, timeouts apply;
+  * response size is capped (compressed and decompressed), redirects are capped, timeouts apply: the connect and read
+    timeouts of one socket, and ONE overall deadline for the whole call that also covers the name lookup, every connect
+    and every redirect hop, and ends a body that is sent a few bytes at a time;
   * only GET and HEAD.
+``make_fetcher(...)`` returns the fetcher; ``fetcher.nofollow`` is a sibling that applies the same guards but returns a
+redirect answer as it is instead of following it, for a caller that decides about every hop itself (robots.txt per hop).
 """
 from __future__ import annotations
 
@@ -35,6 +39,7 @@ import ipaddress
 import socket
 import ssl
 import sys
+import threading
 import time
 import urllib.parse
 import zlib
@@ -46,6 +51,9 @@ __all__ = ["FetchError", "Refused", "Response", "make_fetcher", "address_problem
 DEFAULT_TIMEOUT = 20.0
 DEFAULT_MAX_BYTES = 2_000_000
 DEFAULT_MAX_REDIRECTS = 5
+DEFAULT_DEADLINE = 60.0
+MAX_ADDRESSES_TRIED = 3          # of the checked addresses of one host, so many black-holed records cannot stretch one hop
+CHUNK = 65536
 ALLOWED_METHODS = ("GET", "HEAD")
 DEFAULT_USER_AGENT = "aibf-netfetch (read-only fetcher of public pages; AIBF, ai-influencer-bullshit-firewall)"
 DROPPED_HEADERS = ("cookie", "authorization", "proxy-authorization", "host", "content-length")
@@ -115,6 +123,26 @@ def _resolve(host: str, port: int) -> list[str]:
     return out
 
 
+def _resolve_within(resolve, host: str, port: int, seconds: float) -> list[str]:
+    """Run the name lookup with a time limit: getaddrinfo itself has none. A lookup that does not answer in time is
+    abandoned (its helper thread ends whenever the system call returns) and reported as a timeout."""
+    box: dict = {}
+
+    def work():
+        try:
+            box["ok"] = resolve(host, port)
+        except BaseException as exc:        # noqa: BLE001 - handed to the caller below
+            box["err"] = exc
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    t.join(max(0.05, seconds))
+    if t.is_alive():
+        raise FetchError(f"the name lookup for {host} did not answer within the overall deadline", "TIMEOUT")
+    if "err" in box:
+        raise box["err"]
+    return box["ok"]
+
+
 def _open(scheme: str, host: str, ip: str, port: int, timeout: float):
     """One connection to an already-checked address. SNI and Host stay the original host name."""
     if scheme == "https":
@@ -147,9 +175,35 @@ def _decode_body(raw: bytes, encoding: str, max_bytes: int) -> tuple[bytes, bool
     raise FetchError(f"unsupported content-encoding {enc!r}", "BAD_RESPONSE")
 
 
+def _read_body(resp, conn, max_bytes: int, deadline_at: float, clock, timeout: float, host: str) -> bytes:
+    """Read at most max_bytes + 1 bytes, one socket read at a time, each limited by what is left of the overall deadline."""
+    step = getattr(resp, "read1", None) or resp.read
+    chunks, total = [], 0
+    while total <= max_bytes:
+        left = deadline_at - clock()
+        if left <= 0:
+            raise FetchError(f"overall deadline reached while reading {host}", "TIMEOUT")
+        sock = getattr(conn, "sock", None)
+        if sock is not None:
+            try:
+                sock.settimeout(max(0.05, min(timeout, left)))
+            except OSError:
+                pass
+        chunk = step(min(CHUNK, max_bytes + 1 - total))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+    return b"".join(chunks)
+
+
 def make_fetcher(*, timeout: float = DEFAULT_TIMEOUT, max_bytes: int = DEFAULT_MAX_BYTES,
-                 max_redirects: int = DEFAULT_MAX_REDIRECTS, resolver=None, opener=None):
-    """Build an ``http_get`` function. ``resolver`` and ``opener`` exist for tests."""
+                 max_redirects: int = DEFAULT_MAX_REDIRECTS, follow_redirects: bool = True,
+                 deadline: float = DEFAULT_DEADLINE, clock=time.monotonic, resolver=None, opener=None):
+    """Build an ``http_get`` function. ``resolver``, ``opener`` and ``clock`` exist for tests. ``deadline`` is the one
+    limit for a whole call (lookup, connects, redirect hops, body). With ``follow_redirects=False`` a 3xx answer is returned
+    as it is and the caller walks the chain and checks every hop itself. The returned function carries ``.nofollow``, the
+    same fetcher without redirect following."""
     resolve = resolver or _resolve
     open_conn = opener or _open
 
@@ -162,8 +216,11 @@ def make_fetcher(*, timeout: float = DEFAULT_TIMEOUT, max_bytes: int = DEFAULT_M
             hdrs["User-Agent"] = DEFAULT_USER_AGENT          # no caller can forget it: some sites refuse a request without one
         hdrs.setdefault("Accept-Encoding", "gzip")
         hdrs.setdefault("Connection", "close")
+        deadline_at = clock() + deadline
         current, chain = url, []
         for _hop in range(max_redirects + 1):
+            if clock() > deadline_at:
+                raise FetchError("overall deadline reached before the next request", "TIMEOUT")
             why = url_problem(current)
             if why:
                 raise Refused(why)
@@ -173,7 +230,7 @@ def make_fetcher(*, timeout: float = DEFAULT_TIMEOUT, max_bytes: int = DEFAULT_M
             try:                                  # an IP literal is judged as written, without asking DNS
                 addrs = [str(ipaddress.ip_address(host))]
             except ValueError:
-                addrs = resolve(host, port)
+                addrs = _resolve_within(resolve, host, port, deadline_at - clock())
             if not addrs:
                 raise FetchError(f"no address for {host}", "DNS")
             for a in addrs:                       # every resolved address must be public
@@ -184,9 +241,11 @@ def make_fetcher(*, timeout: float = DEFAULT_TIMEOUT, max_bytes: int = DEFAULT_M
             if p.query:
                 path += "?" + urllib.parse.quote(p.query, safe="%:@!$&'()*+,;=-._~/?")
             conn, last_err = None, None
-            for a in addrs:
+            for a in addrs[:MAX_ADDRESSES_TRIED]:
+                if clock() > deadline_at:
+                    raise FetchError(f"overall deadline reached while connecting to {host}", "TIMEOUT")
                 try:
-                    conn = open_conn(p.scheme, host, a, port, timeout)
+                    conn = open_conn(p.scheme, host, a, port, min(timeout, max(0.05, deadline_at - clock())))
                     conn.request(method, path, headers=hdrs)
                     resp = conn.getresponse()
                     break
@@ -210,14 +269,14 @@ def make_fetcher(*, timeout: float = DEFAULT_TIMEOUT, max_bytes: int = DEFAULT_M
                 for k, v in resp.getheaders():
                     k = k.lower()
                     rh[k] = f"{rh[k]}, {v}" if k in rh else v
-                if status in (301, 302, 303, 307, 308) and rh.get("location"):
+                if follow_redirects and status in (301, 302, 303, 307, 308) and rh.get("location"):
                     nxt = urllib.parse.urljoin(current, rh["location"])
                     if p.scheme == "https" and urllib.parse.urlsplit(nxt).scheme.lower() == "http":
                         raise Refused("refusing https-to-http redirect downgrade")
                     chain.append(current)
                     current = nxt
                     continue
-                raw = b"" if method == "HEAD" else resp.read(max_bytes + 1)
+                raw = b"" if method == "HEAD" else _read_body(resp, conn, max_bytes, deadline_at, clock, timeout, host)
             except FetchError:
                 raise                                 # a refusal (for example the https-to-http downgrade) keeps its type and message
             except socket.timeout:
@@ -233,4 +292,7 @@ def make_fetcher(*, timeout: float = DEFAULT_TIMEOUT, max_bytes: int = DEFAULT_M
             return Response(status, rh, body, current, cut or len(raw) > max_bytes, chain)
         raise FetchError("too many redirects", "TOO_MANY_REDIRECTS")
 
+    if follow_redirects:
+        http_get.nofollow = make_fetcher(timeout=timeout, max_bytes=max_bytes, max_redirects=max_redirects, follow_redirects=False,
+                                         deadline=deadline, clock=clock, resolver=resolver, opener=opener)
     return http_get
