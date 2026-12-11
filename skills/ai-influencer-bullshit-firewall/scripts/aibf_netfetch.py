@@ -196,6 +196,12 @@ def _open(scheme: str, host: str, ip: str, port: int, timeout: float):
     return conn
 
 
+def _socket_of(conn):
+    """The socket of a connection. http.client forgets it (``conn.sock`` is None) as soon as it has read the headers of an answer that
+    ends with the connection, but the answer's file still reads from it; ``_aibf_sock`` is the one noted after the request was sent."""
+    return getattr(conn, "sock", None) or getattr(conn, "_aibf_sock", None)
+
+
 def _arm(conn, seconds: float):
     """A timer that cuts the connection when the overall deadline is reached. The socket timeouts bound each single read, but a
     peer that sends one byte just inside them keeps the status line or the headers coming for as long as it likes; closing the
@@ -205,7 +211,7 @@ def _arm(conn, seconds: float):
 
     def fire():
         fired.set()
-        sock = getattr(conn, "sock", None)
+        sock = _socket_of(conn)
         if sock is None:
             return
         for cut in (lambda: sock.shutdown(socket.SHUT_RDWR), sock.close):
@@ -244,7 +250,7 @@ def _read_body(resp, conn, max_bytes: int, deadline_at: float, clock, timeout: f
         left = deadline_at - clock()
         if left <= 0:
             raise FetchError(f"overall deadline reached while reading {host}", "TIMEOUT")
-        sock = getattr(conn, "sock", None)
+        sock = _socket_of(conn)
         if sock is not None:
             try:
                 sock.settimeout(max(0.001, min(timeout, left)))
@@ -314,6 +320,7 @@ def make_fetcher(*, timeout: float = DEFAULT_TIMEOUT, max_bytes: int = DEFAULT_M
                     conn = open_conn(p.scheme, host, a, port, min(timeout, max(0.001, deadline_at - clock())))
                     timer = _arm(conn, deadline_at - clock())
                     conn.request(method, path, headers=hdrs)
+                    conn._aibf_sock = getattr(conn, "sock", None)
                     resp = conn.getresponse()
                     break
                 except socket.timeout:

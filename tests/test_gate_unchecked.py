@@ -185,13 +185,13 @@ def test_a_circled_number_is_not_supported_by_a_span_that_only_has_the_digits_ar
 
 
 def test_a_formula_with_a_subscript_is_a_factual_claim_and_needs_its_subscript_in_the_span(run):
-    out = by_text(G.run_gate(run, report(CITED, "Emissions of CO\u2082 fell."), "mark"))
-    row = out["Emissions of CO\u2082 fell."]
+    text = "the harbour co\u2082 level fell last year."          # no digit, no date, no capital: only the subscript marks it as a number
+    row = by_text(G.run_gate(run, report(CITED, text), "mark"))[text]
     assert row["label"] == "UNSUPPORTED" and row["gate"] == "G2" and row["checked"] is True, row
-    story = "Emissions of CO2 fell last year, the ministry said, and the harbour office agreed with the ministry. " * 2
+    story = "The harbour co2 level fell last year, the ministry said, and the harbour office agreed with the ministry. " * 2
     cr.Engine(run, http_get=None).add_text("https://bridge.example/co2", story)
-    ev = cr.Engine(run, http_get=None).add_evidence("S2", "co2", "Emissions of CO2 fell last year", None)
-    row = next(iter(by_text(G.run_gate(run, report(f"Emissions of CO\u2082 fell. [S2:{ev['id']}]"), "mark")).values()))
+    ev = cr.Engine(run, http_get=None).add_evidence("S2", "co2", "The harbour co2 level fell last year", None)
+    row = next(iter(by_text(G.run_gate(run, report(f"{text} [S2:{ev['id']}]"), "mark")).values()))
     assert row["label"] == "UNSUPPORTED" and row["gate"] == "G5" and "\u2082" in row["reason"], row
 
 

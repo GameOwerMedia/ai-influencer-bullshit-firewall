@@ -548,20 +548,22 @@ def test_a_host_name_that_cannot_be_encoded_is_bad_input_in_the_guard():
 
 # ------------------------------------------------------------------------------------------------ a body cut by the deadline is not complete
 
-def test_a_close_delimited_body_cut_by_the_deadline_is_a_timeout_not_a_page():
-    """No length, no chunking: the end of the data is the end of the connection, so the cut at the deadline looks like a clean end."""
+def test_a_close_delimited_body_cut_by_the_deadline_is_a_timeout_not_a_page(monkeypatch):
+    """No length, no chunking: the end of the data is the end of the connection, so the cut at the deadline looks like a clean end.
+    The cut is made to land while the reader waits (half way to the deadline), which is what happens when the peer's last bytes
+    arrive just before the deadline."""
     import http.client
     import threading
     import time
     stop = threading.Event()
+    real_arm = nf._arm
+    monkeypatch.setattr(nf, "_arm", lambda conn, seconds: real_arm(conn, seconds / 2))
 
-    def drip(sock):
+    def serve(sock):
         try:
             sock.recv(4096)
             sock.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nA fine start of an article. ")
-            while not stop.is_set():
-                sock.sendall(b"x")
-                time.sleep(0.05)
+            stop.wait(10)                                    # then nothing: the reader is waiting when the cut comes
         except OSError:
             pass
         finally:
@@ -569,7 +571,7 @@ def test_a_close_delimited_body_cut_by_the_deadline_is_a_timeout_not_a_page():
 
     def opener(scheme, host, ip, port, timeout):
         a, b = socket.socketpair()
-        threading.Thread(target=drip, args=(b,), daemon=True).start()
+        threading.Thread(target=serve, args=(b,), daemon=True).start()
         conn = http.client.HTTPConnection(host, port, timeout=timeout)
 
         def connect():
@@ -577,7 +579,7 @@ def test_a_close_delimited_body_cut_by_the_deadline_is_a_timeout_not_a_page():
             conn.sock = a
         conn.connect = connect
         return conn
-    f = nf.make_fetcher(resolver=lambda h, p: ["93.184.216.34"], opener=opener, deadline=0.6, timeout=5)
+    f = nf.make_fetcher(resolver=lambda h, p: ["93.184.216.34"], opener=opener, deadline=1.0, timeout=5)
     t0 = time.monotonic()
     try:
         with pytest.raises(nf.FetchError) as e:
@@ -585,4 +587,4 @@ def test_a_close_delimited_body_cut_by_the_deadline_is_a_timeout_not_a_page():
         took = time.monotonic() - t0
     finally:
         stop.set()
-    assert e.value.code == "TIMEOUT" and took < 3, (e.value.code, took)
+    assert e.value.code == "TIMEOUT" and took < 4, (e.value.code, took)
