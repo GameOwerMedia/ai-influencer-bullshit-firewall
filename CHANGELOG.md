@@ -103,6 +103,9 @@ No tag or release has been made yet; 0.1.0 below was never tagged either.
 - The wrapper check cuts a key-shaped string out of a file path before it prints the path as evidence.
 - For `aibf check --caption`, `family.subject.ref` is the sha256 of the pasted text (it was the hash of the empty string); `report.json` carries it as `caption_sha256`.
 - README and this changelog gave two different counts for `tests/reach`; both now state the collected number. SKILL.md no longer suggests `pip install aibf` (there is no PyPI release; install from a clone with `pip install .`).
+- The report files of a check (`report.md`, `report.json` and the packs of the cross-examination) are written with LF line ends on every system. On Windows they had CRLF, so the same check gave different bytes (and a different sha256) on Linux and macOS.
+- The research store refuses a folder in the place of a stored file with its own error ("not a regular file") on every system; on Linux and macOS a folder opens for reading, and the system's own `IsADirectoryError` came out instead.
+- A file argument of the research commands that is named like a Windows device (`NUL`, `AUX`, `con.txt`, `COM1:`, a path in the device namespace) is refused as "not a regular file" by its name, before the system is asked about it; some Windows versions answer such a stat with "no such file".
 
 ## [0.1.0] - 2026-12-10
 
