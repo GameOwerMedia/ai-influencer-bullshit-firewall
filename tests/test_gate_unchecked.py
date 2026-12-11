@@ -195,6 +195,38 @@ def test_a_formula_with_a_subscript_is_a_factual_claim_and_needs_its_subscript_i
     assert row["label"] == "UNSUPPORTED" and row["gate"] == "G5" and "\u2082" in row["reason"], row
 
 
+def _cited_row(run, url, story, span, sentence):
+    sid = cr.Engine(run, http_get=None).add_text(url, story)["source"]
+    ev = cr.Engine(run, http_get=None).add_evidence(sid, "claim", span, None)
+    return next(iter(by_text(G.run_gate(run, report(f"{sentence} [{sid}:{ev['id']}]"), "mark")).values()))
+
+
+def test_a_subscript_glued_to_a_digit_by_an_invisible_character_is_not_a_lone_subscript(run):
+    tail = ", the ministry said, and the harbour office agreed with the ministry. " * 2
+    sentence = "the harbour co\u2082 level fell last year."
+    for glue in ("\u200b", "\u2060", "\u00ad"):
+        story = "The harbour 10" + glue + "\u2082 level fell last year" + tail
+        row = _cited_row(run, f"https://bridge.example/glue{ord(glue[0])}", story, "The harbour 10" + glue + "\u2082 level fell last year", sentence)
+        assert row["label"] == "UNSUPPORTED" and row["gate"] == "G5" and "\u2082" in row["reason"], (glue, row)
+    ok = _cited_row(run, "https://bridge.example/co2", "The harbour co\u2082 level fell last year" + tail, "The harbour co\u2082 level fell last year", sentence)
+    assert ok["label"] == "SINGLE-SOURCE", ok
+
+
+def test_a_sentence_and_a_span_that_write_the_same_number_the_same_way_always_match(run):
+    tail = " at the pier, the ministry said, and the harbour office agreed with the ministry. " * 2
+    cases = [("The power was \uff11\uff10\u2078 watts", "The power was \uff11\uff10\u2078 watts"),      # full-width digits and a superscript on both sides
+             ("The power was \uff11\uff10\u2078 watts", "The power was 10\u2078 watts"),
+             ("The power was 10\u2078 watts", "The power was \uff11\uff10\u2078 watts"),
+             ("The power was \uff11\uff10\u00ad\u2078 watts", "The power was 10\u2078 watts"),              # a soft hyphen inside the number
+             ("There were \u0661\u0662 boats", "There were \u0661\u0662 boats"),                           # Arabic-Indic digits
+             ("There were \u2461 boats", "There were \u2461 boats")]
+    for n, (said, span) in enumerate(cases):
+        row = _cited_row(run, f"https://bridge.example/same{n}", span + tail, span, said + ".")
+        assert row["label"] == "SINGLE-SOURCE", (said, span, row)
+    bad = _cited_row(run, "https://bridge.example/other", "The power was 108 watts" + tail, "The power was 108 watts", "The power was 10\u2078 watts.")
+    assert bad["label"] == "UNSUPPORTED" and bad["gate"] == "G5", bad
+
+
 def test_quoted_text_with_a_number_character_is_compared_as_it_was_written(run):
     story = "The sign said \u201cpay \u00bd now\u201d and the ferry left at once from the harbour, the clerk wrote. " * 2
     cr.Engine(run, http_get=None).add_text("https://bridge.example/sign", story)

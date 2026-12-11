@@ -454,8 +454,9 @@ def scan_injection(text: str) -> list[dict]:
     """Passages of text that address an AI or give it instructions. Each is {start, end, rule, excerpt}
     where [start, end) is the whole paragraph (or a 600-character window of a very long one) around the match.
     A flagged passage is never shown to the host agent as readable text and cannot be cited. The rules also run on the
-    text as the quote check reads it (NFKC, zero-width characters gone, line-break hyphens healed), and a hit there is mapped
-    back to the stored text: a span that only matches after that normalisation cannot get past the scan."""
+    text as the quote check reads it (NFKC, zero-width characters gone, line-break hyphens healed; every number character folded
+    too, so Roman numeral signs read as the letters they are), and a hit there is mapped back to the stored text: a span that only
+    matches after that normalisation cannot get past the scan."""
     hits: list[tuple[int, int, str]] = []
     head = text[:MAX_TEXT_CHARS]
 
@@ -477,7 +478,7 @@ def scan_injection(text: str) -> list[dict]:
     if not (head.isascii() and "-\n" not in head):        # plain ASCII with no line-break hyphen reads the same either way
         seen = {head}
         for dehyphenate in (True, False):
-            view, starts, ends = aibf_store.normalize_with_map(head, dehyphenate, keep_newlines=True)
+            view, starts, ends = aibf_store.normalize_with_map(head, dehyphenate, keep_newlines=True, fold_numbers=True)
             if view not in seen:
                 seen.add(view)
                 run_rules(view, starts, ends)

@@ -101,7 +101,8 @@ def _own_number(ch: str) -> bool:
     return unicodedata.category(ch) in ("No", "Nl")
 
 
-def normalize_with_map(text: str, dehyphenate: bool = True, keep_newlines: bool = False) -> tuple[str, list[int], list[int]]:
+def normalize_with_map(text: str, dehyphenate: bool = True, keep_newlines: bool = False,
+                       fold_numbers: bool = False) -> tuple[str, list[int], list[int]]:
     """(normalised, starts, ends). starts[i] and ends[i] give the half-open range of the ORIGINAL text that
     produced normalised character i, so a match can be mapped back to the stored text.
 
@@ -111,7 +112,8 @@ def normalize_with_map(text: str, dehyphenate: bool = True, keep_newlines: bool 
     are: NFKC would turn the superscript two of "1²" into a plain 2 and make "12" look like the stored text. With dehyphenate, a hyphen
     at the end of a line followed by a lowercase letter is a line-break hyphenation and is removed with the break.
     With keep_newlines a whitespace run that holds a line break becomes one newline instead of a space, so a
-    pattern that stops at the end of a line still does."""
+    pattern that stops at the end of a line still does. With fold_numbers those number characters are folded like everything else
+    (a Roman numeral sign becomes its letters): the injection scan reads that view, so "ⅬⅬⅯ" still reads as LLM there."""
     out: list[str] = []
     starts: list[int] = []
     ends: list[int] = []
@@ -150,7 +152,7 @@ def normalize_with_map(text: str, dehyphenate: bool = True, keep_newlines: bool 
         chunk = text[i:j]
         if len(chunk) == 1 and cp in _QUOTE_MAP:
             piece = _QUOTE_MAP[cp]
-        elif _own_number(ch):
+        elif _own_number(ch) and not fold_numbers:
             piece = chunk
         else:
             piece = unicodedata.normalize("NFKC", chunk).translate(_QUOTE_MAP)

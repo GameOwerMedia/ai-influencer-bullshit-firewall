@@ -825,10 +825,12 @@ _NUMBER_CATEGORIES = ("Nd", "Nl", "No")
 def number_characters(text: str) -> list[str]:
     """The number tokens of a text that hold a number character other than an ASCII digit: a run of Unicode digits and number
     characters (categories Nd, Nl, No: a half, a circled number, a Roman numeral sign, superscripts and subscripts, digits of other
-    scripts), exactly as written (NFC only), so "10\u2078" is one token and "CO\u2082" gives "\u2082". Runs of ASCII digits only are
-    left to the ordinary number handling. Nothing is computed from the characters, so no number can overflow."""
+    scripts), exactly as written, so "10\u2078" is one token and "CO\u2082" gives "\u2082". The text is read in the one view the
+    sentences and the spans share (``normalize``: invisible format characters gone, full-width digits folded), so a subscript
+    glued to a digit by an invisible character is "10\u2082", not a lone "\u2082". Runs of ASCII digits only are left to the
+    ordinary number handling. Nothing is computed from the characters, so no number can overflow."""
     out, run = [], []
-    for ch in unicodedata.normalize("NFC", text) + "\0":
+    for ch in normalize(text) + "\0":
         if unicodedata.category(ch) in _NUMBER_CATEGORIES:
             run.append(ch)
             continue
@@ -839,9 +841,13 @@ def number_characters(text: str) -> list[str]:
 
 
 def _number_character_in(token: str, span_text: str) -> bool:
-    """The span holds the sentence's number token as a whole token, character for character: no digit or number character
-    directly before or after it. "10\u2078" is not "108", "2" is not inside "2024", and a half is not the "1/2" of another fraction."""
-    span = unicodedata.normalize("NFC", span_text)
+    """The span holds the sentence's number token as a whole token, character for character, in the same view the sentence was
+    read in: no digit or number character directly before or after it. "10\u2078" is not "108", "2" is not inside "2024", a half is
+    not the "1/2" of another fraction, and "\u2082" is not found in "10<zero-width space>\u2082" (that is "10\u2082")."""
+    token = normalize(token)
+    span = normalize(span_text)
+    if not token:
+        return False
     start = 0
     while True:
         at = span.find(token, start)
