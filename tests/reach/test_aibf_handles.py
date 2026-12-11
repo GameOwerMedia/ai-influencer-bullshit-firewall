@@ -978,6 +978,47 @@ def test_a_sign_in_message_under_any_key_or_inside_a_list_makes_a_json_answer_no
     assert r["state"] == h.BLOCKED and r["error_code"] == "LOGIN_REQUIRED", (rid, status, r)
 
 
+@pytest.mark.parametrize("rid,status,body", [
+    ("github", 200, '{"login": "fixtureowl", "please log in": 1}'),                 # the message is a key
+    ("github", 404, '{"nested": {"Sign in required": true}}'),
+    ("github", 200, '{"login": "fixtureowl", "notice": "\\u0070lease \\u006cog in"}'),     # the parsed text, not the escapes, is read
+    ("codeberg", 404, '{"errors": ["\\u0059ou must be \\u006cogged in"]}'),
+])
+def test_a_sign_in_message_in_a_key_or_behind_a_json_escape_makes_the_answer_no_answer(rid, status, body):
+    rule = RULES["by_id"][rid]
+    r = site(rule, "fixtureowl", net_with(rule, status, body))
+    assert r["state"] == h.BLOCKED and r["error_code"] == "LOGIN_REQUIRED", (rid, status, r)
+
+
+def _padded_answer(first, last, pad, nest=0):
+    body = '{"notice": %s, "pad": [%s], "screen_name": %s}' % (first, ",".join(["0"] * pad), last)
+    for _ in range(nest):
+        body = '{"a": %s}' % body
+    return body
+
+
+@pytest.mark.parametrize("rid,status", [("github", 200), ("github", 404), ("codeberg", 404), ("mastodon-social", 404)])
+def test_a_json_answer_that_is_too_big_to_read_to_the_end_is_no_answer_never_exists_or_not_found(rid, status):
+    rule = RULES["by_id"][rid]
+    big = h.JSON_NODE_LIMIT + 10
+    for first in ('"please log in"', '"fine"'):                        # the sign-in message may sit in the part that is never read
+        body = _padded_answer(first, '"fixtureowl"', big)
+        assert len(body) < 512 * 1024
+        r = site(rule, "fixtureowl", net_with(rule, status, body))
+        assert r["state"] in (h.BLOCKED, h.UNKNOWN) and r["state"] != h.EXISTS and r["state"] != h.NOT_FOUND, (first, r)
+    absent = site(rule, "fixtureowl", net_with(rule, status, _padded_answer('"please log in"', '"Not Found"', big)))
+    assert absent["state"] in (h.BLOCKED, h.UNKNOWN), absent
+
+
+def test_a_json_answer_nested_deeper_than_the_walk_reads_is_no_answer():
+    rule = RULES["by_id"]["github"]
+    body = _padded_answer('"please log in"', '"fixtureowl"', 3, nest=h.JSON_DEPTH_LIMIT + 20)
+    r = site(rule, "fixtureowl", net_with(rule, 200, body))
+    assert r["state"] == h.UNKNOWN and r["error_code"] == "ANSWER_TOO_LARGE", r
+    ok = site(rule, "fixtureowl", net_with(rule, 200, '{"login": "fixtureowl", "bio": "fine", "tags": [1, 2, 3]}'))
+    assert ok["state"] == h.EXISTS, ok                                  # a small answer is read to the end as before
+
+
 @pytest.mark.parametrize("body", ["{}", "null", "[[]]", '{"a":[]}', '""', "0", "false"])
 def test_only_an_empty_list_is_an_empty_json_result(body):
     rule = RULES["by_id"]["gitlab"]

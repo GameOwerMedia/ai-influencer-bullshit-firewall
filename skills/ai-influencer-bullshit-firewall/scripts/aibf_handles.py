@@ -79,7 +79,8 @@ LOGIN_WALL_TEXT = ("sign in to continue", "log in to continue", "please log in",
 # the same sentences plus the short forms an error answer uses; read in every string of a JSON answer
 _JSON_SIGN_IN = LOGIN_WALL_TEXT + ("must be signed in", "need to be signed in", "login required", "log in required", "sign in required",
                                    "authentication required", "requires authentication")
-JSON_NODE_LIMIT = 50_000           # strings of one JSON answer that are read for a sign-in message
+JSON_NODE_LIMIT = 50_000           # values and keys of one JSON answer that are read for a sign-in message
+JSON_DEPTH_LIMIT = 100             # levels of nesting that are read; deeper than this the answer counts as not read
 _PASSWORD_FIELD = re.compile(r"""<input\b[^>]*?\btype\s*=\s*["']?password""", re.I)
 ABSENCE_PHRASE_MIN = 12            # an absence phrase shorter than this would match too much of a page
 EXCERPT_MAX = 80                   # characters of a matched slice that are quoted in a result
@@ -655,23 +656,32 @@ def _block_text(ctx: _Ctx, *, weak_any_size: bool = False) -> str | None:
     return None
 
 
-def _json_sign_in(node) -> str | None:
-    """The sign-in message in a JSON answer, wherever it sits (any key, any depth, lists included), or None. A message from the
-    site that asks the visitor to sign in is a refusal: never a record and never a missing account, whatever else the answer holds."""
-    stack, seen = [node], 0
-    while stack and seen < JSON_NODE_LIMIT:
-        cur = stack.pop()
+def _json_sign_in(node) -> tuple[str | None, bool]:
+    """(the sign-in message, whether the whole answer was read). The message is looked for in the PARSED answer, so escapes are
+    already decoded: in every string value and every key, at any depth, lists included. A message from the site that asks the
+    visitor to sign in is a refusal: never a record and never a missing account, whatever else the answer holds. The walk stops
+    at JSON_NODE_LIMIT nodes or JSON_DEPTH_LIMIT levels; then the answer was not read to the end, and the caller must treat it as
+    no answer (a sign-in message in the part that was not read would change what the answer means)."""
+    stack, seen = [(node, 0)], 0
+    while stack:
+        if seen >= JSON_NODE_LIMIT:
+            return None, False
+        cur, depth = stack.pop()
         seen += 1
+        if depth > JSON_DEPTH_LIMIT:
+            return None, False
         if isinstance(cur, str):
             low = " ".join(cur.casefold().split())
             for m in _JSON_SIGN_IN:
                 if m in low:
-                    return m
+                    return m, True
         elif isinstance(cur, dict):
-            stack.extend(cur.values())
+            for k, v in cur.items():
+                stack.append((k, depth + 1))
+                stack.append((v, depth + 1))
         elif isinstance(cur, list):
-            stack.extend(cur)
-    return None
+            stack.extend((v, depth + 1) for v in cur)
+    return None, True
 
 
 def _login_wall(ctx: _Ctx) -> str | None:
@@ -715,8 +725,13 @@ def evaluate(rule: dict, name: str, resp: _Resp, request_url: str) -> dict:
         return out(UNKNOWN, "OFF_SITE_REDIRECT", f"the request ended on {fh}, outside this site's own hosts")
     if LOGIN_PATH.search(fin.path + ("?" + fin.query if fin.query else "")) and not LOGIN_PATH.search(req_path):
         return out(BLOCKED, "LOGIN_REQUIRED", "redirected to a login page")
-    if ctx.json is not _MISSING and _json_sign_in(ctx.json):
-        return out(BLOCKED, "LOGIN_REQUIRED", "the answer carries a sign-in message; this is not evidence about the account")
+    if ctx.json is not _MISSING:
+        sign_in, whole = _json_sign_in(ctx.json)
+        if sign_in:
+            return out(BLOCKED, "LOGIN_REQUIRED", "the answer carries a sign-in message; this is not evidence about the account")
+        if not whole:
+            return out(UNKNOWN, "ANSWER_TOO_LARGE", "the answer is too large or too deeply nested to be read to the end; "
+                                                    "this is not evidence about the account")
     if status >= 500:
         if _block_text(ctx):
             return out(BLOCKED, "CHALLENGE_PAGE", f"HTTP {status} with a challenge page")
