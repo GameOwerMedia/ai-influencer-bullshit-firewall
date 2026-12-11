@@ -156,12 +156,17 @@ A pattern hit is a signal to read, not proof of malware. Hits under test, fixtur
 and a send in the same file (the same rule in every path), or obfuscated code in an install hook or beside download-and-run code. One category
 alone is never a finding. Without a finding the category sum is capped at 35 and the action is READ FIRST.
 
-**BULLSHIT LEVEL.** 0-999, min(999, A + B + C + D + E), every number in `scripts/aibf_score.py`: A bait phrasing (100,
+**BULLSHIT LEVEL.** 0-999, min(999, A + B + C + D + E + F), every number in `scripts/aibf_score.py`: A bait phrasing (100,
 +25 per further phrase, up to 150); B no repository or model found (300) or source only inferred from search (50);
 C code signals (5 x code risk, up to 500); D provenance (young repository or owner account, stars far above forks, fork,
 no push for a year, archived, no licence, single contributor, binaries without source; up to 150; GitHub answers are
 paginated by the Link header, cached for a day, and skipped with `AIBF_NO_GH=1`); E reputation of the posting account
-(each bad verdict weighs 1, OVERSOLD 0.5, fading linearly to 0 over 180 days; 50 points per unit, up to 149). Floors: a malware finding
+(each bad verdict weighs 1, OVERSOLD 0.5, fading linearly to 0 over 180 days; 50 points per unit, up to 149); F claim checks
+(up to 150, and 0 unless the post brags about a benchmark or the code is a thin wrapper behind a claim of its own AI: each
+distinct benchmark brag that only the author states is UNCHECKED and adds 25, at most 50; a brag the sister tool SHBF settled
+adds round(100 x its level / 999); a thin wrapper whose marketing claims its own AI adds 80 and a wrapper with a real product
+around it 50, a wrapper without such a claim nothing; `aibf_wrapper.py` with the family pack `aibf_rules/wrapper-signals.json`,
+`aibf_hooks.py` with `aibf_rules/benchmarks.json`). Floors: a malware finding
 in code lifts the level to at least 900, a blocklisted source or account sets it to 999. Verdicts: BULLSHIT from 650,
 OVERSOLD from 350, LIKELY REAL when the repository behind a direct link or a confident match was confirmed to exist
 (a GitHub or Hugging Face answer, a search hit, or a fetched and extracted archive), otherwise UNVERIFIABLE (offline, a 404,

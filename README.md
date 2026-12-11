@@ -47,6 +47,7 @@ You get a **BULLSHIT LEVEL from 0 to 999**, built from named parts, each with it
 | bait phrasing in the post ("comment X and I'll DM you the link") | up to 150 |
 | no repository or model found behind the post | 300 (50 if the source was only inferred from search) |
 | code signals of the best match (5 x audit risk); provenance of the repository and its owner; reputation of the posting account | up to 500; up to 150; up to 149 |
+| claim checks: benchmark brags in the post that only the author states (25 each, at most 50) and a thin wrapper around somebody else's AI behind a claim of its own AI (80) | up to 150, and 0 without a brag or a wrapper finding |
 
 The parts can add up past 999, so 999 is a real cap. Verdicts: **BULLSHIT** from 650, **OVERSOLD** from 350, **LIKELY REAL**, **UNVERIFIABLE**, **UNREACHABLE**; malware in code lifts the level to at least 900 and a blocklist hit sets it to 999. Next to the verdict (is the post true?) the report gives an action (what to do with it): **REJECT**, **QUARANTINE**, **REWRITE FOR US** or **ABSORB** ([decision table](#score-verdict-and-action)). The report starts with flag stamps: `LINK-BAIT`, `NO REPO`, `REAL REPO FOUND: <owner/name>` (only after the repository was confirmed to exist), `UNVERIFIED: <reason>` and the audit verdict. The example above uses fictional data. It is a score from heuristics, not a ruling on a person: check the cited evidence before you repeat it.
 
@@ -106,7 +107,8 @@ GitHub plays a video inline only when it is uploaded through the web editor, so 
 | Media | public clip via yt-dlp, keyframes, near-duplicate removal, local OCR and transcript; **screenshot fallback** (full page plus the video element every N seconds) when there is no downloadable video |
 | Clues and matching | repository names, install commands, text fragments; GitHub, Hugging Face and optional web search |
 | Deep static audit | quarantine copy read as text, nothing executed: ransomware, dropper and trojan patterns, spyware, password-protected archives, obfuscation, install hooks, miners, credential stealers, telemetry with or without an opt-out, exfiltration endpoints, persistence, remote code, host-aware pipe-to-shell (a script downloaded and piped to a shell), broad token scopes, hard-coded endpoints, binaries without source, typosquatting against a list of popular packages, YARA rules, optional ClamAV |
-| BULLSHIT LEVEL | 0 to 999 from named parts (bait, source, code, provenance, reputation), each with its evidence, plus an action: REJECT, QUARANTINE, REWRITE FOR US, ABSORB |
+| BULLSHIT LEVEL | 0 to 999 from named parts (bait, source, code, provenance, reputation, claim checks), each with its evidence, plus an action: REJECT, QUARANTINE, REWRITE FOR US, ABSORB |
+| Claim checks | benchmark brags found in the post text (`aibf benchmarks`, offline), settled by the sister tool SHBF only when you configured it; a wrapper check of the audited repository (`aibf wrapper`, offline); a `family` block in `report.json` that the sister tools read ([details](#claim-checks-part-f-the-family-block-and-the-sister-tool-shbf)) |
 | Cross-examination (optional) | two judges from different model families check the same evidence, disagreements are shown and never averaged, same family is refused ([details](#cross-examination-two-model-families)) |
 | Research and answer gate | `aibf research` stores evidence as exact quotes of fetched pages; `aibf gate` marks (or with `--strict` removes) the sentences of a written note that no quote supports, and prints a header with the count per label ([details](#research-answer-gate-readers-and-account-check)) |
 | Public readers | `aibf read`: web page, feed, GitHub, Wikipedia, Wikidata, Mastodon, Bluesky, Hacker News, DOI, YouTube through your yt-dlp; public data only |
@@ -212,10 +214,10 @@ These agents also read `AGENTS.md` at the repository root, which tells them when
 
 ```bash
 pip install ".[mcp]"          # run from a clone of this repository
-aibf mcp                    # stdio server: check_post, research_* steps, gate_check, read_public
+aibf mcp                    # stdio server: check_post, benchmarks, wrapper, research_* steps, gate_check, read_public
 ```
 
-The tool returns the report as JSON and as markdown. The server writes nothing of its own to stdout, which belongs to the protocol. The calling model cannot switch on stealth fetching or the two-judge cross-examination (which sends evidence to the configured judge providers): the person who starts the server does, with `AIBF_STEALTH=1` and `AIBF_MCP_CROSS_EXAM=1` in the server environment.
+The tool returns the report as JSON and as markdown, with the `claim_checks` and `family` blocks. `benchmarks(text)` and `wrapper(files)` are offline: the first finds the benchmark brags in a text, the second takes `{path: text}` for the files of a repository (the text itself, never a path) and returns the wrapper class. The server writes nothing of its own to stdout, which belongs to the protocol. The calling model cannot switch on stealth fetching or the two-judge cross-examination (which sends evidence to the configured judge providers): the person who starts the server does, with `AIBF_STEALTH=1` and `AIBF_MCP_CROSS_EXAM=1` in the server environment.
 
 The server also exposes the research steps (`research_init`, `research_plan`, `research_results`, `research_fetch`, `research_add_text`, `research_read`, `research_evidence`, `research_gaps`, `research_status`), `gate_check` and `read_public`. A research run is addressed by a short name and lives under `<AIBF home>/research/<name>`; no path, file name or tool path is an argument: `check_post` takes a post link or pasted text and refuses a string that names an existing local file (the command line reads such a file as a screenshot or clip, the server does not), `read_public` takes a URL or an identifier, `research_*` take a run name, URLs and JSON, `gate_check` takes a run name and the report text. The account check (`aibf handle`), the opt-in third-party reader, the YouTube reader and the two-judge entailment check are not exposed: the last one is switched on by `AIBF_MCP_CROSS_EXAM=1` in the server environment, like the cross-examination of `check_post`.
 
@@ -306,6 +308,8 @@ A=skills/ai-influencer-bullshit-firewall/scripts/aibf.py      # from a clone of 
 V=skills/ai-influencer-bullshit-firewall/scripts/aibf_verify.py
 python $A doctor                                              # optional tools found, where state lives
 python $A signals --file examples/sample-post.txt             # bait phrases, GitHub links, installs, handles
+python $A benchmarks --file examples/benchmark-post.txt       # benchmark brags in a post: model, benchmark, score, baseline, wording; all UNCHECKED
+python $A wrapper examples/wrapper_fixture                    # thin wrapper behind a claim of its own AI? (reads the folder as text)
 python $A audit path/to/some/checkout                         # static audit of a local directory
 python $A bans                                                # which blocklist is enforced (none by default)
 python $A handle sites                                        # the account-check rules and their states
@@ -419,13 +423,14 @@ Given the link to a post, the pipeline fetches the post text, downloads the publ
 All numbers of the scale live in one module, `scripts/aibf_score.py`; the engine, the report, the cross-examination and the tests read them from there.
 
 ```text
-level = min(999, A + B + C + D + E)
+level = min(999, A + B + C + D + E + F)
   A  bait phrasing in the post                 up to 150   (100 for the first phrase, +25 for each further one)
   B  source: no repository or model found      300
      source only inferred from search          50
   C  code signals of the best match            up to 500   (5 x code risk 0-100 from the deep audit; at most 175 when the audit has no malware finding)
   D  provenance of the repository and owner    up to 150   (young repo or owner, stars far above forks, fork, stale, archived, no licence, single contributor, binaries without source)
   E  reputation of the posting account         up to 149   (50 per unit of decayed score; every bad verdict fades to 0 over 180 days)
+  F  claim checks                              up to 150   (0 without a benchmark brag or a wrapper finding; see "Claim checks" below)
 bands   OVERSOLD from 350, BULLSHIT from 650
 floors  a malware finding in code: at least 900; blocklisted source or account: 999
 ```
@@ -463,6 +468,20 @@ python $A check saved-clip.mp4                             # a saved video
 ```
 
 If the site blocks the request or requires a login, the report states `BLOCKED_BY_SITE` and asks for the pasted post text or a screenshot. AIBF does not log in, reuse cookies or sessions, or get past login walls and paywalls. Bot checks are the only barrier an opt-in switch addresses; see [Stealth mode (opt-in)](#stealth-mode-opt-in). That switch is off by default.
+
+### Claim checks (part F), the family block and the sister tool SHBF
+
+Part F has two halves and no points unless one of them fires, so a post without a benchmark brag and a repository without a wrapper finding give exactly the report that earlier versions gave (the tests pin that).
+
+**Benchmark brags** (up to 100). `aibf benchmarks --text ... | --file f` finds phrases such as "beats X on", "outperforms", "state of the art", "SOTA", "#1 on", "+N% on" and "scores N% on", with the benchmark they name (the versioned alias list is `aibf_rules/benchmarks.json`), and returns rows `{model, benchmark, metric, score, baseline, wording, span}`. A brag with no benchmark and no number ("better than the rest") has the wording `unfalsifiable`. Finding a brag is not judging it: without a sister tool every distinct brag that only the author states is **UNCHECKED** and adds 25 points, at most 50, and the report says what would settle it. With the sister tool configured, `shbf claim --text "<brag>" --json` is asked for each brag (at most four per check, once per sentence) and a settled brag adds round(100 x its SHBF level / 999). An answer that is missing, late, too big, not valid JSON, not a `bf.verdict/1` block of firewall `shbf` with an integer level 0 to 999, or `BLOCKED`, leaves the brag UNCHECKED: it never counts as clean.
+
+**Wrapper check** (up to 100). After the static audit of the best candidate, the quarantined files are read as text (never run) and classified with the shared family pack `aibf_rules/wrapper-signals.json` (version and sha256 in [`docs/shared-rules.md`](docs/shared-rules.md)): OWN_MODEL (weights or training code), WRAPPER_PLUS (a provider API plus a real product around it), THIN_WRAPPER or UNKNOWN, with the signals as `path:line`. A wrapper around a provider API is a legal and common shape of product, so it is reported and not penalised. Points only for `WRAPPER_CLAIM_MISMATCH`, marketing that claims its own AI ("proprietary AI", "our own model", "built from scratch") over such code: 80 for a thin wrapper, 50 for wrapper-plus. A string shaped like a provider key is reported by file and never as a value. `aibf wrapper <dir> [--json]` runs the same check on a folder, offline, so a sister tool can call it as an external command.
+
+**The sister tool SHBF is dormant.** AIBF never imports it. It is called as an external program only when you set `AIBF_SHBF` (a path) or the key `shbf` in `<home>/integrations.json`; otherwise no process is started and nothing touches the network. Only the subcommands `claim` and `doctor` are passed, with a minimal environment (no tokens or keys), its own state folder (`SHBF_HOME=<home>/shbf`), a timeout and a cap on the output; it is never called with `--offline`. What it prints is untrusted evidence: only the number of a valid block is used, none of its text. `aibf doctor` shows whether it is configured, without running it.
+
+`--claims auto|off` (default `auto`) switches both checks; `off` is the earlier behaviour. The "Claim checks" section of the markdown report, the flags `BENCHMARK BRAGS` and `WRAPPER_CLAIM_MISMATCH` and the `claim_checks` key of `report.json` and `evidence.json` appear only when something was found. For the judges of the cross-examination the numbers are engine facts and the quoted brags are untrusted data; a hard fact still wins over a judge.
+
+**The `family` block.** `report.json` has a key `family` with the report projected onto the shared `bf.verdict/1` format: `firewall: "aibf"`, the version, the subject (the post link without its query, or the sha256 of pasted text), `level` (`null` when the post could not be read), `max: 999`, `label` (REAL, OVERSOLD, BULLSHIT, UNVERIFIABLE or UNREACHABLE), the status, the parts A to F with points, maximum and evidence, findings, signals, limits and the action. It carries no secret and no local path, and the markdown report does not change.
 
 ### Page-text backends
 
@@ -719,6 +738,8 @@ A rule was shipped only after the by-hand self-test passed live for it: a name t
 | `read github`, `wikipedia`, `wikidata`, `archive`, `mastodon`, `bluesky`, `hackernews`, `doi` | the identifier you gave, to that service's public API |
 | `read youtube` | the video id to YouTube, through yt-dlp that you installed; no cookies |
 | `read ... --via jina` with `--allow-third-party jina` | the URL, to r.jina.ai, only for that call and only when you pass both flags |
+| `benchmarks`, `wrapper` (commands and MCP tools) | nothing; offline, they read the text you give them or a folder you name |
+| `check` with a configured SHBF (`AIBF_SHBF`) | the text of each benchmark brag, as an argument to the SHBF program you named; nothing when SHBF is not configured or with `--offline`. What SHBF does with it, including any network use, is SHBF's own policy |
 | MCP tools `research_*`, `gate_check`, `read_public` | the same as the commands above; run folders live under `<AIBF home>/research/<name>` |
 
 ### Honest limits
@@ -744,6 +765,7 @@ A rule was shipped only after the by-hand self-test passed live for it: a name t
 | Blocklist of owners, repositories, domains and accounts (`"accounts"`) you never want touched | JSON file named by `AIBF_BLOCKLIST` or `"blocklist_file"`, and/or `"blocklist"` in `config.json` (merged) | none |
 | Accounts banned or forgiven from the command line | `aibf accounts ban` / `forgive @handle` writes `<home>/blocklist.local.json` (merged as source `local`) | none |
 | What you already have, for coverage HAVE / PARTIAL / NEW | `<home>/capabilities.json`: `{"capabilities": [{"name", "keywords", "coverage": "HAVE" or "PARTIAL", "where"}]}` | none (everything is NEW) |
+| Sister tool SHBF (benchmark brags), called as an external program, optional and dormant | `AIBF_SHBF` (path to its script or folder), else `"shbf"` in `<home>/integrations.json` | none: not configured, no process, no network |
 | GitHub calls | `AIBF_NO_GH=1` turns them all off; `AIBF_GH_CACHE_TTL` (seconds, `0` = no cache); `GITHUB_TOKEN` or `GH_TOKEN` from the environment raises the rate limit | on, 86400 |
 
 `local.json` is an optional per-machine file and is ignored by git. Example `<home>/config.json`:
@@ -794,7 +816,7 @@ A full verdict report from the skill depends on live posts, the model and the us
 
 This section states what the repository tests, how to reproduce it, and what is not evaluated.
 
-**Test suite.** The suite has 1916 collected tests in 46 modules; `tests/test_mcp.py` is skipped when the optional `mcp` package is absent. On the reference run (Windows, Python 3.14, `mcp` installed) 1778 tests pass and 10 are skipped (4 need a resolver that accepts an unusual address spelling, 2 need permission to create symlinks, 2 are account-check rules whose documented signal is a bare status code, 1 needs a path longer than the system can make, and 1 needs named pipes, which Windows does not have). Of these, `tests/deep` holds 155 (154 passed, 1 skipped) and `tests/reach` 949 (947 passed, 2 skipped). No test uses the network, a model, or the optional media tools. Coverage by area:
+**Test suite.** The suite has 1919 collected tests in 47 modules; `tests/test_mcp.py` is skipped when the optional `mcp` package is absent. On the reference run (Windows, Python 3.14, `mcp` installed) 1778 tests pass and 10 are skipped (4 need a resolver that accepts an unusual address spelling, 2 need permission to create symlinks, 2 are account-check rules whose documented signal is a bare status code, 1 needs a path longer than the system can make, and 1 needs named pipes, which Windows does not have). Of these, `tests/deep` holds 155 (154 passed, 1 skipped) and `tests/reach` 949 (947 passed, 2 skipped). No test uses the network, a model, or the optional media tools. Coverage by area:
 
 | What | How | Command |
 |---|---|---|
@@ -813,6 +835,12 @@ This section states what the repository tests, how to reproduce it, and what is 
 | Cross-examination: family resolution and same-family refusal, blind first round, rebuttal, disagreement reporting, hard-fact override, injection containment, key handling, refused redirects, host mode | mocked providers, no network | `python -m pytest tests/test_crossexam.py` |
 | One-link pipeline: backend order and fallback, stealth off by default and never past a login wall, screenshot fallback, clue ranking, deep-audit categories, BULLSHIT LEVEL 0-999 with malware and blocklist floors, report flags and closing stamp | offline fixtures and stubs | `python -m pytest tests/test_trace.py` |
 | Scale module: part caps, bands at 350 and 650, floors at 900 and 999, clamp | unit tests | `python -m pytest tests/test_score.py` |
+| Part F: the constants, 25 per unchecked brag and the cap of 50, round(100 x level / 999) for a settled brag, 80 and 50 for a wrapper mismatch and none otherwise, the cap of 150 | unit tests | `python -m pytest tests/test_family_score.py` |
+| Benchmark brags: an extraction table (specific brags, vague brags, sentences that are not brags), the fields of a row, the cap, zero-width characters; the dormant SHBF call with stand-in scripts (answer, error, timeout, too much output, hostile answers, no process when unconfigured, the allow-list of subcommands, the minimal environment, no call offline) | offline; fake scripts in a temporary folder | `python -m pytest tests/test_family_hooks.py` |
+| Wrapper check: the five golden vectors of the family pack and its sha256, the classes and the mismatch rule, a key-shaped string never printed, reading a folder as text without running it, link and cap handling | fictional repositories in memory and in a temporary folder | `python -m pytest tests/test_wrapper.py` |
+| The `family` block: shape, six parts that add up to the level, labels, status, findings, signals, no secret or path | synthetic reports | `python -m pytest tests/test_family_block.py` |
+| Part F in the pipeline: reports without a brag or a wrapper finding equal to the earlier code byte for byte (pinned hashes), the brag and wrapper paths, SHBF dormant, configured and failing, `--offline`, evidence for the judges, the `benchmarks` and `wrapper` commands, `doctor`, the MCP functions, the installed copy | offline pipeline with stubs and a stand-in SHBF | `python -m pytest tests/test_family_pipeline.py` |
+| `docs/shared-rules.md` states the real version and sha256 of each rule pack | reads the pack files | `python -m pytest tests/test_shared_rules_doc.py` |
 | Deep-audit code signals: merged pattern table, host-aware pipe-to-shell, obfuscation, endpoints and raw IPs, telemetry opt-out, token scope, typosquatting against `popular.txt`, secret redaction, code risk without trust signals | synthetic files | `python -m pytest tests/test_deep_signals.py` |
 | Provenance: Link-header pagination and page cap, answer cache, `AIBF_NO_GH`, provenance points and cap | fake HTTP opener, no network | `python -m pytest tests/test_provenance.py` |
 | Reputation: 180-day decay, forgive and ban, `accounts` key, account from URL, cheap pass and `--full`, banned account at 999 | temp `AIBF_HOME` | `python -m pytest tests/test_reputation.py` |
@@ -829,7 +857,7 @@ This section states what the repository tests, how to reproduce it, and what is 
 | One version and date everywhere, no links to missing tags, README test count | reads the manifests and counts the collected tests | `python -m pytest tests/test_consistency.py` |
 | Demo output matches the engine | regenerate and compare | `python examples/demo.py --check` |
 
-**Reproduction.** Run everything with `python -m pip install -r requirements-dev.txt && python -m pytest`. `tests/deep` is written for the standard `unittest` runner and `tests/reach` for pytest; `python -m pytest` runs both, and CI also runs `python -m unittest discover -s tests/deep -p "test_*.py"`, `python -m pytest tests/reach` and `python tests/deep/catch_rate.py` as steps of their own. Continuous integration (`.github/workflows/ci.yml`) runs on `ubuntu-latest` (Python 3.11 and 3.13) and `windows-latest` (Python 3.13): the full suite including the MCP server tests, an install from the clone (`pip install ".[mcp]"`, then the installed `aibf` command is run), and an offline smoke run that checks its output (`--version`, `doctor`, `bans`, `aibf_verify.py selftest`, `signals`, `examples/demo.py --check`). A separate job, which does not gate the build, runs `tests/test_urls.py` against the newest yt-dlp. macOS is not exercised by CI; the code uses no macOS-specific calls, but it is untested there.
+**Reproduction.** Run everything with `python -m pip install -r requirements-dev.txt && python -m pytest`. `tests/deep` is written for the standard `unittest` runner and `tests/reach` for pytest; `python -m pytest` runs both, and CI also runs `python -m unittest discover -s tests/deep -p "test_*.py"`, `python -m pytest tests/reach` and `python tests/deep/catch_rate.py` as steps of their own. Continuous integration (`.github/workflows/ci.yml`) runs on `ubuntu-latest` (Python 3.11 and 3.13) and `windows-latest` (Python 3.13): the full suite including the MCP server tests, an install from the clone (`pip install ".[mcp]"`, then the installed `aibf` command is run), and an offline smoke run that checks its output (`--version`, `doctor`, `bans`, `aibf_verify.py selftest`, `signals`, `benchmarks --file`, `wrapper examples/wrapper_fixture`, `examples/demo.py --check`). A separate job, which does not gate the build, runs `tests/test_urls.py` against the newest yt-dlp. macOS is not exercised by CI; the code uses no macOS-specific calls, but it is untested there.
 
 **Not measured:**
 
@@ -938,6 +966,8 @@ Planned, not implemented:
 - Optional hand-off of the quarantine copy to gitleaks, GuardDog or Semgrep when they are installed.
 - Dependency listing in the audit (`package.json`, `requirements.txt`, `pyproject.toml`) with the declared versions.
 - A `forget` command for the ledger.
+- Check the SHBF call against the published SHBF as soon as it is public; until then it is tested against stand-in scripts only.
+- A wrapper check that also reads the landing page of the product named in the post, not only the repository.
 
 ## Contributing
 

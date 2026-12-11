@@ -51,6 +51,9 @@ jobs:
           "$BIN/aibf" --version | grep -q '^aibf '
           "$BIN/aibf" doctor | grep -q '"aibf.yar": true'
           "$BIN/aibf" doctor | grep -q '"popular.txt": true'
+          "$BIN/aibf" doctor | grep -q '"benchmarks.json": true'
+          "$BIN/aibf" doctor | grep -q '"wrapper-signals.json": true'
+          "$BIN/aibf" benchmarks --text "Zeta beats GPT-4o on HumanEval." | grep -q '"benchmark": "HumanEval"'
       - name: Smoke run (offline, asserts its output)
         run: |
           export AIBF_HOME="$RUNNER_TEMP/aibf-home"
@@ -60,6 +63,9 @@ jobs:
           python $A bans | grep -q '"repos"'
           python skills/ai-influencer-bullshit-firewall/scripts/aibf_verify.py selftest
           python $A signals --file examples/sample-post.txt | grep -q 'acme-fictional/acme-motion-demo'
+          python $A benchmarks --file examples/benchmark-post.txt | grep -q '"benchmark": "HumanEval"'
+          python $A wrapper examples/wrapper_fixture | grep -q 'WRAPPER_CLAIM_MISMATCH'
+          python $A doctor | grep -q '"status": "not configured"'
           python examples/demo.py --check
 
   # Tracks the newest yt-dlp on purpose, so a change upstream shows up here. It can go red without any change in

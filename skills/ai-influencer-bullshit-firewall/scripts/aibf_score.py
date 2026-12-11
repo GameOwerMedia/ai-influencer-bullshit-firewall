@@ -1,6 +1,6 @@
 """BULLSHIT LEVEL: the one place that holds the scale.
 
-Every number of the scale lives here: the cap, the five named parts, the verdict bands and the
+Every number of the scale lives here: the cap, the six named parts, the verdict bands and the
 floors. The engine, the cross-examination, the report and the docs read them from this module, so
 the scale cannot drift between files.
 
