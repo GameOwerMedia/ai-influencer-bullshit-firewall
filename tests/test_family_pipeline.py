@@ -303,6 +303,17 @@ def test_wrapper_command_on_the_fictional_fixture(clean_env):
     assert "WRAPPER_CLAIM_MISMATCH" in _run(["wrapper", str(EXAMPLES / "wrapper_fixture")], clean_env).stdout
 
 
+def test_wrapper_command_ignores_an_empty_weights_file(clean_env, tmp_path):
+    (tmp_path / "weights").mkdir()
+    (tmp_path / "src").mkdir()
+    (tmp_path / "package.json").write_text('{"dependencies":{"openai":"^4.0.0"}}', encoding="utf-8")
+    (tmp_path / "README.md").write_text("Our proprietary AI is built from scratch and uses our own model.", encoding="utf-8")
+    (tmp_path / "src" / "app.js").write_text("fetch('https://api.openai.com/v1/chat/completions', {body: JSON.stringify({model: 'gpt-4o'})})", encoding="utf-8")
+    (tmp_path / "weights" / "model.safetensors").write_bytes(b"")
+    data = json.loads(_run(["wrapper", str(tmp_path), "--json"], clean_env).stdout)
+    assert data["class"] == "THIN_WRAPPER" and data["mismatch"] is True
+
+
 def test_wrapper_command_refuses_a_missing_folder_with_exit_2(clean_env, tmp_path):
     assert "not a directory" in _run(["wrapper", str(tmp_path / "nope")], clean_env, expect=2).stderr
 

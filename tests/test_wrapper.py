@@ -73,12 +73,61 @@ def test_no_claim_no_mismatch_and_a_wrapper_alone_is_not_penalised():
         assert aibf_module._sibling("score").wrapper_points(r["class"], r["mismatch"]) == 0
 
 
-def test_own_weights_or_training_code_make_it_own_model_even_with_the_provider_sdk():
+def test_training_code_makes_it_own_model_even_with_the_provider_sdk():
     base = {**THIN, "README.md": "Our own model."}
-    assert W.classify({**base, "weights/model.safetensors": ""})["class"] == "OWN_MODEL"
     assert W.classify({**base, "train.py": "print('x')"})["class"] == "OWN_MODEL"
     assert W.classify({**base, "src/loop.py": "for b in data:\n    loss.backward()\n    optimizer.step()"})["class"] == "OWN_MODEL"
-    assert not W.classify({**base, "weights/model.safetensors": ""})["mismatch"]
+
+
+LOADS_A_MODEL = {"src/serve.py": "from transformers import AutoModelForCausalLM\nm = AutoModelForCausalLM.from_pretrained('weights')\n"}
+BIG = 2 * (1 << 20)
+WEIGHTS = "weights/model.safetensors"
+
+
+def test_a_weights_path_alone_is_not_an_own_model_and_does_not_hide_the_mismatch():
+    base = {**THIN, "README.md": "Our proprietary AI is built from scratch and uses our own model."}
+    for files, sizes in (({**base, WEIGHTS: ""}, None),                                  # no bytes: a placeholder
+                         ({**base, WEIGHTS: ""}, {WEIGHTS: 10}),
+                         ({**base, WEIGHTS: ""}, {WEIGHTS: (1 << 20) - 1}),               # just under 1 MiB
+                         ({**base, WEIGHTS: ""}, {WEIGHTS: BIG}),                         # big, but no code beside it
+                         ({**base, "model_card.md": "A model card."}, None)):
+        r = W.classify(files, sizes)
+        assert (r["class"], r["mismatch"]) == ("THIN_WRAPPER", True), (files, sizes, r)
+        assert "C_OWN_WEIGHTS" not in {c["id"] for c in r["counter_signals"]}
+        assert any("weights" in m for m in r["missing"])
+
+
+def test_real_weights_count_only_together_with_code_that_loads_a_model():
+    base = {**THIN, "README.md": "Our own model.", **LOADS_A_MODEL}
+    for files, sizes in (({**base, WEIGHTS: ""}, {WEIGHTS: BIG}),
+                         ({**base, WEIGHTS: ""}, {WEIGHTS: 1 << 20}),
+                         ({**base, WEIGHTS: "x" * 50}, None),                              # size unknown, there is text
+                         ({**base, "model_card.md": "A card for the model we trained."}, None)):
+        r = W.classify(files, sizes)
+        assert r["class"] == "OWN_MODEL" and not r["mismatch"], (files, sizes, r)
+        assert "C_OWN_WEIGHTS" in {c["id"] for c in r["counter_signals"]}
+    # a placeholder beside loading code is still only a placeholder
+    r = W.classify({**base, WEIGHTS: ""}, {WEIGHTS: 0})
+    assert r["class"] == "THIN_WRAPPER" and r["mismatch"] is True
+    # real weights beside training code
+    r = W.classify({**THIN, "README.md": "Our own model.", "train.py": "pass", WEIGHTS: ""}, {WEIGHTS: BIG})
+    assert r["class"] == "OWN_MODEL" and "C_OWN_WEIGHTS" in {c["id"] for c in r["counter_signals"]}
+
+
+def test_read_tree_passes_the_size_of_a_weights_file_so_a_tiny_one_is_a_placeholder(tmp_path):
+    (tmp_path / "package.json").write_text('{"dependencies":{"openai":"^4.0.0"}}', encoding="utf-8")
+    (tmp_path / "README.md").write_text("Our proprietary AI is built from scratch.", encoding="utf-8")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.js").write_text(THIN["src/app.js"], encoding="utf-8")
+    (tmp_path / "src" / "serve.py").write_text(LOADS_A_MODEL["src/serve.py"], encoding="utf-8")
+    (tmp_path / "weights").mkdir()
+    weights = tmp_path / WEIGHTS
+    for size, expected in ((0, "THIN_WRAPPER"), (10, "THIN_WRAPPER"), (1 << 20, "OWN_MODEL")):
+        weights.write_bytes(b"\x00" * size)
+        sizes: dict = {}
+        files, _ = W.read_tree(tmp_path, sizes)
+        assert sizes == {WEIGHTS: size}
+        assert W.classify(files, sizes)["class"] == expected, size
 
 
 def test_too_little_to_judge_is_unknown_and_says_what_was_missing():

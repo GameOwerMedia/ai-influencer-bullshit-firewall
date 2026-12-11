@@ -2154,8 +2154,9 @@ def claim_stage(post_text: str, quarantine: Path | None, audit: dict | None, mod
     wrap_pts = 0
     if quarantine is not None and audit is not None:
         try:
-            files, notes = W.read_tree(quarantine)
-            res = W.classify(files)
+            sizes: dict = {}
+            files, notes = W.read_tree(quarantine, sizes)
+            res = W.classify(files, sizes)
         except OSError as e:
             res, notes, files = None, [f"wrapper check skipped: {type(e).__name__}"], {}
         if res is not None and res["class"] != "UNKNOWN":
@@ -3135,8 +3136,9 @@ def cmd_wrapper(args):
         print(f"not a directory: {root}", file=sys.stderr)
         raise SystemExit(2)
     W = E._sibling("wrapper")
-    files, notes = W.read_tree(root)
-    res = W.classify(files)
+    sizes: dict = {}
+    files, notes = W.read_tree(root, sizes)
+    res = W.classify(files, sizes)
     res["files_read"] = len(files)
     if notes:
         res["notes"] = notes

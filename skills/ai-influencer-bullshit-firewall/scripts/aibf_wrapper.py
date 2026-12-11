@@ -6,10 +6,12 @@ thin wrapper. The rules are the family pack aibf_rules/wrapper-signals.json, a b
 pack wrapper-signals.v1.json (version and sha256 in docs/shared-rules.md); this module reads the regular expressions
 and weights from it and implements the rules written in prose.
 
-classify(files) takes {path: text} (the manifests, the source, the front-end bundles, the docs and the landing-page
-copy of one repository, already read as TEXT) and returns
+classify(files, sizes=None) takes {path: text} (the manifests, the source, the front-end bundles, the docs and the
+landing-page copy of one repository, already read as TEXT; sizes is the optional {path: bytes} of its weight files) and returns
   {"class": OWN_MODEL | THIN_WRAPPER | WRAPPER_PLUS | UNKNOWN, "wrapper_score": 0..1, "signals": [...],
    "counter_signals": [...], "claim_hits": [...], "mismatch": bool, "confidence": 0..1, "missing": [...]}
+A weights path alone is never evidence of an own model: an empty file, or one under 1 MiB when its size is known, is a
+placeholder, and a real weights file counts only together with code that loads a model or trains one.
 Order of decision: too little to judge (UNKNOWN), then OWN_MODEL (own weights or training code), then WRAPPER_PLUS (a
 provider API plus a real product around it), then THIN_WRAPPER (score 0.60 or more), else UNKNOWN. "confidence" is the
 confidence of the mismatch finding (0.80 for a thin wrapper, 0.50 for wrapper-plus), 0.0 when there is no mismatch.
@@ -33,6 +35,7 @@ MAX_FILES = 1500
 MAX_FILE_BYTES = 300_000
 MAX_TOTAL_BYTES = 12_000_000
 MAX_EVIDENCE = 5
+MIN_WEIGHT_BYTES = 1 << 20      # a weights file under 1 MiB (when its size is known) is a placeholder
 THIN_AT = 0.60
 UNKNOWN_BELOW = 0.30
 MISMATCH_CONFIDENCE = {"THIN_WRAPPER": 0.80, "WRAPPER_PLUS": 0.50}
@@ -50,6 +53,8 @@ _ENV_EXAMPLE_RX = re.compile(r"(?:^|/)\.env[\w.-]*$", re.I)
 _EVAL_PATH_RX = re.compile(r"(?:^|[/_.-])(?:evals?|evaluation|benchmarks?)(?:[/_.-]|$)", re.I)
 _TRAIN_PATH_RX = re.compile(r"(?:^|/)(?:train|trainer|training|finetune|fine_tune|fine-tune|sft|lora)[\w.-]*\.(?:py|ipynb|sh|js|ts|ya?ml)$", re.I)
 _TRAIN_CODE_RX = re.compile(r"loss\.backward\(|optimizer\.step\(|\bSFTTrainer\b|\btrainer\.train\(|\btraining loop\b|\bfine[- ]?tun(?:e|ing) script\b", re.I)
+_LOAD_CODE_RX = re.compile(r"\bfrom_pretrained\(|\btorch\.load\(|\bload_state_dict\(|\bAutoModel\w*|\bInferenceSession\(|\bload_model\(|"
+                           r"\bllama_cpp\b|\bLlama\(|\bsafetensors\b|\bjoblib\.load\(|\bsaved_model\.load\(|\bgguf\b", re.I)
 _EVAL_CODE_RX = re.compile(r"\b(?:lm[-_]eval|promptfoo|ragas|deepeval|openai[- ]evals)\b", re.I)
 _INGEST_PATH_RX = re.compile(r"(?:^|/)(?:ingest\w*|indexer|index_docs)(?:\.\w+|/)", re.I)
 _INGEST_TEXT_RX = re.compile(r"\bingest(?:ion)?\b", re.I)
@@ -110,10 +115,7 @@ def _line(text: str, pos: int) -> int:
 def _norm(files) -> dict[str, str]:
     out: dict[str, str] = {}
     for k, v in list((files or {}).items())[:MAX_FILES]:
-        key = str(k).replace("\\", "/")
-        while key.startswith("./"):
-            key = key[2:]
-        key = key.lstrip("/")
+        key = _norm_key(k)
         if key:
             out[key] = v[:MAX_FILE_BYTES * 2] if isinstance(v, str) else ""
     return out
@@ -176,8 +178,27 @@ def _long_prompt_files(files: dict[str, str]) -> tuple[list[str], int]:
     return hits, other
 
 
-def classify(files: dict) -> dict:
-    """See the module docstring. files: {path: text}."""
+def _norm_key(k) -> str:
+    key = str(k).replace("\\", "/")
+    while key.startswith("./"):
+        key = key[2:]
+    return key.lstrip("/")
+
+
+def _is_real_weight(path: str, text: str, sizes: dict[str, int]) -> bool:
+    """False for a placeholder: a weights file with no bytes or, when its size is known, under MIN_WEIGHT_BYTES. A weights
+    file whose size is unknown counts when its text is not empty (the folder reader passes sizes, because it lists weights
+    without their text). A model card counts when it has text."""
+    if _ext(path) not in WEIGHT_EXT:
+        return bool(text.strip())
+    if path in sizes:
+        return sizes[path] >= MIN_WEIGHT_BYTES
+    return bool(text)
+
+
+def classify(files: dict, sizes: dict | None = None) -> dict:
+    """See the module docstring. files: {path: text}. sizes: optional {path: bytes} of the weight files, whose text is not
+    read; without it a weights file with no text is a placeholder."""
     rules = load_rules()
     f = _norm(files)
     out = {"class": "UNKNOWN", "wrapper_score": 0.0, "signals": [], "counter_signals": [], "claim_hits": [],
@@ -231,10 +252,21 @@ def classify(files: dict) -> dict:
 
     # counters
     counters: dict[str, list[str]] = {}
-    weights = sorted(p for p in f if _ext(p) in WEIGHT_EXT or re.search(r"(?:^|/)model[_-]?card", p, re.I))
+    # A weights-looking path is evidence of an own model only when the file is real (not empty, not under MIN_WEIGHT_BYTES
+    # when its size is known) AND code that loads a model or trains one sits beside it. A bare path is a placeholder.
+    sizes = {_norm_key(k): v for k, v in (sizes or {}).items() if isinstance(v, int)}
+    train = sorted(p for p in f if _TRAIN_PATH_RX.search(p) or (_is_code(p) and _TRAIN_CODE_RX.search(f[p] or "")))
+    loads = [p for p in f if _is_code(p) and _LOAD_CODE_RX.search(f[p] or "")]
+    weight_paths = sorted(p for p in f if _ext(p) in WEIGHT_EXT or re.search(r"(?:^|/)model[_-]?card", p, re.I))
+    real_weights = [p for p in weight_paths if _is_real_weight(p, f[p], sizes)]
+    weights = real_weights if (train or loads) else []
+    weight_notes = []
+    if weight_paths and not real_weights:
+        weight_notes.append(f"a weights path was listed, but it is empty or under {MIN_WEIGHT_BYTES} bytes: ignored as a placeholder")
+    elif real_weights and not weights:
+        weight_notes.append("a weights file was listed, but no code that loads a model or trains one: not taken as an own model")
     if weights:
         counters["C_OWN_WEIGHTS"] = weights[:MAX_EVIDENCE]
-    train = sorted(p for p in f if _TRAIN_PATH_RX.search(p) or (_is_code(p) and _TRAIN_CODE_RX.search(f[p] or "")))
     if train:
         counters["C_TRAINING_CODE"] = train[:MAX_EVIDENCE]
     evals = sorted(p for p in f if _EVAL_PATH_RX.search(p) or (_is_code(p) and _EVAL_CODE_RX.search(f[p] or "")))
@@ -287,6 +319,7 @@ def classify(files: dict) -> dict:
             missing.append(f"wrapper_score {score} is below {UNKNOWN_BELOW}: nothing here says the code wraps a provider API")
         else:
             missing.append(f"wrapper_score {score} is between {UNKNOWN_BELOW} and {THIN_AT}: not enough to call it a wrapper")
+    missing.extend(weight_notes)
     if not any(is_doc_like(p) and f[p].strip() for p in f):
         missing.append("no README, docs or landing-page copy was given, so a claim of own AI could not be checked")
     if not any(_ext(p) in {".js", ".mjs"} and ("dist/" in p or ".min." in p or "bundle" in p) for p in f):
@@ -311,10 +344,11 @@ def _is_link(p: Path) -> bool:
         return True
 
 
-def read_tree(root) -> tuple[dict[str, str], list[str]]:
+def read_tree(root, sizes: dict | None = None) -> tuple[dict[str, str], list[str]]:
     """({relative path: text}, notes). Reads text files of a folder, never a link or a junction, never a file over
     300000 bytes in full (the first 300000 are read), at most 1500 files and 12 MB. Weight and data files are listed by
-    path with no text. Nothing is executed or imported."""
+    path with no text; when a dict is passed as sizes, the byte size of each weight file is stored in it, for classify.
+    Nothing is executed or imported."""
     root = Path(root)
     files: dict[str, str] = {}
     notes: list[str] = []
@@ -342,6 +376,11 @@ def read_tree(root) -> tuple[dict[str, str], list[str]]:
                 continue
             if ext in WEIGHT_EXT or ext in DATA_EXT:
                 files[rel] = ""
+                if sizes is not None and ext in WEIGHT_EXT:
+                    try:
+                        sizes[rel] = p.stat().st_size
+                    except OSError:
+                        pass
                 continue
             if ext not in READ_EXT and not _is_manifest(rel) and not _ENV_EXAMPLE_RX.search(rel) and not name.lower().startswith("readme"):
                 continue
