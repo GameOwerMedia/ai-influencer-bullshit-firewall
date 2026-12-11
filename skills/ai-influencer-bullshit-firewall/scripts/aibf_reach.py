@@ -422,21 +422,22 @@ class _TextExtractor(HTMLParser):
 
 def _release_unclosed_title(ex: _TextExtractor, deadline: float) -> None:
     """A <title> that is never closed holds the rest of the document as its text (the parser reads a title as plain text). Its title
-    is then cut at UNCLOSED_TITLE_MAX characters, and the rest is read as the markup it is, so a body sentence is never lost in
-    the title. A rest that opens another unclosed title is cut the same way, up to MAX_UNCLOSED_TITLES times."""
+    is then cut at UNCLOSED_TITLE_MAX characters, but only for what is shown as the title: the whole swallowed text, its first
+    characters included, is read as the markup it is, so a body sentence or a password field is never lost in the title and every
+    check sees the page as it does for a page whose title is closed. A text that opens another unclosed title is read the same way,
+    up to MAX_UNCLOSED_TITLES times."""
     cur = ex
     for _ in range(MAX_UNCLOSED_TITLES):
         if not cur._in_title:
             return
         swallowed, cur._in_title = cur.title, False
-        rest = swallowed[UNCLOSED_TITLE_MAX:]
         if cur is ex:
             ex.title = swallowed[:UNCLOSED_TITLE_MAX]
-        if not rest.strip():
+        if not swallowed.strip():
             return
         cur = _TextExtractor()
-        for i in range(0, len(rest), 32768):
-            cur.feed(rest[i:i + 32768])
+        for i in range(0, len(swallowed), 32768):
+            cur.feed(swallowed[i:i + 32768])
             if time.monotonic() > deadline:
                 raise _Budget()
         try:
