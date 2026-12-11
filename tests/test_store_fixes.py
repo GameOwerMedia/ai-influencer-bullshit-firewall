@@ -4,6 +4,7 @@ import os
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -490,6 +491,26 @@ def test_a_console_device_name_is_refused_before_anything_is_read():
     for name in ("CON", "AUX", "NUL", "COM1"):
         with pytest.raises(R.ResearchError, match="not a regular file"):
             R._read_file(name, 100)
+
+
+def test_a_device_name_is_refused_on_the_name_alone_in_every_spelling(monkeypatch):
+    R = _load("aibf_research")
+
+    def nothing_may_be_looked_at(*_a, **_k):
+        raise AssertionError("the system was asked about a device name")
+    # only the module under test sees the stand-in; the real os stays as it is for everything else
+    monkeypatch.setattr(R, "os", types.SimpleNamespace(name="nt", lstat=nothing_may_be_looked_at, open=nothing_may_be_looked_at))
+    for name in ("aux", "Nul.txt", "COM1:", "lpt9", "nul.tar.gz", "C:\\notes\\AUX", "C:/notes/con.json", "CONIN$", "\\\\.\\COM3", "aux "):
+        with pytest.raises(R.ResearchError, match="not a regular file"):
+            R._read_file(name, 100)
+
+
+def test_a_file_that_only_looks_like_a_device_name_is_an_ordinary_file(tmp_path):
+    R = _load("aibf_research")
+    for name in ("auxiliary.txt", "console.json", "com10.txt", "nullable"):
+        f = tmp_path / name
+        f.write_bytes(b"data")
+        assert R._read_file(str(f), 100) == b"data"
 
 
 # ------------------------------------------------------------------ look-alike apostrophes and hyphens join a word too

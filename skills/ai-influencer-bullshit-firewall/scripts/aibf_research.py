@@ -1613,11 +1613,31 @@ def data_block_span(store: RunStore, sid: str, start: int, end: int) -> dict:
 # --------------------------------------------------------------------------- command line
 
 
+_NOT_REGULAR = "not a regular file (a folder, a device or a pipe)"
+# The names Windows keeps for devices. They stand for the device in any folder and with any extension ("NUL", "dir\nul.txt",
+# "COM1:"), and some Windows versions answer a stat of them with "no such file", so the name itself is looked at, not the system.
+_WINDOWS_DEVICE_NAMES = frozenset({"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+                                   *(f"{kind}{n}" for kind in ("COM", "LPT") for n in "123456789¹²³")})
+
+
+def _is_windows_device_path(path: str) -> bool:
+    """True where the path names a Windows device. Only Windows reads the names this way; elsewhere "aux" is an ordinary file name."""
+    if os.name != "nt":
+        return False
+    text = str(path)
+    if text.startswith(("\\\\.\\", "//./")):
+        return True
+    last = re.split(r"[\\/]", text)[-1]
+    return re.split(r"[.:]", last, maxsplit=1)[0].rstrip(" ").upper() in _WINDOWS_DEVICE_NAMES
+
+
 def _read_file(path: str, cap: int) -> bytes:
     """At most cap + 1 bytes of the one regular file the user named. A folder, a device, a pipe, a symbolic link or a junction
     is refused before it is opened (nothing can block on it), and the read stops at the cap whatever the file size says."""
     def cannot(why) -> ResearchError:
         return ResearchError(f"cannot read {path}: {why}")
+    if _is_windows_device_path(path):
+        raise cannot(_NOT_REGULAR)
     try:
         st = os.lstat(path)
     except (OSError, ValueError) as exc:
@@ -1625,7 +1645,7 @@ def _read_file(path: str, cap: int) -> bytes:
     if stat.S_ISLNK(st.st_mode) or getattr(os.path, "isjunction", lambda _p: False)(path):
         raise cannot("a link is not followed: give the path of the file itself")
     if not stat.S_ISREG(st.st_mode):
-        raise cannot("not a regular file (a folder, a device or a pipe)")
+        raise cannot(_NOT_REGULAR)
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     except OSError as exc:
@@ -1633,7 +1653,7 @@ def _read_file(path: str, cap: int) -> bytes:
     with os.fdopen(fd, "rb") as fh:
         opened = os.fstat(fh.fileno())
         if not stat.S_ISREG(opened.st_mode):
-            raise cannot("not a regular file (a folder, a device or a pipe)")
+            raise cannot(_NOT_REGULAR)
         # Where the system cannot refuse a link at open time (no O_NOFOLLOW on Windows) the path is looked at again: it must still
         # be the file that was opened, not a link put in its place between the first look and the open.
         try:

@@ -1,4 +1,5 @@
 """research query: the slot is taken, and the text noted, in the one locked step that checks the budget, before the search runs."""
+import os
 import sys
 from pathlib import Path
 
@@ -107,6 +108,14 @@ def test_the_store_reads_regular_files_only(tmp_path):
         st.read_json("folder.json")
     with pytest.raises(cs.StoreError, match="missing"):
         st.read_json("nothing.json")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows refuses to open a folder, so the open itself is the refusal there")
+def test_a_folder_that_opens_is_refused_by_the_store_and_not_by_the_system(tmp_path):
+    st = make(tmp_path)
+    (st.root / "folder.json").mkdir()
+    with pytest.raises(cs.StoreError, match="not a regular file"):
+        st.read_json("folder.json")
 
 
 def test_a_claim_left_by_a_process_that_died_does_not_block_the_text_for_ever(tmp_path):

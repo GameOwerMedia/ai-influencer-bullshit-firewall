@@ -338,17 +338,26 @@ def _release_file_lock(fh) -> None:
 
 def _read_regular(path, cap: int, name: str) -> bytes:
     """The bytes of one regular file, at most ``cap``. The file is opened first and looked at after the open (fstat), so a pipe or a
-    device that was put in its place is refused and nothing waits for it, and the read stops past the cap whatever the size says."""
+    device that was put in its place is refused and nothing waits for it, and the read stops past the cap whatever the size says.
+    The look comes before the descriptor is wrapped in a file object: a folder opens read-only on POSIX systems (Windows refuses
+    the open), and wrapping it first would raise the system's own IsADirectoryError instead of this refusal."""
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     except OSError:
         raise StoreError(f"missing file {name}") from None
-    with os.fdopen(fd, "rb") as fh:
-        info = os.fstat(fh.fileno())
+    try:
+        info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise StoreError(f"{name} is not a regular file")
         if info.st_size > cap:
             raise StoreError(f"{name} is larger than the {cap} byte cap")
+        fh = os.fdopen(fd, "rb")
+    except BaseException as exc:
+        os.close(fd)
+        if isinstance(exc, OSError):
+            raise StoreError(f"{name} could not be read") from None
+        raise
+    with fh:
         try:
             data = fh.read(cap + 1)
         except OSError:
