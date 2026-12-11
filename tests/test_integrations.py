@@ -2,9 +2,12 @@
 plugin's MCP config (the server really starts and answers), and the one-line installers."""
 import json
 import os
+import queue
 import shutil
 import subprocess
 import sys
+import threading
+import time
 
 import pytest
 
@@ -38,6 +41,47 @@ def test_plugin_mcp_config_names_a_script_that_exists():
     assert srv["command"].startswith("${AIBF_PYTHON:-python")
 
 
+def _talk_to_stdio_server(argv, messages, *, env, cwd, timeout=60):
+    """Act as a protocol client: send one message at a time and wait for the reply to every request before the next
+    message, close stdin only when all replies are in, and return (replies by id, stderr). A server reads a closed
+    stdin as the end of the session, so writing everything at once and closing the pipe races its answers: whether
+    the last reply is written before the session ends depends on the speed of the runner."""
+    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, encoding="utf-8", env=env, cwd=cwd)
+    lines, errors = queue.Queue(), []
+    readers = [threading.Thread(target=lambda: [lines.put(line) for line in proc.stdout] or lines.put(None), daemon=True),
+               threading.Thread(target=lambda: errors.extend(proc.stderr), daemon=True)]
+    for reader in readers:
+        reader.start()
+    replies, deadline = {}, time.monotonic() + timeout
+    try:
+        for msg in messages:
+            proc.stdin.write(json.dumps(msg) + "\n")
+            proc.stdin.flush()
+            while "id" in msg and msg["id"] not in replies:
+                try:
+                    line = lines.get(timeout=max(0.1, deadline - time.monotonic()))
+                except queue.Empty:
+                    line = None
+                if line is None:
+                    raise AssertionError(f"no reply to {msg.get('method')} (id {msg['id']}); got {sorted(replies)}; stderr: {''.join(errors)}")
+                if line.strip().startswith("{"):
+                    got = json.loads(line)
+                    if "id" in got and "method" not in got:
+                        replies[got["id"]] = got
+        proc.stdin.close()
+        proc.wait(timeout=max(1, deadline - time.monotonic()))
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=10)
+        for reader in readers:
+            reader.join(timeout=10)
+        proc.stdout.close()
+        proc.stderr.close()
+    return replies, "".join(errors)
+
+
 def test_the_mcp_server_from_the_plugin_config_starts_and_lists_its_tool(tmp_path):
     pytest.importorskip("mcp")
     srv = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]["aibf"]
@@ -49,11 +93,8 @@ def test_the_mcp_server_from_the_plugin_config_starts_and_lists_its_tool(tmp_pat
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
     ]
-    r = subprocess.run([sys.executable, "-P", script, "mcp"], input="\n".join(json.dumps(m) for m in msgs) + "\n",
-                       capture_output=True, text=True, timeout=60, env=env, cwd=tmp_path)
-    replies = [json.loads(line) for line in r.stdout.splitlines() if line.strip().startswith("{")]
-    by_id = {m.get("id"): m for m in replies}
-    assert by_id[1]["result"]["serverInfo"]["name"] == "aibf", (r.stdout, r.stderr)
+    by_id, stderr = _talk_to_stdio_server([sys.executable, "-P", script, "mcp"], msgs, env=env, cwd=tmp_path)
+    assert by_id[1]["result"]["serverInfo"]["name"] == "aibf", (by_id, stderr)
     names = [t["name"] for t in by_id[2]["result"]["tools"]]
     assert "check_post" in names and "gate_check" in names and "read_public" in names
     assert not any("handle" in n or "username" in n for n in names)
