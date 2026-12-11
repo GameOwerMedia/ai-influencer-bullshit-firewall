@@ -27,6 +27,7 @@ import base64
 import datetime as dt
 import hashlib
 import html as _html
+import inspect
 import ipaddress
 import json
 import os
@@ -78,6 +79,7 @@ MAX_ROBOTS_BYTES = 512_000      # a longer robots.txt is parsed as far as it was
 MAX_TEXT_CHARS = 100_000
 MAX_REQUESTS_PER_CALL = 16       # a page read asks robots.txt and the page once per address of a redirect chain
 MAX_PAGE_HOPS = 5                # redirects followed for a page or a feed, each one checked against robots.txt first
+PAGE_DEADLINE = 60.0             # seconds for one page or feed read, robots.txt requests and every hop together
 REDIRECT_STATUSES = (301, 302, 303, 307, 308)
 HOST_DELAY = 1.0
 COOLDOWN_SECONDS = 3600
@@ -468,6 +470,7 @@ class _Run:
         self.third_party = None
         self.empty_ok = False        # a reader sets this only when an empty answer is a legitimate, explained answer
         self.shell = False           # the page was an empty or script-rendered shell
+        self.deadline_at = None      # clock value at which the page read in progress must be over (None: no page read in progress)
         self.robots: dict = {}       # origin -> parsed robots.txt (None: no rules apply), so one chain asks each host once
         self.fetched_at = _utc(reach.now)
 
@@ -597,6 +600,7 @@ class Reach:
         # robots.txt applied to every hop, which a fetcher that follows redirects by itself cannot offer (aibf_netfetch has one)
         nofollow = http_get_nofollow if http_get_nofollow is not None else getattr(http_get, "nofollow", None)
         self.http_get_nofollow = nofollow if callable(nofollow) else None
+        self._deadline_aware = {id(f): self._takes_deadline(f) for f in (http_get, self.http_get_nofollow) if f is not None}
         self.runner = runner or _default_runner
         self.env = os.environ if env is None else env
         self.ytdlp_path = ytdlp_path or self.env.get("AIBF_REACH_YTDLP")
@@ -605,6 +609,15 @@ class Reach:
         self._cooldown: dict[str, float] = {}
 
     # ---- transport ----------------------------------------------------------------------------
+    @staticmethod
+    def _takes_deadline(fetch) -> bool:
+        """True for a fetcher that can be told how much time it has (the reference fetcher can; a plain callable cannot)."""
+        try:
+            params = inspect.signature(fetch).parameters
+        except (TypeError, ValueError):
+            return False
+        return "deadline" in params
+
     def _get(self, run: _Run, url: str, *, backend: str, headers: dict | None = None, limit: int = MAX_API_BODY,
              accept_404: bool = False, status_map: dict | None = None, pin_host: bool = True,
              accept_statuses: tuple[int, ...] = (), follow: bool = True):
@@ -636,10 +649,19 @@ class Reach:
             self.sleep(HOST_DELAY - (self.clock() - last))
         hdrs = {"User-Agent": USER_AGENT, "Accept": "application/json, text/html;q=0.8, */*;q=0.5"}
         hdrs.update(headers or {})
-        t0 = self.clock()
         fetch = self.http_get if follow or self.http_get_nofollow is None else self.http_get_nofollow
+        extra = {}
+        if run.deadline_at is not None:               # a page read in progress: this request gets what is left of its deadline
+            left = run.deadline_at - self.clock()
+            if left <= 0:
+                att.update(skipped=True, error_code=TIMEOUT)
+                run.fail(TIMEOUT, "the time for reading this page ran out before the next request; this says nothing about the content")
+                return None
+            if self._deadline_aware.get(id(fetch)):
+                extra["deadline"] = left
+        t0 = self.clock()
         try:
-            raw = fetch(url, "GET", hdrs)
+            raw = fetch(url, "GET", hdrs, **extra)
         except Exception as exc:  # the injected fetcher may raise anything; none of it is an answer from the site
             self._last_host[host] = self.clock()
             code = getattr(exc, "code", None)
@@ -808,6 +830,14 @@ class Reach:
 
         When the fetcher cannot be asked to leave redirects alone (an injected one without a no-follow variant), it has already
         requested the target: the answer is then used only if the robots.txt of the final address allows it too."""
+        # one deadline for the whole read: every robots.txt request and every hop is given what is left of it, not a new minute
+        run.deadline_at = self.clock() + PAGE_DEADLINE
+        try:
+            return self._walk_page(run, url, backend=backend, limit=limit, same_host=same_host)
+        finally:
+            run.deadline_at = None
+
+    def _walk_page(self, run: _Run, url: str, *, backend: str, limit: int, same_host: bool):
         current = url
         for hop in range(MAX_PAGE_HOPS + 1):
             if not self._robots_allows(run, current):
@@ -820,10 +850,14 @@ class Reach:
                 if hop == MAX_PAGE_HOPS:
                     run.fail(UPSTREAM_BROKEN, f"more than {MAX_PAGE_HOPS} redirects; the chain was not followed further")
                     return None
-                nxt = urllib.parse.urldefrag(urllib.parse.urljoin(current, location))[0]
+                try:
+                    nxt = urllib.parse.urldefrag(urllib.parse.urljoin(current, location))[0]
+                except ValueError:
+                    run.fail(BAD_INPUT, "redirected to an address that is not a valid URL; it was not requested")
+                    return None
                 why = url_problem(nxt)
                 if why:
-                    run.fail(REFUSED_BY_GUARD, f"redirected to an address that is not allowed ({why}); it was not requested")
+                    run.fail(_problem_code(why), f"redirected to an address that is not allowed ({why}); it was not requested")
                     return None
                 if urllib.parse.urlsplit(current).scheme == "https" and urllib.parse.urlsplit(nxt).scheme == "http":
                     run.fail(REFUSED_BY_GUARD, "an https page redirected to http; the downgrade was refused and not requested")
@@ -858,23 +892,28 @@ class Reach:
         req = urllib.parse.urlsplit(url)
         fh, rh = _host(resp.url), _host(url)
         short = len(text) < SHORT_TEXT
-        redirected = resp.url != url
+        title = " ".join(page["title"].lower().split())
         visible = text.lower()
+        read = visible + "\n" + title                  # what a visitor reads: the page text and the title of the tab
         if (_LOGIN_PATH.search(final.path) and not _LOGIN_PATH.search(req.path)) or (
                 fh != rh and fh.startswith(("login.", "accounts.", "consent."))):
             run.fail(LOGIN_REQUIRED, "the request was redirected to a login page")
             return None
-        # a short or redirected page is judged on its whole markup; a long one only on what a visitor reads, and only by the
-        # phrases an ordinary article does not use about itself
-        if (short or redirected) and any(m in low[:80_000] for m in _CHALLENGE) or any(m in visible[:80_000] for m in _CHALLENGE_STRONG):
+        # A page is a bot check by what it says, never because its address changed or because a word sits in a script name.
+        # A long page only by the phrases an ordinary article does not use about itself; a short page (little more than the
+        # notice) also by the looser ones, in its text, or when its whole title is one of them ("Access Denied | Site").
+        title_parts = [t.strip(" .!…") for t in re.split(r"\s[|\-–—]\s", title)]
+        if any(m in read[:80_000] for m in _CHALLENGE_STRONG) or (
+                short and (any(m in visible[:80_000] for m in _CHALLENGE) or any(t in _CHALLENGE for t in title_parts))):
             run.fail(PLATFORM_BLOCKED, "the page is a bot check or captcha; no way around it is attempted")
             return None
         if req.path not in ("", "/") and final.path in ("", "/"):
             run.fail(UPSTREAM_BROKEN, "the request was redirected to the site root instead of the requested page")
             return None
         asks = any(m in low for m in _LOGIN_TEXT)
+        # a password field together with a sign-in sentence a visitor reads (in the text or in the title) is a wall at any length
         if (short and (page["has_password_input"] or asks)) or (
-                page["has_password_input"] and any(m in visible for m in _LOGIN_TEXT)):
+                page["has_password_input"] and any(m in read for m in _LOGIN_TEXT)):
             run.fail(LOGIN_REQUIRED, "the page asks the visitor to sign in")
             return None
         paywalled = any(m in low for m in _PAYWALL_TEXT)
@@ -1759,9 +1798,9 @@ class Reach:
                 why = url_problem(cap_url)
                 if why:                       # an address taken from the fetched record is judged like any other address
                     att3 = {"n": len(run.attempts) + 1, "backend": "yt-dlp-captions", "url": cap_url, "method": "GET", "http_status": None,
-                            "outcome": "skipped", "error_code": REFUSED_BY_GUARD, "skipped": True, "elapsed_ms": None}
+                            "outcome": "skipped", "error_code": _problem_code(why), "skipped": True, "elapsed_ms": None}
                     run.attempts.append(att3)
-                    return run.fail(REFUSED_BY_GUARD, f"the caption address in the video record is not allowed ({why}); it was not requested").result()
+                    return run.fail(_problem_code(why), f"the caption address in the video record is not allowed ({why}); it was not requested").result()
                 resp = self._get(run, cap_url, backend="yt-dlp-captions", limit=2_000_000)
                 if resp is None:
                     # the status of the failed request stays (RATE_LIMITED, PLATFORM_BLOCKED, ...): the video record above is

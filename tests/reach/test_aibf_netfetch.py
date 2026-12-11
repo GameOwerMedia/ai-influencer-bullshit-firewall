@@ -329,6 +329,100 @@ def test_a_name_lookup_that_never_answers_ends_at_the_deadline():
     assert e.value.code == "TIMEOUT" and "lookup" in str(e.value) and took < 5
 
 
+def test_a_caller_can_give_a_call_less_time_than_the_fetchers_own_limit():
+    clk = _Tick()
+    f, tried = _slow_fetcher(clk, None, step=25, hosts=[f"93.184.216.{i}" for i in range(20, 30)], deadline=60)
+    with pytest.raises(nf.FetchError) as e:
+        f("https://example.com/", "GET", {}, deadline=30)
+    assert e.value.code == "TIMEOUT" and len(tried) == 2 and tried[0][1] == 20 and tried[1][1] == 5       # 30 seconds, not 60
+    clk = _Tick()
+    f, tried = _slow_fetcher(clk, None, step=25, hosts=[f"93.184.216.{i}" for i in range(20, 30)], deadline=60)
+    with pytest.raises(nf.FetchError):
+        f("https://example.com/", "GET", {}, deadline=500)          # more time than the fetcher allows is not given
+    assert clk.t <= 60 + 25
+    clk = _Tick()
+    f, tried = _slow_fetcher(clk, None, step=0, hosts=["93.184.216.34"], deadline=60)
+    with pytest.raises(nf.FetchError) as e:
+        f("https://example.com/", "GET", {}, deadline=0)
+    assert e.value.code == "TIMEOUT" and tried == []                  # no time left: nothing is requested
+    assert "deadline" in __import__("inspect").signature(f.nofollow).parameters
+
+
+def test_abandoned_name_lookups_cannot_pile_up_without_bound():
+    import threading
+    gate = threading.Event()
+    started = []
+
+    def resolver(host, port):
+        started.append(host)
+        gate.wait(20)
+        return ["93.184.216.34"]
+    f = nf.make_fetcher(resolver=resolver, opener=lambda *a: pytest.fail("connected without an address"), deadline=0.05)
+    try:
+        for n in range(nf.MAX_LOOKUPS_IN_FLIGHT + 4):
+            with pytest.raises(nf.FetchError) as e:
+                f(f"https://host{n}.example.com/", "GET", {})
+            assert e.value.code == "TIMEOUT"
+        import time
+        time.sleep(0.2)
+        assert len(started) <= nf.MAX_LOOKUPS_IN_FLIGHT                  # the rest were refused without starting a thread
+        assert "waiting" in str(e.value)
+    finally:
+        gate.set()
+        import time
+        for _ in range(100):                                            # let the helpers end so the next test starts clean
+            if nf._LOOKUPS._value == nf.MAX_LOOKUPS_IN_FLIGHT:
+                break
+            time.sleep(0.05)
+
+
+def test_a_peer_that_drips_its_answer_one_byte_at_a_time_is_cut_at_the_deadline():
+    """Each read is inside the socket timeout, so only the deadline can end a status line or a header that never finishes."""
+    import http.client
+    import threading
+    import time
+    stop = threading.Event()
+
+    def drip(sock):
+        try:
+            sock.recv(4096)
+            while not stop.is_set():
+                sock.sendall(b"H")
+                time.sleep(0.05)
+        except OSError:
+            pass
+        finally:
+            sock.close()
+
+    def opener(scheme, host, ip, port, timeout):
+        a, b = socket.socketpair()
+        threading.Thread(target=drip, args=(b,), daemon=True).start()
+        conn = http.client.HTTPConnection(host, port, timeout=timeout)
+
+        def connect():
+            a.settimeout(5)
+            conn.sock = a
+        conn.connect = connect
+        return conn
+    f = nf.make_fetcher(resolver=lambda h, p: ["93.184.216.34"], opener=opener, deadline=0.6, timeout=5)
+    t0 = time.monotonic()
+    try:
+        with pytest.raises(nf.FetchError) as e:
+            f("https://example.com/", "GET", {})
+        took = time.monotonic() - t0
+    finally:
+        stop.set()
+    assert e.value.code == "TIMEOUT" and took < 3, (e.value.code, took)
+
+
+def test_a_redirect_to_an_address_that_is_not_a_url_is_a_bad_response_not_a_crash():
+    clk = _Tick()
+    f, _ = _slow_fetcher(clk, [FakeResponse(302, [("Location", "http://[")], b"")], step=0, hosts=["93.184.216.34"], deadline=60)
+    with pytest.raises(nf.FetchError) as e:
+        f("https://example.com/a", "GET", {})
+    assert e.value.code == "BAD_RESPONSE"
+
+
 def test_a_lookup_error_keeps_its_type_through_the_time_limit():
     def resolver(host, port):
         raise nf.FetchError("no such host", "DNS")

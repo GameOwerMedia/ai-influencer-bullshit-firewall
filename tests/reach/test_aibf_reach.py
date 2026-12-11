@@ -136,7 +136,7 @@ def test_web_long_login_home_and_challenge_redirects_are_not_ok():
         assert mk(net)[0].web(PAGE)["status"] == "LOGIN_REQUIRED", dest
     net = FakeNet().add(ROBOTS, 404, "").add(PAGE, 200, long_text, {"content-type": "text/html"}, final_url="https://news.example.com/")
     assert mk(net)[0].web(PAGE)["status"] == "UPSTREAM_BROKEN"
-    long_chl = "<html><body><p>Just a moment... " + "word " * 500 + "</p></body></html>"
+    long_chl = "<html><body><p>Checking your browser before accessing the site. " + "word " * 500 + "</p></body></html>"
     net = FakeNet().add(ROBOTS, 404, "").add(PAGE, 200, long_chl, {"content-type": "text/html"}, final_url="https://news.example.com/check")
     assert mk(net)[0].web(PAGE)["status"] == "PLATFORM_BLOCKED"
 
@@ -1300,6 +1300,75 @@ def test_a_long_article_is_still_read_when_it_only_has_a_comment_form_or_talks_a
         assert res["status"] == "OK", (extra, res["status"])
 
 
+def test_a_redirect_alone_never_makes_a_long_article_a_bot_check():
+    """The address changed (a trailing slash) and the markup names a captcha script and says 'just a moment': that is an article."""
+    net = FakeNet().add(ROBOTS, 404, "").add(PAGE, 301, "", {"location": PAGE + "/"}).add(
+        PAGE + "/", 200, long_page('<script src="/static/recaptcha.js"></script><p>Just a moment, he said.</p>', head="<style>.captcha{}</style>"),
+        {"content-type": "text/html"})
+    res = check_envelope(reader(net).web(PAGE))
+    assert res["status"] == "OK" and res["content"], res["status"]
+
+
+def test_a_title_that_only_contains_access_denied_is_not_a_block():
+    page = long_page("").replace("<title>x</title>", "<title>Why an Access Denied page is not a block | The Harbour Post</title>")
+    assert check_envelope(mk(web_net(page_body=page))[0].web(PAGE))["status"] == "OK"
+    short = "<html><head><title>Access Denied</title></head><body><p>You have no access to this resource on this server at all.</p></body></html>"
+    assert mk(web_net(page_body=short))[0].web(PAGE)["status"] == "PLATFORM_BLOCKED"
+
+
+def test_a_long_page_with_a_password_field_and_the_sign_in_sentence_in_its_title_is_a_wall():
+    page = long_page('<form><input type="password" name="p"></form>').replace("<title>x</title>", "<title>Please sign in</title>")
+    assert len(cr.html_to_text(page)["text"]) > cr.SHORT_TEXT
+    res = mk(web_net(page_body=page))[0].web(PAGE)
+    assert res["status"] == "LOGIN_REQUIRED" and res["content"] == []
+
+
+def test_a_long_page_that_keeps_the_sign_in_sentence_in_a_script_is_still_read():
+    page = long_page('<form><input type="password" name="p"></form><script>var m = "Please sign in";</script>')
+    assert check_envelope(mk(web_net(page_body=page))[0].web(PAGE))["status"] == "OK"
+
+
+# =============================================================================================== one deadline for a page read
+
+def slow_chain(clk, seen, takes_deadline):
+    """robots.txt and three pages that each take 25 seconds: the chain is /harbour -> /b -> /c."""
+    net = FakeNet().add(ROBOTS, 404, "").add(PAGE, 302, "", {"location": "/b"}).add(
+        "https://news.example.com/b", 302, "", {"location": "/c"}).add("https://news.example.com/c", 200, fx_bytes("web_article.html"), {"content-type": "text/html"})
+    if takes_deadline:
+        def fetch(url, method="GET", headers=None, deadline=None):
+            seen.append(deadline)
+            clk.advance(25)
+            return net(url, method, headers)
+    else:
+        def fetch(url, method="GET", headers=None):
+            seen.append(None)
+            clk.advance(25)
+            return net(url, method, headers)
+    return net, fetch
+
+
+@pytest.mark.parametrize("takes_deadline", [True, False])
+def test_robots_txt_and_every_hop_of_one_page_read_share_one_deadline(takes_deadline):
+    clk, seen = Clock(), []
+    net, fetch = slow_chain(clk, seen, takes_deadline)
+    r = cr.Reach(fetch, now=now, clock=clk, sleep=clk.sleep, env={}, http_get_nofollow=fetch)
+    res = check_envelope(r.web(PAGE))
+    assert res["status"] == "TIMEOUT" and res["content"] == []
+    assert net.urls() == [ROBOTS, PAGE, "https://news.example.com/b"]            # the third request was never made
+    if takes_deadline:
+        assert seen == [60.0, 34.0, 8.0]          # each request is told what is left (25 s per answer, 1 s pause per host), not a new minute
+
+
+def test_the_deadline_of_one_page_read_does_not_cut_the_next_read():
+    clk, seen = Clock(), []
+    net, fetch = slow_chain(clk, seen, True)
+    r = cr.Reach(fetch, now=now, clock=clk, sleep=clk.sleep, env={}, http_get_nofollow=fetch)
+    assert r.web(PAGE)["status"] == "TIMEOUT"
+    net.add(PAGE, 200, fx_bytes("web_article.html"), {"content-type": "text/html"})
+    first = len(seen)
+    assert r.web(PAGE)["status"] == "OK" and seen[first] == 60.0          # a fresh minute
+
+
 # =============================================================================================== robots.txt on every hop
 
 def redirecting(first_to, status=302):
@@ -1339,11 +1408,22 @@ def test_a_disallowed_hop_does_not_start_the_archive_or_the_reader_proxy():
     assert res["status"] == "DISALLOWED_BY_ROBOTS" and net.urls() == [ROBOTS, PAGE]
 
 
-@pytest.mark.parametrize("to", ["http://169.254.169.254/latest/meta-data/", "http://127.0.0.1:80/", "https://10.0.0.5/x", "http://2130706433/", "https://printer.local/", "file:///etc/passwd"])
+@pytest.mark.parametrize("to", ["http://169.254.169.254/latest/meta-data/", "http://127.0.0.1:80/", "https://10.0.0.5/x", "http://2130706433/", "https://printer.local/"])
 def test_a_redirect_to_an_address_the_policy_refuses_is_never_requested(to):
     net = redirecting(to)
     res = check_envelope(reader(net).web(PAGE))
     assert res["status"] == "REFUSED_BY_GUARD" and res["error"]["final"] is True and net.urls() == [ROBOTS, PAGE]
+
+
+@pytest.mark.parametrize("to", ["ftp://example.com/x", "file:///etc/passwd", "http://[", "https://user:pw@news.example.com/x"])
+def test_a_redirect_to_a_malformed_or_unsupported_address_is_bad_input_not_a_guard_refusal(to):
+    net = redirecting(to)
+    res = check_envelope(reader(net).web(PAGE))
+    assert res["status"] == "BAD_INPUT" and net.urls() == [ROBOTS, PAGE]
+    out, err = io.StringIO(), io.StringIO()
+    clk = Clock()
+    code = cr.main(["web", PAGE], http_get=redirecting(to), env={}, stdout=out, stderr=err, now=now, clock=clk, sleep=clk.sleep)
+    assert code == 2 and json.loads(out.getvalue())["status"] == "BAD_INPUT"
 
 
 def test_an_https_page_that_redirects_to_http_is_refused_without_the_request():
@@ -1459,11 +1539,19 @@ def test_a_real_caption_file_that_says_captcha_or_access_denied_is_still_a_trans
 
 
 def test_a_caption_address_the_policy_refuses_is_not_requested(tmp_path):
-    for cap in ("http://169.254.169.254/latest/meta-data/", "https://10.0.0.5/x.vtt", "http://localhost/x.vtt", "https://user:pw@www.youtube.com/x.vtt"):
+    for cap in ("http://169.254.169.254/latest/meta-data/", "https://10.0.0.5/x.vtt", "http://localhost/x.vtt"):
         exe, runner = _cap_runner(tmp_path, cap)
         net = FakeNet()
         res = check_envelope(mk(net, ytdlp_path=exe, runner=runner)[0].youtube(f"https://youtu.be/{VID}", captions=True, lang="en"))
         assert res["status"] == "REFUSED_BY_GUARD" and net.calls == [], cap
+
+
+def test_a_caption_address_that_is_malformed_or_not_http_is_bad_input(tmp_path):
+    for cap in ("http://[", "ftp://example.com/x.vtt", "https://user:pw@www.youtube.com/x.vtt"):
+        exe, runner = _cap_runner(tmp_path, cap)
+        net = FakeNet()
+        res = check_envelope(mk(net, ytdlp_path=exe, runner=runner)[0].youtube(f"https://youtu.be/{VID}", captions=True, lang="en"))
+        assert res["status"] == "BAD_INPUT" and net.calls == [], cap
 
 
 # =============================================================================================== rate-limit header
