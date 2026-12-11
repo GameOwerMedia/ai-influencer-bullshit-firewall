@@ -29,7 +29,8 @@ Homepage = "https://github.com/GameOwerMedia/ai-influencer-bullshit-firewall"
 [tool.setuptools]
 package-dir = { "" = "skills/ai-influencer-bullshit-firewall/scripts" }
 py-modules = ["aibf", "aibf_trace", "aibf_verify", "aibf_quarantine", "aibf_sandbox", "aibf_mcp", "aibf_crossexam", "aibf_score", "aibf_safety", "aibf_install",
-              "aibf_cmds", "aibf_store", "aibf_research", "aibf_gate", "aibf_handles", "aibf_reach", "aibf_netfetch"]
+              "aibf_cmds", "aibf_store", "aibf_research", "aibf_gate", "aibf_handles", "aibf_reach", "aibf_netfetch",
+              "aibf_wrapper"]
 # The YARA rules and the typosquatting list sit next to the scripts as the package aibf_rules; without them an
 # installed copy silently falls back to its built-in lists.
 packages = ["aibf_rules"]

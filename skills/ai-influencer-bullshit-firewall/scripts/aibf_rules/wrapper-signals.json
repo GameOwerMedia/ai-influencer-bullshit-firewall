@@ -1,0 +1,172 @@
+{
+  "schema": "bf.rulepack/1",
+  "name": "wrapper-signals",
+  "version": 1,
+  "owner": "SUBF (canonical text lives in the family plan); copies in AIBF (hook) and SUBF",
+  "note": "A wrapper around a provider API is a legitimate product shape. The finding that counts is WRAPPER_CLAIM_MISMATCH: marketing that claims proprietary AI over code that is a thin wrapper. Everything here is read as text; nothing is executed.",
+  "inputs": "A map of path -> text for manifests, source, front-end bundles, docs and the landing-page copy (read as text).",
+  "signals": [
+    {
+      "id": "W_SDK_DEP",
+      "where": "package.json, requirements*.txt, pyproject.toml, go.mod, Cargo.toml",
+      "flags": "i",
+      "regex": "\\b(?:openai|anthropic|@anthropic-ai/sdk|google-generativeai|@google/generative-ai|google-genai|cohere|mistralai|groq|together|replicate|litellm|langchain|llama[-_]index|ai-sdk|@ai-sdk/[a-z-]+)\\b",
+      "weight": 0.25,
+      "note": "alone it means nothing"
+    },
+    {
+      "id": "W_API_HOST",
+      "where": "source, bundles, docs",
+      "flags": "i",
+      "regex": "api\\.openai\\.com|api\\.anthropic\\.com|generativelanguage\\.googleapis\\.com|api\\.mistral\\.ai|api\\.groq\\.com|api\\.together\\.xyz|openrouter\\.ai|api\\.cohere\\.(?:ai|com)",
+      "weight": 0.3
+    },
+    {
+      "id": "W_MODEL_NAME",
+      "where": "source, bundles, requests",
+      "flags": "i",
+      "regex": "\\b(?:gpt-[0-9][a-z0-9.-]*|o[134](?:-mini|-preview)?|claude-[a-z0-9.-]+|gemini-[0-9a-z.-]+|llama-?[0-9][a-z0-9.-]*|mistral-[a-z0-9.-]+)\\b",
+      "weight": 0.25,
+      "note": "hard-coded model id sent to a provider"
+    },
+    {
+      "id": "W_ENV_KEY_ONLY",
+      "where": ".env.example, docs, README",
+      "flags": "",
+      "regex": "OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|MISTRAL_API_KEY|GROQ_API_KEY|OPENROUTER_API_KEY",
+      "weight": 0.2
+    },
+    {
+      "id": "W_PROMPT_IS_PRODUCT",
+      "where": "source",
+      "rule": "a system-prompt string of 400+ characters in the source and little other logic (under about 300 non-UI, non-boilerplate lines)",
+      "weight": 0.3
+    },
+    {
+      "id": "W_NO_OWN_MODEL",
+      "where": "repo tree",
+      "rule": "absence of training code, weights, datasets, eval harness, fine-tuning scripts",
+      "weight": 0.2
+    },
+    {
+      "id": "W_CHATBOT_LEAK_STRINGS",
+      "where": "UI text, sample outputs, docs",
+      "flags": "i",
+      "regex": "as an ai language model|i'?m sorry, but i can'?t|you are a helpful assistant",
+      "weight": 0.15
+    },
+    {
+      "id": "W_KEY_SHAPED_STRING",
+      "where": "front-end bundles",
+      "flags": "",
+      "regex": "sk-[A-Za-z0-9_-]{20,}|sk-ant-[A-Za-z0-9_-]{20,}",
+      "weight": 0,
+      "note": "report existence and file only; NEVER print, store or test the value; suggest responsible disclosure"
+    }
+  ],
+  "counter_signals": [
+    {
+      "id": "C_OWN_WEIGHTS",
+      "rule": "model weights or a model card for a model the project trained",
+      "effect": -0.4
+    },
+    {
+      "id": "C_TRAINING_CODE",
+      "rule": "training or fine-tuning code plus data pipeline",
+      "effect": -0.3
+    },
+    {
+      "id": "C_RETRIEVAL_PIPELINE",
+      "rule": "ingestion, chunking, vector store and an eval set (substantive product around the API)",
+      "effect": -0.2,
+      "class_effect": "WRAPPER_PLUS"
+    },
+    {
+      "id": "C_PROPRIETARY_DATA",
+      "rule": "a proprietary dataset or integration the product genuinely depends on, shown in the repo or docs",
+      "effect": -0.15,
+      "class_effect": "WRAPPER_PLUS"
+    },
+    {
+      "id": "C_EVAL_HARNESS",
+      "rule": "an evaluation harness with test cases for the model behaviour",
+      "effect": -0.1
+    }
+  ],
+  "claim_lexicon": {
+    "flags": "i",
+    "regex": "proprietary (?:ai|model|algorithm|llm)|our own (?:model|llm|ai)|built from scratch|patented ai|custom[- ]trained|in-house (?:model|llm)|własny model|autorski (?:model|algorytm)",
+    "note": "marketing claims of own technology"
+  },
+  "classification": {
+    "rule": "wrapper_score = clamp(sum of signal weights + sum of counter effects, 0, 1)",
+    "classes": {
+      "OWN_MODEL": "C_OWN_WEIGHTS or C_TRAINING_CODE present",
+      "THIN_WRAPPER": "wrapper_score >= 0.60 and no WRAPPER_PLUS counter-signal",
+      "WRAPPER_PLUS": "provider API in use and a WRAPPER_PLUS counter-signal present",
+      "UNKNOWN": "wrapper_score < 0.30 or too little text to judge (say what was missing)"
+    },
+    "mismatch": "WRAPPER_CLAIM_MISMATCH when claim_lexicon matches and the class is THIN_WRAPPER (confidence 0.80) or WRAPPER_PLUS (confidence 0.50); no claim, no mismatch, 0 points"
+  },
+  "golden_vectors": [
+    {
+      "name": "thin wrapper claiming own model",
+      "files": {
+        "package.json": "{\"dependencies\":{\"openai\":\"^4.0.0\"}}",
+        "src/app.js": "fetch('https://api.openai.com/v1/chat/completions',{body:JSON.stringify({model:'gpt-4o',messages:[{role:'system',content:'<400 chars of prompt>'}]})})",
+        "README.md": "Our proprietary AI model writes your emails."
+      },
+      "expect": {
+        "class": "THIN_WRAPPER",
+        "mismatch": true
+      }
+    },
+    {
+      "name": "honest wrapper",
+      "files": {
+        "package.json": "{\"dependencies\":{\"openai\":\"^4.0.0\"}}",
+        "src/app.js": "fetch('https://api.openai.com/v1/chat/completions',{})",
+        "README.md": "A small UI on top of the OpenAI API."
+      },
+      "expect": {
+        "class": "THIN_WRAPPER",
+        "mismatch": false
+      }
+    },
+    {
+      "name": "rag product",
+      "files": {
+        "requirements.txt": "openai\nchromadb",
+        "src/ingest.py": "chunk and embed",
+        "tests/eval_set.json": "[]",
+        "README.md": "Search over your documents, built on provider APIs."
+      },
+      "expect": {
+        "class": "WRAPPER_PLUS",
+        "mismatch": false
+      }
+    },
+    {
+      "name": "own model",
+      "files": {
+        "train.py": "training loop",
+        "model/config.json": "{}",
+        "README.md": "We trained our own model."
+      },
+      "expect": {
+        "class": "OWN_MODEL",
+        "mismatch": false
+      }
+    },
+    {
+      "name": "too little text",
+      "files": {
+        "README.md": "AI-powered."
+      },
+      "expect": {
+        "class": "UNKNOWN",
+        "mismatch": false
+      }
+    }
+  ]
+}
