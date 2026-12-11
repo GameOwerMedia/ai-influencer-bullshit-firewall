@@ -37,7 +37,6 @@ from __future__ import annotations
 import argparse
 import datetime
 import difflib
-from fractions import Fraction
 import json
 import re
 import sys
@@ -820,24 +819,40 @@ def _scoped(text: str, lang: str) -> tuple[set[str], set[str]]:
     return neg_s, aff_s
 
 
+_NUMBER_CATEGORIES = ("Nd", "Nl", "No")
+
+
 def number_characters(text: str) -> list[str]:
-    """Number characters that are not digits: vulgar fractions (a half, three quarters), circled and other numerals. A superscript
-    or subscript that is only a unit or a formula index (m², CO₂) does not count: it follows a letter."""
-    return [ch for i, ch in enumerate(text) if unicodedata.category(ch) == "No" and not (i and text[i - 1].isalpha())]
+    """The number tokens of a text that hold a number character other than an ASCII digit: a run of Unicode digits and number
+    characters (categories Nd, Nl, No: a half, a circled number, a Roman numeral sign, superscripts and subscripts, digits of other
+    scripts), exactly as written (NFC only), so "10\u2078" is one token and "CO\u2082" gives "\u2082". Runs of ASCII digits only are
+    left to the ordinary number handling. Nothing is computed from the characters, so no number can overflow."""
+    out, run = [], []
+    for ch in unicodedata.normalize("NFC", text) + "\0":
+        if unicodedata.category(ch) in _NUMBER_CATEGORIES:
+            run.append(ch)
+            continue
+        if run and not all(c.isascii() for c in run):
+            out.append("".join(run))
+        run = []
+    return out
 
 
-def _number_character_in(ch: str, span_text: str, span_quantities: list[dict]) -> bool:
-    """The span carries the same number as a sentence's number character: the character itself, its plain fraction ("1/2") or a
-    number of the same value."""
-    if ch in span_text:
-        return True
-    value = unicodedata.numeric(ch, None)
-    if value is None:
-        return False
-    frac = Fraction(value).limit_denominator(1000)
-    if str(frac) in span_text:
-        return True
-    return any(abs(v - value) < 1e-9 for pq in span_quantities if pq["dim"] == "n" for v, _h in pq["cands"])
+def _number_character_in(token: str, span_text: str) -> bool:
+    """The span holds the sentence's number token as a whole token, character for character: no digit or number character
+    directly before or after it. "10\u2078" is not "108", "2" is not inside "2024", and a half is not the "1/2" of another fraction."""
+    span = unicodedata.normalize("NFC", span_text)
+    start = 0
+    while True:
+        at = span.find(token, start)
+        if at < 0:
+            return False
+        end = at + len(token)
+        before = span[at - 1] if at else ""
+        after = span[end] if end < len(span) else ""
+        if not (before and unicodedata.category(before) in _NUMBER_CATEGORIES) and not (after and unicodedata.category(after) in _NUMBER_CATEGORIES):
+            return True
+        start = at + 1
 
 
 def extract_anchors(sentence_text: str, lang: str) -> dict:
@@ -894,9 +909,9 @@ def check_anchors(sent_text: str, span_text: str, lang: str, min_overlap: float 
                             hit = True
         if not hit:
             why.append(f"number {q['raw'].strip()!r} is not in the span")
-    for ch in sa["number_chars"]:
-        if not _number_character_in(ch, span_text, pa["quantities"]):
-            why.append(f"number {ch!r} is not in the span")
+    for tok in sa["number_chars"]:
+        if not _number_character_in(tok, span_text):
+            why.append(f"number {tok[:30]!r} is not in the span")
     for d in sa["dates"]:
         if not date_covered(d, pa["dates"], span_year_set):
             why.append(f"date {d['raw'].strip()!r} is not in the span")
@@ -1083,6 +1098,9 @@ def _best_date(meta: dict) -> str:
     return pub if pub and pub != "unknown" else "unknown"
 
 
+_WRAPPERS = " \"'()[]{}<>\u00ab\u00bb\u2039\u203a"      # quotes and brackets around a sentence (the text is normalised first, so curly ones are plain)
+
+
 def evaluate_sentence(ctx: Context, unit: dict, idx: int, lang: str, strict_untagged: bool, fresh_policy: str,
                       min_overlap: float) -> dict:
     raw = unit["text"]
@@ -1092,7 +1110,8 @@ def evaluate_sentence(ctx: Context, unit: dict, idx: int, lang: str, strict_unta
     clean = analysis_text(raw)
     res = {"id": f"s{idx}", "start": unit["start"], "end": unit["end"], "text": raw, "label": None, "gate": None,
            "failed_gates": [], "reason": "", "citations": [], "flags": [], "entailment": "not checked", "checked": True}
-    words = re.findall(r"\w+", clean, re.UNICODE)
+    core = clean.strip().strip(_WRAPPERS)           # a sentence in quotes or brackets is counted by what is inside them
+    words = re.findall(r"\w+", core, re.UNICODE)
     lang_s = detect_lang(clean) if lang == "auto" else lang
     anchors = extract_anchors(clean, lang_s)
     has_digit_anchor = bool(anchors["quantities"] or anchors["dates"] or anchors["years"] or anchors["times"] or anchors["number_chars"])
@@ -1100,7 +1119,7 @@ def evaluate_sentence(ctx: Context, unit: dict, idx: int, lang: str, strict_unta
     if _ABSTAIN.search(clean) and not cites and not bad and not has_digit_anchor and not has_name:
         return dict(res, label="NON-FACTUAL", reason="abstention line", checked=False)
     # a short declarative sentence ("Inflation fell.") is a claim like a longer one when every untagged sentence has to be backed
-    short_claim = strict_untagged and len(words) >= 2 and clean.rstrip().endswith((".", "!", "…"))
+    short_claim = strict_untagged and len(words) >= 2 and clean.rstrip().rstrip(_WRAPPERS).rstrip().endswith((".", "!", "…"))
     if len(words) < 3 and not short_claim and not cites and not bad and not has_digit_anchor and not has_name:
         return dict(res, label="NON-FACTUAL", reason="too short to be a claim", checked=False)
     if tag and not has_digit_anchor:

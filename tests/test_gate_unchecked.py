@@ -153,9 +153,63 @@ def test_a_number_character_must_be_in_the_cited_span(run):
     assert row["label"] == "UNSUPPORTED" and row["gate"] == "G5" and "¾" in row["reason"], row
 
 
-def test_a_unit_superscript_or_subscript_after_a_letter_is_not_a_number_character():
-    assert G.number_characters("The pier covers 100 m\u00b2 and CO\u2082 rose.") == []
-    assert G.number_characters("Only \u00bd and 1\u00bd and \u2462 remain.") == ["\u00bd", "\u00bd", "\u2462"]
+def test_every_number_character_makes_a_token_and_a_subscript_after_a_letter_is_one_too():
+    assert G.number_characters("The pier covers 100 m\u00b2 and CO\u2082 rose.") == ["\u00b2", "\u2082"]
+    assert G.number_characters("Only \u00bd and 1\u00bd and \u2462 remain.") == ["\u00bd", "1\u00bd", "\u2462"]
+    assert G.number_characters("U\u00b2\u00b3\u2078 and 10\u2078 and \u2163 and \u0663 and \uff12\uff10") == ["\u00b2\u00b3\u2078", "10\u2078", "\u2163", "\u0663", "\uff12\uff10"]
+    assert G.number_characters("Plain 2024 and 3.5 and 1,000 only") == []          # ASCII digits stay with the ordinary number handling
+
+
+def test_a_number_token_must_be_a_whole_token_of_the_span():
+    f = G._number_character_in
+    assert f("\u2461", "There were \u2461 deaths") and f("10\u2078", "about 10\u2078 cells") and f("\u00bd", "a \u00bd share") and f("\u00bd", "\u00bd")
+    assert not f("\u2461", "In 2024 the committee met.")              # a circled four is not the digits 2024 or any 4
+    assert not f("\u2461", "In 4 cases")
+    assert not f("10\u2078", "about 108 cells")                         # a superscript eight is not an eight
+    assert not f("\u00bd", "a share of 21/25 and 1/2 and 1/20")        # a fraction character is not written-out fractions
+    assert not f("\u00bd", "a 1\u00bd share") and not f("\u00bd", "\u00bd5")
+    assert not f("\u2082", "CO2")
+    assert f("\u2082", "CO\u2082 and CO\u2082.")
+    assert not f("\u2461", "\u2461\u2461") and f("\u2461\u2461", "\u2461\u2461")
+
+
+def test_a_circled_number_is_not_supported_by_a_span_that_only_has_the_digits_around_it(run):
+    story = "In 2024 the committee met. " * 6
+    cr.Engine(run, http_get=None).add_text("https://bridge.example/meet", story)
+    eng = cr.Engine(run, http_get=None)
+    ev = eng.add_evidence("S2", "meeting", "In 2024 the committee met.", None)
+    row = next(iter(by_text(G.run_gate(run, report(f"There were \u2461 deaths. [S2:{ev['id']}]"), "mark")).values()))
+    assert row["label"] == "UNSUPPORTED" and row["gate"] == "G5" and "\u2461" in row["reason"], row
+    row = next(iter(by_text(G.run_gate(run, report(f"In \u2463 the committee met. [S2:{ev['id']}]"), "mark")).values()))
+    assert row["label"] == "UNSUPPORTED" and row["gate"] == "G5", row
+
+
+def test_a_formula_with_a_subscript_is_a_factual_claim_and_needs_its_subscript_in_the_span(run):
+    out = by_text(G.run_gate(run, report(CITED, "Emissions of CO\u2082 fell."), "mark"))
+    row = out["Emissions of CO\u2082 fell."]
+    assert row["label"] == "UNSUPPORTED" and row["gate"] == "G2" and row["checked"] is True, row
+    story = "Emissions of CO2 fell last year, the ministry said, and the harbour office agreed with the ministry. " * 2
+    cr.Engine(run, http_get=None).add_text("https://bridge.example/co2", story)
+    ev = cr.Engine(run, http_get=None).add_evidence("S2", "co2", "Emissions of CO2 fell last year", None)
+    row = next(iter(by_text(G.run_gate(run, report(f"Emissions of CO\u2082 fell. [S2:{ev['id']}]"), "mark")).values()))
+    assert row["label"] == "UNSUPPORTED" and row["gate"] == "G5" and "\u2082" in row["reason"], row
+
+
+def test_quoted_text_with_a_number_character_is_compared_as_it_was_written(run):
+    story = "The sign said \u201cpay \u00bd now\u201d and the ferry left at once from the harbour, the clerk wrote. " * 2
+    cr.Engine(run, http_get=None).add_text("https://bridge.example/sign", story)
+    ev = cr.Engine(run, http_get=None).add_evidence("S2", "sign", "The sign said \u201cpay \u00bd now\u201d and the ferry left at once", None)
+    ok = next(iter(by_text(G.run_gate(run, report(f"The sign said \"pay \u00bd now\". [S2:{ev['id']}]"), "mark")).values()))
+    assert ok["label"] == "SINGLE-SOURCE", ok
+    bad = next(iter(by_text(G.run_gate(run, report(f"The sign said \"pay 1/2 now\". [S2:{ev['id']}]"), "mark")).values()))
+    assert bad["label"] == "UNSUPPORTED", bad
+
+
+def test_a_pathological_sentence_of_digits_is_never_a_crash(run):
+    for sentence in ("A" * 3 + " " + "9" * 5000 + " people came.", "x " + "\u2462" * 5000 + " people came.", "\u0663" * 6000 + " came to the harbour."):
+        out = G.run_gate(run, report(CITED, sentence), "mark")
+        row = by_text(out)[sentence]
+        assert row["label"] in ("UNSUPPORTED", "NON-FACTUAL"), row["label"]
 
 
 SHORT = ["Inflation fell.", "Prices rose.", "The bridge collapsed."]
@@ -170,3 +224,14 @@ def test_short_declarative_sentences_stay_non_factual_by_default_and_are_unsuppo
         assert strict[s]["label"] == "UNSUPPORTED" and strict[s]["gate"] == "G2" and strict[s]["checked"] is True, s
     assert strict["Why?"]["label"] == "NON-FACTUAL" and strict["No."]["label"] == "NON-FACTUAL"
     assert strict["[opinion] Prices rose."]["reason"] == "tagged opinion"
+
+
+def test_a_short_sentence_in_quotes_or_brackets_is_counted_by_what_is_inside_under_strict(run):
+    sents = ['"It failed."', "(It failed.)", "\u201cPrices rose.\u201d", "[Inflation fell.]", 'He said "It failed."']
+    strict = by_text(G.run_gate(run, report(CITED, *sents), "mark", strict_untagged=True))
+    for s in sents:
+        assert strict[s]["label"] == "UNSUPPORTED" and strict[s]["checked"] is True, (s, strict[s]["label"], strict[s]["reason"])
+    plain = by_text(G.run_gate(run, report(CITED, '"It failed."'), "mark"))
+    assert plain['"It failed."']["reason"] == "too short to be a claim"
+    one = by_text(G.run_gate(run, report(CITED, '"No."'), "mark", strict_untagged=True))
+    assert one['"No."']["label"] == "NON-FACTUAL"
