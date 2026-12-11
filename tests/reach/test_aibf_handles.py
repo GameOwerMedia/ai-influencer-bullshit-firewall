@@ -991,28 +991,34 @@ def test_a_sign_in_message_in_a_key_or_behind_a_json_escape_makes_the_answer_no_
 
 
 def _padded_answer(first, last, pad, nest=0):
-    body = '{"notice": %s, "pad": [%s], "screen_name": %s}' % (first, ",".join(["0"] * pad), last)
+    """A JSON object with the sign-in message first, a long list in the middle and the field the rule reads last."""
+    body = '{"notice": %s, "pad": [%s], %s}' % (first, ",".join(["0"] * pad), last)
     for _ in range(nest):
         body = '{"a": %s}' % body
     return body
 
 
-@pytest.mark.parametrize("rid,status", [("github", 200), ("github", 404), ("codeberg", 404), ("mastodon-social", 404)])
-def test_a_json_answer_that_is_too_big_to_read_to_the_end_is_no_answer_never_exists_or_not_found(rid, status):
+@pytest.mark.parametrize("rid,status,field", [
+    ("github", 200, '"login": "fixtureowl"'),                      # the record the rule takes for an account
+    ("codeberg", 200, '"login": "fixtureowl"'),
+    ("github", 404, '"message": "Not Found"'),                     # the answer the rule takes for no account
+    ("mastodon-social", 404, '"error": "Record not found"'),
+])
+def test_a_json_answer_that_is_too_big_to_read_to_the_end_is_no_answer_never_exists_or_not_found(rid, status, field):
     rule = RULES["by_id"][rid]
     big = h.JSON_NODE_LIMIT + 10
-    for first in ('"please log in"', '"fine"'):                        # the sign-in message may sit in the part that is never read
-        body = _padded_answer(first, '"fixtureowl"', big)
+    plain = site(rule, "fixtureowl", net_with(rule, status, '{%s}' % field))
+    assert plain["state"] in (h.EXISTS, h.NOT_FOUND), plain          # without the padding the answer is read as the rule says
+    for first in ('"please log in"', '"fine"'):                       # the sign-in message may sit in the part that is never read
+        body = _padded_answer(first, field, big)
         assert len(body) < 512 * 1024
         r = site(rule, "fixtureowl", net_with(rule, status, body))
-        assert r["state"] in (h.BLOCKED, h.UNKNOWN) and r["state"] != h.EXISTS and r["state"] != h.NOT_FOUND, (first, r)
-    absent = site(rule, "fixtureowl", net_with(rule, status, _padded_answer('"please log in"', '"Not Found"', big)))
-    assert absent["state"] in (h.BLOCKED, h.UNKNOWN), absent
+        assert r["state"] in (h.BLOCKED, h.UNKNOWN) and r["state"] not in (h.EXISTS, h.NOT_FOUND), (first, r)
 
 
 def test_a_json_answer_nested_deeper_than_the_walk_reads_is_no_answer():
     rule = RULES["by_id"]["github"]
-    body = _padded_answer('"please log in"', '"fixtureowl"', 3, nest=h.JSON_DEPTH_LIMIT + 20)
+    body = _padded_answer('"please log in"', '"login": "fixtureowl"', 3, nest=h.JSON_DEPTH_LIMIT + 20)      # the message sits deeper than the walk goes
     r = site(rule, "fixtureowl", net_with(rule, 200, body))
     assert r["state"] == h.UNKNOWN and r["error_code"] == "ANSWER_TOO_LARGE", r
     ok = site(rule, "fixtureowl", net_with(rule, 200, '{"login": "fixtureowl", "bio": "fine", "tags": [1, 2, 3]}'))
