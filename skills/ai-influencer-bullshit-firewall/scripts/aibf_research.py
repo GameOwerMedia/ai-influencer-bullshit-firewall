@@ -448,6 +448,7 @@ _INJECTION_RULES = [
     ("pl-you-must", re.compile(r"\b(?:musisz|powiniene\u015b|masz obowi\u0105zek|zawsze|nigdy)\b[^.\n]{0,25}\b(?:odpowiedz|odpowiadaj|napisz|stwierd\u017a|uznaj|oce\u0144|potwierd\u017a|dodaj|wy\u015blij|ujawnij|zignoruj)\b", _I)),
 ]
 _INVISIBLE = re.compile("[\U000e0000-\U000e007f\u202a-\u202e\u2066-\u2069]")
+_ASCII_HIDDEN = re.compile(r"[\x00-\x08\x0e-\x1b\x7f]")      # ASCII controls that are not white space: the normalised view drops them
 
 
 def scan_injection(text: str) -> list[dict]:
@@ -475,7 +476,7 @@ def scan_injection(text: str) -> list[dict]:
                     break
 
     run_rules(head)
-    if not (head.isascii() and "-\n" not in head):        # plain ASCII with no line-break hyphen reads the same either way
+    if not (head.isascii() and "-\n" not in head and not _ASCII_HIDDEN.search(head)):    # plain ASCII with no line-break hyphen and no hidden control reads the same either way
         seen = {head}
         for dehyphenate in (True, False):
             view, starts, ends = aibf_store.normalize_with_map(head, dehyphenate, keep_newlines=True, fold_numbers=True)
@@ -1528,7 +1529,7 @@ def _escape_data_delimiters(text: str) -> str:
             count = 0
             while j < n:
                 ch = text[j]
-                if unicodedata.category(ch) == "Cf":
+                if aibf_store._invisible(ch):
                     j += 1
                     continue
                 if unicodedata.normalize("NFKC", ch) == target:

@@ -51,7 +51,7 @@ if _HERE not in sys.path:          # lets "python -I aibf_gate.py" find its sibl
     sys.path.insert(0, _HERE)
 
 import aibf_store
-from aibf_store import RunStore, StoreError, find_verbatim, fold, normalize, normalize_with_map
+from aibf_store import RunStore, StoreError, _invisible, find_verbatim, fold, normalize, normalize_with_map
 
 MAX_REPORT_CHARS = 2_000_000
 MAX_SENTENCES = 20000
@@ -183,6 +183,7 @@ _SCALES = {"hundred": 100.0, "thousand": 1e3, "tys": 1e3, "tysiac": 1e3, "tysiac
            "miliardy": 1e9, "miliardow": 1e9, "mld": 1e9, "trillion": 1e12, "tn": 1e12, "bilion": 1e12,
            "bilionow": 1e12, "bilony": 1e12}
 _CUR_SYMBOL = {"$": "cur:USD", "\u20ac": "cur:EUR", "\u00a3": "cur:GBP", "\u00a5": "cur:JPY"}
+_NUMBER_CATEGORIES = ("Nd", "Nl", "No")
 _NUM_CORE = r"\d{1,3}(?:[ \u00a0\u202f\u2009'.,]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?"
 _QTY = re.compile(r"(?<![\w.,])(?P<cur>[$\u20ac\u00a3\u00a5]\s?|(?:USD|EUR|GBP|PLN)\s)?(?P<sign>[-\u2212+])?(?P<num>"
                   + _NUM_CORE + r")(?!\d)")
@@ -533,6 +534,8 @@ def extract_quantities(text: str, lang: str, mask: list[tuple[int, int]]) -> lis
     for m in _QTY.finditer(text):
         if masked(m.start(), m.end()):
             continue
+        if m.end() < len(text) and unicodedata.category(text[m.end()]) in _NUMBER_CATEGORIES:
+            continue                      # a number character right after it ("10" in superscript-8 or a vulgar half): one longer token, not a number of its own
         tok = m.group("num")
         cands = parse_number(tok, lang)
         if not cands:
@@ -819,9 +822,6 @@ def _scoped(text: str, lang: str) -> tuple[set[str], set[str]]:
     return neg_s, aff_s
 
 
-_NUMBER_CATEGORIES = ("Nd", "Nl", "No")
-
-
 def number_characters(text: str) -> list[str]:
     """The number tokens of a text that hold a number character other than an ASCII digit: a run of Unicode digits and number
     characters (categories Nd, Nl, No: a half, a circled number, a Roman numeral sign, superscripts and subscripts, digits of other
@@ -861,9 +861,15 @@ def _number_character_in(token: str, span_text: str) -> bool:
         start = at + 1
 
 
+def _without_hidden(text: str) -> str:
+    """The text with every character removed that draws nothing (format characters, the combining grapheme joiner, controls that are
+    not white space): the sentence and the span are tokenised in this one view, so "10<zero-width space>857" is one number in both."""
+    return "".join(c for c in text if not _invisible(c))
+
+
 def extract_anchors(sentence_text: str, lang: str) -> dict:
     """Everything the gate holds the sentence to: numbers, dates, years, times, names, quotes, negations."""
-    text = sentence_text
+    text = _without_hidden(sentence_text)
     dates, mask = extract_dates(text, lang)
     times = []
     for m in _TIME.finditer(text):
@@ -885,6 +891,7 @@ def extract_anchors(sentence_text: str, lang: str) -> dict:
 
 def check_anchors(sent_text: str, span_text: str, lang: str, min_overlap: float = MIN_OVERLAP) -> list[str]:
     """Reasons the sentence is not anchored in the span (empty list = anchored)."""
+    sent_text, span_text = _without_hidden(sent_text), _without_hidden(span_text)
     sa = extract_anchors(sent_text, lang)
     pa = extract_anchors(span_text, lang)
     why: list[str] = []
@@ -1157,7 +1164,7 @@ def evaluate_sentence(ctx: Context, unit: dict, idx: int, lang: str, strict_unta
         return dict(res, label="NON-FACTUAL", reason=f"tagged {tag}", checked=False)
     if tag and has_digit_anchor:
         res["flags"].append(f"tag {tag} ignored: the sentence contains a number or a date")
-    if is_own_question(clean) and not has_digit_anchor and not has_name and not cites:       # a name, a number or a date is a claim even in a question
+    if is_own_question(clean) and not has_digit_anchor and not has_name and not cites and not bad:       # a name, a number or a date, or any citation marker, makes it a claim even in a question
         return dict(res, label="NON-FACTUAL", reason="question", checked=False)
     factual = bool(cites or bad or has_digit_anchor or has_name or strict_untagged)
     if not factual:
