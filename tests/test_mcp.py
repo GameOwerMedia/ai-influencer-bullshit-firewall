@@ -233,3 +233,62 @@ def test_gate_check_over_mcp_has_the_strict_untagged_boolean_and_passes_it_throu
     M.gate_check("gc-run", "The company went bankrupt.\n")
     M.gate_check("gc-run", "The company went bankrupt.\n", strict_untagged=True)
     assert "--strict-untagged" not in seen[-2] and "--strict-untagged" in seen[-1]
+
+
+# ------------------------------------------------------------------ a local path is refused whatever its length
+
+def _long_file(tmp_path, length: int):
+    """A real file whose path is longer than ``length``, or None where the system cannot make one."""
+    import os
+    p = str(tmp_path)
+    while len(p) < length:
+        p = os.path.join(p, "d" * 60)
+    try:
+        os.makedirs(p)
+        f = os.path.join(p, "shot.png")
+        Path(f).write_bytes(b"not really a picture")
+    except OSError:
+        return None
+    return f if Path(f).is_file() else None
+
+
+def test_check_post_refuses_a_real_file_with_a_very_long_path(aibf, tmp_path):
+    f = _long_file(tmp_path, 1100)
+    if f is None:
+        pytest.skip("this system cannot make a path of that length")
+    assert len(f) > 1024
+    for kw in ({"url": f}, {"text": f}):
+        assert "not a local file path" in M.check_post(**kw).get("error", ""), kw
+
+
+def test_a_path_of_any_length_that_cannot_be_looked_up_counts_as_a_path(monkeypatch):
+    import errno
+
+    class FakePath:
+        outcome = True
+
+        def __init__(self, s):
+            self.s = s
+
+        def is_file(self):
+            if isinstance(FakePath.outcome, BaseException):
+                raise FakePath.outcome
+            return FakePath.outcome
+
+    monkeypatch.setattr(M, "Path", FakePath)
+    long_name = "/srv/" + "d/" * 2000 + "shot.png"
+    assert M._names_a_local_file(long_name) is True                        # no length short cut before the lookup
+    FakePath.outcome = False
+    assert M._names_a_local_file(long_name) is False
+    FakePath.outcome = PermissionError(errno.EACCES, "denied")
+    assert M._names_a_local_file(long_name) is True                        # cannot tell: refused
+    FakePath.outcome = ValueError("embedded null byte")
+    assert M._names_a_local_file(long_name) is True
+    FakePath.outcome = OSError(errno.ENAMETOOLONG, "name too long")
+    assert M._names_a_local_file("word " * 2000) is False                  # a name no system can hold is no file: long pasted text passes
+    assert M._names_a_local_file("a\x00b") is True
+
+
+def test_a_post_link_and_a_multi_line_text_are_never_taken_for_a_path():
+    assert M._names_a_local_file("https://example.com/" + "a" * 3000) is False
+    assert M._names_a_local_file("a post\nwith two lines") is False
