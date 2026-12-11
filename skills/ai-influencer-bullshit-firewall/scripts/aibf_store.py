@@ -95,10 +95,10 @@ def _invisible(ch: str) -> bool:
 
 
 def _own_number(ch: str) -> bool:
-    """A number character that is not an ASCII digit (superscripts, subscripts, circled digits, vulgar fractions, Roman numeral
-    signs, digits of other scripts, full-width digits): it is read as written, never folded into another digit or into letters."""
-    cat = unicodedata.category(ch)
-    return cat in ("No", "Nl") or (cat == "Nd" and not ch.isascii())
+    """A number character that NFKC would turn into another digit or into letters (superscripts, subscripts, circled digits, vulgar
+    fractions, Roman numeral signs): it is read as written. Digits of a writing system (Arabic-Indic and the like) have no NFKC
+    form and stay as they are anyway; the full-width digits are the compatibility form of the plain ones and are folded."""
+    return unicodedata.category(ch) in ("No", "Nl")
 
 
 def normalize_with_map(text: str, dehyphenate: bool = True, keep_newlines: bool = False) -> tuple[str, list[int], list[int]]:
@@ -107,7 +107,7 @@ def normalize_with_map(text: str, dehyphenate: bool = True, keep_newlines: bool 
 
     Unicode NFKC (per character cluster), whitespace runs become one space, curly quotes and every dash
     become plain ' " -, zero-width and soft-hyphen characters vanish. Characters that are numbers of their own
-    (superscripts, subscripts, circled digits, vulgar fractions, Roman numeral signs, digits of other scripts) are kept as they
+    (superscripts, subscripts, circled digits, vulgar fractions, Roman numeral signs) are kept as they
     are: NFKC would turn the superscript two of "1²" into a plain 2 and make "12" look like the stored text. With dehyphenate, a hyphen
     at the end of a line followed by a lowercase letter is a line-break hyphenation and is removed with the break.
     With keep_newlines a whitespace run that holds a line break becomes one newline instead of a space, so a

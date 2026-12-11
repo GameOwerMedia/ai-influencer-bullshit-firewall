@@ -156,7 +156,7 @@ def test_a_number_character_must_be_in_the_cited_span(run):
 def test_every_number_character_makes_a_token_and_a_subscript_after_a_letter_is_one_too():
     assert G.number_characters("The pier covers 100 m\u00b2 and CO\u2082 rose.") == ["\u00b2", "\u2082"]
     assert G.number_characters("Only \u00bd and 1\u00bd and \u2462 remain.") == ["\u00bd", "1\u00bd", "\u2462"]
-    assert G.number_characters("U\u00b2\u00b3\u2078 and 10\u2078 and \u2163 and \u0663 and \uff12\uff10") == ["\u00b2\u00b3\u2078", "10\u2078", "\u2163", "\u0663", "\uff12\uff10"]
+    assert G.number_characters("U\u00b2\u00b3\u2078 and 10\u2078 and \u2163 and \u0663") == ["\u00b2\u00b3\u2078", "10\u2078", "\u2163", "\u0663"]
     assert G.number_characters("Plain 2024 and 3.5 and 1,000 only") == []          # ASCII digits stay with the ordinary number handling
 
 
