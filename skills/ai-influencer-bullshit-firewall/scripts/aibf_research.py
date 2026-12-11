@@ -46,6 +46,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import urllib.robotparser
+import uuid
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
@@ -193,7 +194,7 @@ def _guarded(url: str, timeout: float, max_bytes: int, max_redirects: int, deadl
         fetcher = nf.make_fetcher(timeout=timeout, max_bytes=max_bytes, max_redirects=max_redirects, deadline=deadline,
                                   follow_redirects=follow)
         r = fetcher(url, "GET", FETCH_HEADERS)
-    except nf.Refused as exc:
+    except (nf.Refused, nf.BadUrl) as exc:             # an address the engine may not request: refused, whatever the reason
         raise FetchRefused(str(exc)) from None
     except nf.FetchError as exc:
         raise FetchError(str(exc)) from None
@@ -352,7 +353,7 @@ def _plain_get(url: str, timeout: float = 20, max_bytes: int = 2_000_000, allow_
                     pass
     try:
         r = nf.make_fetcher(timeout=timeout, max_bytes=max_bytes, max_redirects=5)(url, headers=hdrs)
-    except nf.Refused as exc:
+    except (nf.Refused, nf.BadUrl) as exc:             # an address the engine may not request: refused, whatever the reason
         raise FetchRefused(str(exc)) from None
     except nf.FetchError as exc:
         raise FetchError(str(exc)) from None
@@ -1093,14 +1094,17 @@ class Engine:
                     return True
                 except StoreError:
                     pass                  # a record whose results file is not there (a crash between the two writes): it is written again below
-            since = (m.get("pending_queries") or {}).get(norm)
-            if since is not None and self.clock() - since < QUERY_CLAIM_SECONDS:
+            held = (m.get("pending_queries") or {}).get(norm)
+            since = held.get("at") if isinstance(held, dict) else held
+            if isinstance(since, (int, float)) and self.clock() - since < QUERY_CLAIM_SECONDS:
                 state["busy"] = True
                 return True
             return False
 
+        owner = uuid.uuid4().hex                 # the mark below is removed only by the call that set it
+
         def claim(m: dict) -> None:
-            m.setdefault("pending_queries", {})[norm] = self.clock()
+            m.setdefault("pending_queries", {})[norm] = {"at": self.clock(), "owner": owner}
 
         m = self._budget_check("query", spend="queries", skip=settled, claim=claim)
         if state.get("busy"):
@@ -1109,11 +1113,12 @@ class Engine:
             return {"query": state["known"]["id"], "duplicate": True, "results": state["results"]}
         known = state["known"]
 
-        def release(refund: bool = False) -> None:
+        def release() -> None:
             def apply(meta: dict) -> None:
-                (meta.get("pending_queries") or {}).pop(norm, None)
-                if refund:
-                    meta["counters"]["queries"] = max(0, meta["counters"]["queries"] - 1)
+                pending = meta.get("pending_queries") or {}
+                held = pending.get(norm)
+                if isinstance(held, dict) and held.get("owner") == owner:      # a mark another process set after ours expired stays
+                    pending.pop(norm, None)
             self.store.update_meta(apply)
         try:
             if results is not None:
@@ -1131,7 +1136,7 @@ class Engine:
             else:
                 q = self.store.add_query(text.strip(), norm, subq, m["counters"]["rounds"], results=found)
         except BaseException:
-            release(refund=True)             # nothing was recorded: the slot goes back and the text can be asked again
+            release()                        # nothing was recorded; the slot stays spent (a failing search cannot be retried for free)
             raise
         release()
         return {"query": q["id"], "duplicate": False, "results": found}
@@ -1164,7 +1169,7 @@ class Engine:
         and a 429 stay refusals. The read uses no fetch budget; it is written to the fetch log."""
         robots = f"{scheme}://{host}/robots.txt"
         try:
-            resp = _coerce_response(self._request(robots), robots)
+            resp = _coerce_response(self._request(robots, nofollow=True), robots)
         except ResearchError:
             raise
         except Exception as exc:  # noqa: BLE001 - a failed read of robots.txt is an answer, not a crash
@@ -1177,10 +1182,11 @@ class Engine:
                     "nothing was fetched. The site did not say it disallows this page")
         status = resp.status
         self.store.log_fetch({"url": robots, "outcome": "robots", "reason": f"HTTP {status}"})
-        answered_by = urllib.parse.urlsplit(resp.url).netloc.lower()
-        if answered_by != host:                # the robots.txt of one host is the answer of that host, not of the one it points to
-            return ("blocked", ROBOTS_UNCHECKED, f"robots.txt of {host} was redirected to another host ({answered_by[:80]}), so it could not be "
-                    "checked, assumed disallowed; nothing was fetched. The site did not say it disallows this page")
+        answered = urllib.parse.urlsplit(resp.url)
+        answered_by = f"{answered.scheme.lower()}://{answered.netloc.lower()}"
+        if answered_by != f"{scheme.lower()}://{host}":     # the robots.txt of one origin is the answer of that origin, not of the one it points to
+            return ("blocked", ROBOTS_UNCHECKED, f"robots.txt of {scheme}://{host} was redirected to another host or scheme ({answered_by[:80]}), so it "
+                    "could not be checked, assumed disallowed; nothing was fetched. The site did not say it disallows this page")
         if status == 429:
             return ("blocked", "RATE_LIMITED", f"robots.txt of {host} answered HTTP 429; nothing was fetched")
         if 400 <= status < 500:
@@ -1189,12 +1195,12 @@ class Engine:
             return ("blocked", ROBOTS_UNCHECKED, f"could not read robots.txt of {host} (HTTP {status}), assumed disallowed; "
                     "nothing was fetched. The site did not say it disallows this page")
         body = bytes(resp.body)
-        cut = len(body) > MAX_ROBOTS_BYTES or resp.truncated
-        lines = body[:MAX_ROBOTS_BYTES].decode("utf-8", "replace").splitlines()
-        if cut and lines:
-            lines.pop()                      # cut at the limit: the last line may be half a rule
+        if len(body) > MAX_ROBOTS_BYTES or resp.truncated:
+            # cut at the limit: the rules of the rest of the file are unknown and a half rule must not be guessed at
+            return ("blocked", ROBOTS_UNCHECKED, f"robots.txt of {host} is longer than {MAX_ROBOTS_BYTES} bytes and was cut, so its rules "
+                    "cannot be known; nothing was fetched. The site did not say it disallows this page")
         rp = urllib.robotparser.RobotFileParser()
-        rp.parse(lines)
+        rp.parse(body.decode("utf-8", "replace").splitlines())
         return ("rules", rp)
 
     def _robots_check(self, url: str, after_slot: bool = False) -> dict | None:
@@ -1205,10 +1211,13 @@ class Engine:
         parts = urllib.parse.urlsplit(url)
         host = parts.netloc.lower()
         origin = f"{parts.scheme.lower()}://{host}"       # http and https of one host are two origins with two files
-        if origin not in self._robots:
+        entry = self._robots.get(origin)
+        if entry is None:
             self._budget_check("robots" if after_slot else "fetch", spend="robots")
-            self._robots[origin] = self._read_robots(parts.scheme.lower(), host)
-        entry = self._robots[origin]
+            entry = self._read_robots(parts.scheme.lower(), host)
+            ran_out = self._page_deadline_at is not None and time.monotonic() >= self._page_deadline_at
+            if not (entry[0] == "blocked" and ran_out):      # an answer that only the page's spent deadline kept us from reading is not kept
+                self._robots[origin] = entry
         if entry[0] == "blocked":
             self.store.log_fetch({"url": url[:300], "outcome": "refused", "reason": f"{entry[1]}: {entry[2]}"})
             return {"refused": entry[2], "code": entry[1], "url": url}

@@ -23,6 +23,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import tempfile
 import threading
 import time
@@ -93,14 +94,21 @@ def _invisible(ch: str) -> bool:
     return ord(ch) in _ZERO_WIDTH or unicodedata.category(ch) == "Cf"
 
 
+def _own_number(ch: str) -> bool:
+    """A number character that is not an ASCII digit (superscripts, subscripts, circled digits, vulgar fractions, Roman numeral
+    signs, digits of other scripts, full-width digits): it is read as written, never folded into another digit or into letters."""
+    cat = unicodedata.category(ch)
+    return cat in ("No", "Nl") or (cat == "Nd" and not ch.isascii())
+
+
 def normalize_with_map(text: str, dehyphenate: bool = True, keep_newlines: bool = False) -> tuple[str, list[int], list[int]]:
     """(normalised, starts, ends). starts[i] and ends[i] give the half-open range of the ORIGINAL text that
     produced normalised character i, so a match can be mapped back to the stored text.
 
     Unicode NFKC (per character cluster), whitespace runs become one space, curly quotes and every dash
     become plain ' " -, zero-width and soft-hyphen characters vanish. Characters that are numbers of their own
-    (superscripts, subscripts, circled digits, vulgar fractions) are kept as they are: NFKC would turn the
-    superscript two of "1²" into a plain 2 and make "12" look like the stored text. With dehyphenate, a hyphen
+    (superscripts, subscripts, circled digits, vulgar fractions, Roman numeral signs, digits of other scripts) are kept as they
+    are: NFKC would turn the superscript two of "1²" into a plain 2 and make "12" look like the stored text. With dehyphenate, a hyphen
     at the end of a line followed by a lowercase letter is a line-break hyphenation and is removed with the break.
     With keep_newlines a whitespace run that holds a line break becomes one newline instead of a space, so a
     pattern that stops at the end of a line still does."""
@@ -142,7 +150,7 @@ def normalize_with_map(text: str, dehyphenate: bool = True, keep_newlines: bool 
         chunk = text[i:j]
         if len(chunk) == 1 and cp in _QUOTE_MAP:
             piece = _QUOTE_MAP[cp]
-        elif unicodedata.category(ch) == "No":
+        elif _own_number(ch):
             piece = chunk
         else:
             piece = unicodedata.normalize("NFKC", chunk).translate(_QUOTE_MAP)
@@ -321,6 +329,28 @@ def _release_file_lock(fh) -> None:
         fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
+def _read_regular(path, cap: int, name: str) -> bytes:
+    """The bytes of one regular file, at most ``cap``. The file is opened first and looked at after the open (fstat), so a pipe or a
+    device that was put in its place is refused and nothing waits for it, and the read stops past the cap whatever the size says."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        raise StoreError(f"missing file {name}") from None
+    with os.fdopen(fd, "rb") as fh:
+        info = os.fstat(fh.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise StoreError(f"{name} is not a regular file")
+        if info.st_size > cap:
+            raise StoreError(f"{name} is larger than the {cap} byte cap")
+        try:
+            data = fh.read(cap + 1)
+        except OSError:
+            raise StoreError(f"{name} could not be read") from None
+    if len(data) > cap:
+        raise StoreError(f"{name} is larger than the {cap} byte cap")
+    return data
+
+
 class RunStore:
     """One run folder. All reads and writes of a run go through this class."""
 
@@ -446,17 +476,12 @@ class RunStore:
         return p
 
     def read_json(self, *parts: str):
-        p = self.path(*parts)
+        name = "/".join(parts)
+        data = _read_regular(self.path(*parts), MAX_JSON_BYTES, name)
         try:
-            size = p.stat().st_size
-        except OSError:
-            raise StoreError(f"missing file {'/'.join(parts)}") from None
-        if size > MAX_JSON_BYTES:
-            raise StoreError(f"{'/'.join(parts)} is larger than the {MAX_JSON_BYTES} byte cap")
-        try:
-            return json.loads(p.read_text(encoding="utf-8"))
+            return json.loads(data.decode("utf-8"))
         except (ValueError, UnicodeDecodeError, RecursionError):
-            raise StoreError(f"{'/'.join(parts)} is not valid JSON") from None
+            raise StoreError(f"{name} is not valid JSON") from None
 
     def write_json(self, *parts_and_obj) -> None:
         *parts, obj = parts_and_obj
@@ -606,13 +631,12 @@ class RunStore:
     def source_text(self, sid: str, verify: bool = True) -> str:
         """The stored text. With verify (default) the sha256 must still equal the one recorded at fetch time."""
         self._check_sid(sid)
-        p = self.path("sources", sid, "text.txt")
         try:
-            data = p.read_bytes()
-        except OSError:
+            data = _read_regular(self.path("sources", sid, "text.txt"), MAX_TEXT_CHARS * 4, f"source {sid} text")
+        except StoreError as exc:
+            if "is larger" in str(exc) or "regular" in str(exc):
+                raise
             raise StoreError(f"source {sid} has no stored text") from None
-        if len(data) > MAX_TEXT_CHARS * 4:
-            raise StoreError(f"source {sid} text is larger than the cap")
         if verify and sha256_hex(data) != self.source_meta(sid).get("sha256_text"):
             raise StoreError(f"source {sid}: stored text no longer matches its recorded sha256")
         return data.decode("utf-8", "replace")

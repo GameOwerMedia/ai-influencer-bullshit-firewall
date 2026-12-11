@@ -52,15 +52,61 @@ def test_the_same_text_asked_twice_at_once_runs_one_search_and_records_one_query
     assert st.meta().get("pending_queries") == {}
 
 
-def test_a_failed_search_gives_the_slot_back_and_the_text_can_be_asked_again(tmp_path):
-    st = make(tmp_path, queries=1)
+def test_a_failed_search_keeps_its_slot_and_a_retry_never_frees_it(tmp_path):
+    st = make(tmp_path, queries=3)
 
     def broken(text):
         raise cr.FetchError("the search instance is down")
-    with pytest.raises(cr.ResearchError, match="search failed"):
+    for n in range(3):
+        with pytest.raises(cr.ResearchError, match="search failed"):
+            cr.Engine(st, search=broken).run_query("ferry timetable")
+        assert st.meta()["counters"]["queries"] == n + 1 and st.meta().get("pending_queries") == {} and st.queries() == []
+    with pytest.raises(cr.BudgetExceeded):                    # the fourth attempt finds the budget spent, however it ends
         cr.Engine(st, search=broken).run_query("ferry timetable")
-    assert st.meta()["counters"]["queries"] == 0 and st.meta().get("pending_queries") == {} and st.queries() == []
-    assert cr.Engine(st).run_query("ferry timetable", results=HIT)["duplicate"] is False
+
+
+def test_a_mark_that_another_process_set_after_ours_expired_is_not_removed_by_us(tmp_path):
+    st = make(tmp_path)
+    norm = cr.normalize_query("ferry timetable")
+
+    def search(text):
+        # our claim "expired" and another process took the text over while this search was still running
+        st.update_meta(lambda m: m["pending_queries"].__setitem__(norm, {"at": cr.Engine(st).clock(), "owner": "someone-else"}))
+        return HIT
+    cr.Engine(st, search=search).run_query("ferry timetable")
+    assert st.meta()["pending_queries"][norm]["owner"] == "someone-else"
+    st2 = make(tmp_path / "again")
+
+    def broken(text):
+        st2.update_meta(lambda m: m["pending_queries"].__setitem__(norm, {"at": cr.Engine(st2).clock(), "owner": "someone-else"}))
+        raise cr.FetchError("down")
+    with pytest.raises(cr.ResearchError):
+        cr.Engine(st2, search=broken).run_query("ferry timetable")
+    assert st2.meta()["pending_queries"][norm]["owner"] == "someone-else"
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "mkfifo"), reason="no named pipes on this system")
+def test_a_results_file_that_was_replaced_by_a_pipe_cannot_hold_the_run_lock(tmp_path):
+    import os
+    st = make(tmp_path)
+    eng = cr.Engine(st)
+    first = eng.run_query("ferry timetable", results=HIT)
+    path = st.root / "results" / f"{first['query']}.json"
+    path.unlink()
+    os.mkfifo(path)
+    again = cr.Engine(st).run_query("ferry timetable", results=HIT)          # does not block; the record is written again
+    assert again["duplicate"] is False
+
+
+def test_the_store_reads_regular_files_only(tmp_path):
+    st = make(tmp_path)
+    (st.root / "notes.json").write_text("{}", encoding="utf-8")
+    assert st.read_json("notes.json") == {}
+    (st.root / "folder.json").mkdir()
+    with pytest.raises(cs.StoreError):
+        st.read_json("folder.json")
+    with pytest.raises(cs.StoreError, match="missing"):
+        st.read_json("nothing.json")
 
 
 def test_a_claim_left_by_a_process_that_died_does_not_block_the_text_for_ever(tmp_path):

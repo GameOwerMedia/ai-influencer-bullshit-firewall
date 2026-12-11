@@ -138,14 +138,73 @@ def test_robots_txt_is_asked_once_per_host_and_uses_no_fetch_budget(run):
     assert [e["url"] for e in log if e["outcome"] == "robots"] == ["https://h.example/robots.txt", "https://other.example/robots.txt"]
 
 
-def test_a_robots_txt_cut_at_the_size_limit_drops_its_last_line(run):
+def test_a_robots_txt_cut_at_the_size_limit_is_not_guessed_at(run):
     head = b"User-agent: *\n"
     tail = b"Disallow: /secret\n"
     fill = cr.MAX_ROBOTS_BYTES - len(head) - len(b"Disallow: /")
     body = head + b"#" * (fill - 1) + b"\n" + tail           # the cut lands inside the last rule and leaves "Disallow: /"
     assert len(body) > cr.MAX_ROBOTS_BYTES
     net = Net(robots={"h.example": (200, body)})
-    assert "source" in engine(run, net).fetch("https://h.example/page")
+    res = engine(run, net).fetch("https://h.example/open")
+    assert res["code"] == cr.ROBOTS_UNCHECKED and "was cut" in res["refused"] and net.page_requests() == []
+    short = Net(robots={"h.example": (200, head + b"#" * 1000 + b"\n" + tail)})
+    assert engine(run, short).fetch("https://h.example/open")["source"]
+
+
+class _Sibling(Net):
+    """A fetcher with a no-follow sibling: it answers robots.txt of an https origin with a redirect to the same host over http."""
+
+    def __init__(self, robots_at_http=(404, b"")):
+        super().__init__()
+        self.robots_at_http = robots_at_http
+        self.nofollow = self._nofollow
+        self.nofollow_calls = []
+
+    def _nofollow(self, url):
+        self.nofollow_calls.append(url)
+        self.requests.append(url)
+        if url == "https://h.example/robots.txt":
+            return {"status": 302, "headers": {"location": "http://h.example/robots.txt"}, "body": b"", "url": url}
+        if url == "http://h.example/robots.txt":
+            status, body = self.robots_at_http
+            return {"status": status, "headers": {}, "body": body, "url": url}
+        return {"status": 200, "headers": {"content-type": "text/html"}, "body": PAGE, "url": url}
+
+
+def test_a_robots_txt_that_is_redirected_to_the_other_scheme_is_not_the_file_of_this_origin(run):
+    for answer in ((404, b""), (200, b"User-agent: *\nAllow: /\n")):
+        net = _Sibling(answer)
+        res = engine(run, net).fetch("https://h.example/page")
+        assert res["code"] == cr.ROBOTS_UNCHECKED and net.page_requests() == [], answer
+        assert "http://h.example/robots.txt" not in net.requests                 # the other origin was never asked
+    class Followed(Net):
+        def __call__(self, url):
+            self.requests.append(url)
+            return {"status": 404, "headers": {}, "body": b"", "url": url.replace("https://", "http://")}
+    res = engine(run, Followed()).fetch("https://h.example/page")
+    assert res["code"] == cr.ROBOTS_UNCHECKED, res
+
+
+def test_a_robots_txt_that_could_not_be_read_because_the_page_deadline_ran_out_is_not_kept_for_the_origin(run, monkeypatch):
+    import time
+    monkeypatch.setattr(cr, "PAGE_DEADLINE", 0.05)
+    calls = []
+
+    class Slow(Net):
+        def __call__(self, url):
+            if url.endswith("/robots.txt"):
+                calls.append(url)
+                if len(calls) == 1:
+                    time.sleep(0.2)
+                    raise cr.FetchError("timed out")
+            return super().__call__(url)
+    net = Slow()
+    eng = engine(run, net)
+    first = eng.fetch("https://h.example/page")
+    assert first["code"] == cr.ROBOTS_UNCHECKED and "https://h.example" not in eng._robots
+    monkeypatch.setattr(cr, "PAGE_DEADLINE", 60)
+    assert "source" in eng.fetch("https://h.example/page")
+    assert len(calls) == 2                                    # asked again, not remembered as unreadable
 
 
 def test_respect_robots_is_on_by_default(run):

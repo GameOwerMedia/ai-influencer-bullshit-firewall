@@ -1111,3 +1111,15 @@ def test_the_quoted_slice_is_short_and_printable():
     page = f'<html><head><title>Telegram: View @{name}</title></head><body><div class="tgme_page_title">x</div></body></html>'
     r = site(tg, name, net_with(tg, 200, page))
     assert r["state"] == h.EXISTS and all(" " <= c <= "~" for c in r["evidence"]["excerpt"]) and "tgme_page_title" in r["evidence"]["excerpt"]
+
+
+def test_a_presence_only_marker_is_refused_inside_groups_unless_the_same_all_of_group_compares_the_name():
+    exists = {"type": "json_field", "path": "id", "exists": True}
+    name = {"type": "json_field", "path": "login", "equals_name": True}
+    cases = [({"any_of": [{"all_of": [exists, name]}, exists]}, False), ({"any_of": [{"all_of": [exists, name]}, name]}, True),
+             ({"all_of": [exists, {"any_of": [name, exists]}]}, False), ({"all_of": [exists, {"any_of": [name, name]}]}, True),
+             ({"all_of": [exists, name]}, True), ({"all_of": [exists, exists]}, False)]
+    for marker, ok in cases:
+        rule = copy.deepcopy(RULES["by_id"]["github"])
+        rule["presence"]["marker"] = marker
+        assert (h.validate_rule(rule) == []) is ok, marker
