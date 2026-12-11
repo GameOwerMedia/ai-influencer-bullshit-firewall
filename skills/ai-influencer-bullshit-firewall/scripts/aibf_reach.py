@@ -592,7 +592,7 @@ class Reach:
     """Readers for public sources. Everything goes through ``http_get``; nothing else touches the network."""
 
     def __init__(self, http_get, *, now=None, clock=time.monotonic, sleep=time.sleep, runner=None, env=None,
-                 ytdlp_path: str | None = None, allow_third_party=(), http_get_nofollow=None):
+                 ytdlp_path: str | None = None, allow_third_party=(), http_get_nofollow=None, host_problem=None):
         if not callable(http_get):
             raise ValueError("an http_get callable must be injected; this module opens no sockets itself")
         self.http_get, self.now, self.clock, self.sleep = http_get, now, clock, sleep
@@ -600,6 +600,9 @@ class Reach:
         # robots.txt applied to every hop, which a fetcher that follows redirects by itself cannot offer (aibf_netfetch has one)
         nofollow = http_get_nofollow if http_get_nofollow is not None else getattr(http_get, "nofollow", None)
         self.http_get_nofollow = nofollow if callable(nofollow) else None
+        # a host that is handed to a third party (an archive, a reading proxy) is resolved once by the fetcher's own guard first
+        hp = host_problem if host_problem is not None else getattr(http_get, "host_problem", None)
+        self.host_problem = hp if callable(hp) else None
         self._deadline_aware = {id(f): self._takes_deadline(f) for f in (http_get, self.http_get_nofollow) if f is not None}
         self.runner = runner or _default_runner
         self.env = os.environ if env is None else env
@@ -782,6 +785,21 @@ class Reach:
             run.fail(UPSTREAM_BROKEN, f"the {what} answer is not a record (missing {', '.join(need)}); an empty answer is not 'absent'")
             return None
         return obj
+
+    def _may_hand_over(self, run: _Run, url: str) -> bool:
+        """False (with REFUSED_BY_GUARD on the run) when the host of ``url`` resolves to an address that is not public: a refused
+        address is not handed to a service that would fetch it for us either."""
+        if self.host_problem is None:
+            return True
+        host = _host(url)
+        try:
+            bad = self.host_problem(host)
+        except Exception:  # noqa: BLE001 - a lookup that fails is not an answer about the address
+            bad = None
+        if bad:
+            run.fail(REFUSED_BY_GUARD, f"{host} does not resolve to a public address ({str(bad)[:120]}); it was not handed to a third party")
+            return False
+        return True
 
     # ---- generic web page ---------------------------------------------------------------------
     def _robots_allows(self, run: _Run, url: str) -> bool:
@@ -977,6 +995,10 @@ class Reach:
 
     def _jina(self, run: _Run, url: str, primary) -> bool:
         svc = THIRD_PARTY_READERS["jina"]
+        refusal = _Run(self, "web", url)
+        if not self._may_hand_over(refusal, url):
+            run.notes.append(refusal.error["message"])        # the page's own failure stays the status of the call
+            return False
         run.third_party = {"service": svc["name"], "url_sent": url, "warning": THIRD_PARTY_WARNING.format(service=svc["name"])}
         saved = (run.status, run.error)
         run.status, run.error = OK, None
@@ -1292,6 +1314,8 @@ class Reach:
         why = url_problem(url)
         if why or (timestamp is not None and not re.fullmatch(r"\d{4,14}", timestamp)):
             return run.fail(_problem_code(why) if why else BAD_INPUT, why or "timestamp must be 4 to 14 digits (YYYY[MMDDhhmmss])").result()
+        if not self._may_hand_over(run, url):
+            return run.result()
         api = f"https://archive.org/wayback/available?url={_q(url)}" + (f"&timestamp={timestamp}" if timestamp else "")
         run.backend = "wayback-availability"
         resp = self._get(run, api, backend="wayback-availability", limit=200_000, status_map={404: UPSTREAM_BROKEN, 410: UPSTREAM_BROKEN})

@@ -337,6 +337,24 @@ def make_fetcher(*, timeout: float = DEFAULT_TIMEOUT, max_bytes: int = DEFAULT_M
             return Response(status, rh, body, current, cut or len(raw) > max_bytes, chain)
         raise FetchError("too many redirects", "TOO_MANY_REDIRECTS")
 
+    def host_problem(host: str) -> str | None:
+        """Why a host must not be handed to a third party that would fetch it for us (an archive, a reading proxy): its name is
+        resolved here once, with the same lookup, limits and address policy as a request, and any address that is not public is a
+        reason. A name that does not resolve is not judged (the page may be gone, which is what an archive is for)."""
+        try:
+            addrs = [str(ipaddress.ip_address(host))]
+        except ValueError:
+            try:
+                addrs = _resolve_within(resolve, host, 443, deadline_default)
+            except FetchError:
+                return None
+        for a in addrs:
+            bad = address_problem(a)
+            if bad:
+                return f"{host}: {bad}"
+        return None
+
+    http_get.host_problem = host_problem
     if follow_redirects:
         http_get.nofollow = make_fetcher(timeout=timeout, max_bytes=max_bytes, max_redirects=max_redirects, follow_redirects=False,
                                          deadline=deadline, clock=clock, resolver=resolver, opener=opener)

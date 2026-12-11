@@ -1605,3 +1605,45 @@ def test_an_output_that_passed_the_cap_is_reported_as_a_failed_run_not_as_a_vide
         return 1, b'{"id":"dQw4w9WgXcQ"', b"x\n" + cr.OUTPUT_LIMIT_MARK.encode()
     res = check_envelope(mk(FakeNet(), ytdlp_path=exe, runner=over)[0].youtube(f"https://youtu.be/{VID}"))
     assert res["status"] == "UPSTREAM_BROKEN" and "more output than the limit" in res["error"]["message"]
+
+
+# =============================================================================================== a host handed to a third party is resolved first
+
+def _not_public(host):
+    return f"{host}: 10.0.0.7 is not a public address" if host == "inside.example.com" else None
+
+
+def test_a_name_that_resolves_to_a_private_address_is_not_handed_to_the_archive():
+    net = FakeNet()
+    r, _ = mk(net, host_problem=_not_public)
+    res = check_envelope(r.archive_availability("https://inside.example.com/page"))
+    assert res["status"] == "REFUSED_BY_GUARD" and res["error"]["final"] is True and net.calls == []
+    net.add("https://archive.org/wayback/available", 200, fx_bytes("archive_available.json"))
+    assert check_envelope(r.archive_availability("https://outside.example.com/page"))["status"] == "OK"
+
+
+def test_a_name_that_resolves_to_a_private_address_is_not_handed_to_the_reader_proxy():
+    page = "https://inside.example.com/page"
+    net = FakeNet().add("https://inside.example.com/robots.txt", 404, "").add(page, 500, "broken")
+    r, _ = mk(net, allow_third_party=("jina",), host_problem=_not_public)
+    res = check_envelope(r.web(page, third_party="jina"))
+    assert res["status"] == "UPSTREAM_BROKEN" and res["third_party"] is None
+    assert not any("r.jina.ai" in u for u in net.urls()) and any("not handed to a third party" in n for n in res["notes"])
+
+
+def test_the_reference_fetcher_resolves_a_host_once_for_the_third_party_check():
+    import aibf_netfetch as nf
+    seen = []
+
+    def resolver(host, port):
+        seen.append(host)
+        return {"inside.example.com": ["10.0.0.7"], "outside.example.com": ["93.184.216.34"], "mixed.example.com": ["93.184.216.34", "127.0.0.1"]}.get(host, [])
+    f = nf.make_fetcher(resolver=resolver)
+    why = f.host_problem("inside.example.com")
+    assert why and "inside.example.com" in why
+    assert f.host_problem("outside.example.com") is None
+    assert f.host_problem("mixed.example.com")                       # any address that is not public is enough
+    assert f.host_problem("10.1.2.3") and f.host_problem("93.184.216.34") is None
+    assert f.host_problem("gone.example.com") is None                # no address: not judged
+    assert seen.count("inside.example.com") == 1
+    assert cr.Reach(f, env={}).host_problem is f.host_problem
