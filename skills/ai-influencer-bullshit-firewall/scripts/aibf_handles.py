@@ -76,6 +76,7 @@ LOGIN_PATH = re.compile(r"/(login|log-in|signin|sign-in|sign_in|accounts?/login|
 # a page that asks the visitor to sign in is a wall, never an answer about an account (own wording, small list)
 LOGIN_WALL_TEXT = ("sign in to continue", "log in to continue", "please log in", "please sign in", "you must be logged in",
                    "you need to be logged in", "sign in to view", "log in to view", "create an account to continue")
+_JSON_MESSAGE_KEYS = ("message", "error", "error_description", "detail", "errors")
 _PASSWORD_FIELD = re.compile(r"""<input\b[^>]*?\btype\s*=\s*["']?password""", re.I)
 ABSENCE_PHRASE_MIN = 12            # an absence phrase shorter than this would match too much of a page
 EXCERPT_MAX = 80                   # characters of a matched slice that are quoted in a result
@@ -655,6 +656,15 @@ def _login_wall(ctx: _Ctx) -> str | None:
     """Why a body that is not JSON is a sign-in page: a password field, or one of the sign-in sentences. A sign-in page
     answers nothing about an account, whatever else it says (it may well repeat the name that was asked for)."""
     if ctx.json is not _MISSING:
+        # A JSON answer is not a page, and what a profile says about itself (a bio, a name) is the account's own text. Only the
+        # message the service puts in an error answer counts: "you must be logged in" there is a refusal, not a record.
+        if isinstance(ctx.json, dict):
+            for key in _JSON_MESSAGE_KEYS:
+                v = ctx.json.get(key)
+                low = v.lower() if isinstance(v, str) else ""
+                for m in LOGIN_WALL_TEXT:
+                    if m in low:
+                        return f"the message {m!r}"
         return None
     if _PASSWORD_FIELD.search(ctx.text[:300_000]):
         return "a password field"

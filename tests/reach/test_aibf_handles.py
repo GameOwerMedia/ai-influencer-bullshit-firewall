@@ -954,6 +954,14 @@ def test_a_json_answer_is_never_taken_for_a_sign_in_page():
     assert site(rule, "fixtureowl", net_with(rule, 200, body))["state"] == h.EXISTS
 
 
+@pytest.mark.parametrize("rid,status", [("github", 404), ("github", 200), ("codeberg", 404), ("mastodon-social", 404)])
+def test_a_sign_in_message_in_a_json_answer_is_neither_not_found_nor_exists(rid, status):
+    rule = RULES["by_id"][rid]
+    body = '{"message":"You must be logged in to see this profile","login":"fixtureowl","handle":"fixtureowl"}'
+    r = site(rule, "fixtureowl", net_with(rule, status, body))
+    assert r["state"] == h.BLOCKED and r["error_code"] == "LOGIN_WALL", (rid, status, r["state"])
+
+
 @pytest.mark.parametrize("body", ["{}", "null", "[[]]", '{"a":[]}', '""', "0", "false"])
 def test_only_an_empty_list_is_an_empty_json_result(body):
     rule = RULES["by_id"]["gitlab"]
