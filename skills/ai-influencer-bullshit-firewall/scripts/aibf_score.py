@@ -4,7 +4,7 @@ Every number of the scale lives here: the cap, the five named parts, the verdict
 floors. The engine, the cross-examination, the report and the docs read them from this module, so
 the scale cannot drift between files.
 
-    level = min(999, A + B + C + D + E)
+    level = min(999, A + B + C + D + E + F)
 
     A  bait phrasing in the post            up to 150
     B  source: no repository found           300
@@ -12,6 +12,11 @@ the scale cannot drift between files.
     C  code signals of the best match        up to 500  (5 x audit code risk, risk 0..100)
     D  provenance of the best match          up to 150
     E  reputation of the posting account     up to 149
+    F  claim checks                          up to 150  (0 unless the post brags about a benchmark or the code is a
+                                                         thin wrapper behind a claim of its own AI; see claim_points)
+
+Part F is zero whenever there is no benchmark brag and no wrapper finding, so a report without either is the
+same as before part F existed.
 
 Verdict bands are fixed points: OVERSOLD from 350, BULLSHIT from 650. Two floors override the
 sum: a malware finding lifts the level to at least 900, a blocklist hit sets it to 999.
@@ -39,6 +44,16 @@ CODE_PER_RISK = 5      # C: points per point of audit code risk
 CODE_MAX = 500         # C
 PROVENANCE_MAX = 150   # D
 REPUTATION_MAX = 149   # E
+
+# F: claim checks. Benchmark brags (CLAIM_BENCH_MAX) and a wrapper that claims its own AI (CLAIM_WRAPPER_MAX) add up
+# to at most CLAIM_MAX.
+CLAIM_BENCH_MAX = 100
+CLAIM_WRAPPER_MAX = 100
+CLAIM_MAX = 150
+BENCH_UNCHECKED_EACH = 25   # a brag that only the author states and that nobody has reproduced
+BENCH_UNCHECKED_MAX = 50    # all unchecked brags together
+WRAPPER_THIN_POINTS = 80    # THIN_WRAPPER behind a claim of its own AI
+WRAPPER_PLUS_POINTS = 50    # WRAPPER_PLUS behind a claim of its own AI
 
 OVERSOLD_AT = 350
 BULLSHIT_AT = 650
@@ -94,6 +109,32 @@ def provenance_points(points: int) -> int:
 
 def reputation_points(points: int) -> int:
     return max(0, min(REPUTATION_MAX, int(points or 0)))
+
+
+def bench_points(unchecked: int = 0, shbf_levels=()) -> int:
+    """Benchmark brags, 0..CLAIM_BENCH_MAX. Every brag that only the author states (unchecked: no sister tool, or its
+    answer was invalid, timed out or blocked) adds BENCH_UNCHECKED_EACH, at most BENCH_UNCHECKED_MAX. A brag the sister
+    tool SHBF settled adds round(100 x its level / 999); with several settled brags the worst one counts."""
+    pts = min(BENCH_UNCHECKED_MAX, BENCH_UNCHECKED_EACH * max(0, int(unchecked or 0)))
+    levels = [clamp(x) for x in (shbf_levels or ())]
+    if levels:
+        pts += round(CLAIM_BENCH_MAX * max(levels) / LEVEL_MAX)
+    return max(0, min(CLAIM_BENCH_MAX, pts))
+
+
+def wrapper_points(wrapper_class: str | None, mismatch: bool = False) -> int:
+    """A wrapper is a legal shape of product and earns nothing by itself. Points only for WRAPPER_CLAIM_MISMATCH: a thin
+    wrapper (80) or a wrapper plus something real (50) whose marketing claims its own AI. OWN_MODEL and UNKNOWN: 0."""
+    if not mismatch:
+        return 0
+    return {"THIN_WRAPPER": WRAPPER_THIN_POINTS, "WRAPPER_PLUS": WRAPPER_PLUS_POINTS}.get(wrapper_class or "", 0)
+
+
+def claim_points(bench: int = 0, wrapper: int = 0) -> int:
+    """Part F: benchmark brags plus wrapper mismatch, each within its own cap, together at most CLAIM_MAX."""
+    b = max(0, min(CLAIM_BENCH_MAX, int(bench or 0)))
+    w = max(0, min(CLAIM_WRAPPER_MAX, int(wrapper or 0)))
+    return min(CLAIM_MAX, b + w)
 
 
 def _files(categories: dict, key: str) -> set[str]:
@@ -179,7 +220,8 @@ def band(level: int) -> str | None:
 def scale() -> dict:
     """The scale as data, for report.json, the MCP server and the docs."""
     return {"max": LEVEL_MAX, "parts": {"bait": BAIT_MAX, "source_none": SOURCE_NONE, "source_inferred": SOURCE_INFERRED,
-                                        "code": CODE_MAX, "provenance": PROVENANCE_MAX, "reputation": REPUTATION_MAX},
+                                        "code": CODE_MAX, "provenance": PROVENANCE_MAX, "reputation": REPUTATION_MAX,
+                                        "claims": CLAIM_MAX},
             "bands": {"OVERSOLD": OVERSOLD_AT, "BULLSHIT": BULLSHIT_AT},
             "floors": {"malware": FLOOR_MALWARE, "blocklist": FLOOR_BLOCKLIST}}
 
