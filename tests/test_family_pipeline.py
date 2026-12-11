@@ -2,7 +2,9 @@
 
 Offline. SHBF is a fake script in a temporary folder. The pinned hashes below were taken from the code as it was before part F
 existed (commit 5c7faf8): a post without a benchmark brag and a repository without a wrapper finding give the same report.md
-and the same report.json (apart from the new "family" key) byte for byte."""
+and the same report.json (apart from the new "family" key) byte for byte. The report files are written with "\n" line ends on every
+system, so the markdown pins are the sha256 of that text: the code of 5c7faf8, run on a system that writes "\r\n", gave the same
+bytes except for the line ends, and the same pins once those are taken back to "\n"."""
 import hashlib
 import importlib.util
 import json
@@ -22,16 +24,16 @@ SCRIPTS = ROOT / "skills" / "ai-influencer-bullshit-firewall" / "scripts"
 
 PLAIN_POSTS = [
     ("Comment AI and I'll DM you the link. This changes everything.", 425, "OVERSOLD",
-     "9db270f79a373741bbbf070c158653bd44d614fa59c0f1139bfd2abe434957cf", "3d0a464ddcaccbb4691a7295ee8b15f13431295126abdad7221ebb317362ea89"),
+     "188084b444849c5daac29326c8bbb57ac1dece9fb93cdc019183225654a7934c", "3d0a464ddcaccbb4691a7295ee8b15f13431295126abdad7221ebb317362ea89"),
     ("Stop paying for animation tools. Comment MOTION and I'll send you the guide. 99% of developers will RIP. in 5 minutes. thread", 450, "OVERSOLD",
-     "766761f09a5ee777890a675dc83fa6a0e01e308d79eba27bdab6275b7cd52db2", "df98c973d993be7e009a3aa2c94227444876682cbad4f6bfe5dc6cd5d394c4f4"),
+     "4bcc14855dc5e814fcd7cd5db1675b7e17912e0f6c9dbb0ad3ca53c00932626f", "df98c973d993be7e009a3aa2c94227444876682cbad4f6bfe5dc6cd5d394c4f4"),
     ("A plain note about a tool I tried yesterday. Nothing else.", 300, "UNVERIFIABLE",
-     "b67204f9c4178a1c1838955bc72d288982edd9c1383e8ae21d02b5e8dc2342af", "50694b2862bc92b66dc036dbebb0f97db863c6fbe00cfa712024bb82661bd661"),
+     "2e6df78b808f3aa722f2f49666b3bc2e3711e1074fe7c640597dbfe422cf0a97", "50694b2862bc92b66dc036dbebb0f97db863c6fbe00cfa712024bb82661bd661"),
 ]
 BAIT = "Comment AI and I will DM you the link. Repo: github.com/acme-fictional/x"
 EXISTS = {"repo": "acme-fictional/x", "exists": True, "state": "exists", "license": "MIT", "created": "2020-01-01", "pushed": "2026-11-01",
           "stars": 50, "forks": 10, "fork": False, "archived": False, "contributors": 4, "owner": {"login": "acme-fictional", "created": "2015-01-01"}}
-CLEAN_REPO_PIN = ("100", "LIKELY REAL (check the evidence)", "ABSORB", "5e068110c294f50a05ab8d3637253e4d34aec92dce8351ad8cade3bba58f6498",
+CLEAN_REPO_PIN = ("100", "LIKELY REAL (check the evidence)", "ABSORB", "3311383f97e1bdd57d1ede625b985e64dd12df52e322adf8f034c63aadd27f27",
                   "a1606f7f22cb548b951216160ebb33647bbf267370eb974218635b8d2bb44044")
 OK_ANSWER = {"schema": "bf.verdict/1", "firewall": "shbf", "version": "0.1.0", "level": 600, "max": 999, "label": "BULLSHIT",
              "status": "OK", "parts": [], "findings": [], "signals": [], "limits": []}
@@ -103,6 +105,13 @@ def test_a_clean_repository_is_byte_for_byte_what_it_was_before_part_f(aibf, T, 
     got = (str(r["bullshit_level"]), r["verdict"], r["action"], *_digest(tmp_path / "o"))
     assert got == CLEAN_REPO_PIN
     assert "claim_checks" not in r and "Claim checks" not in (tmp_path / "o" / "report.md").read_text(encoding="utf-8")
+
+
+def test_the_report_files_have_unix_line_ends_on_every_system(T, tmp_path):
+    T.pipeline([PLAIN_POSTS[0][0]], offline=True, out_dir=tmp_path / "o")
+    for name in ("report.md", "report.json"):
+        raw = (tmp_path / "o" / name).read_bytes()
+        assert b"\n" in raw and b"\r" not in raw, name
 
 
 def test_the_family_block_is_in_report_json_and_not_in_the_markdown(T, tmp_path):

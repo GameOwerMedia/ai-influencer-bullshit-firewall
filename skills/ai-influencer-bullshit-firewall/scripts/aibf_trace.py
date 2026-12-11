@@ -2698,8 +2698,8 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
     if cross_exam:
         cross_exam_stage(report, d, sources, clues, m["candidates"], audit, quarantine_path, cross_exam, rebuttal)
     report["family"] = E._sibling("family").family_block(report)
-    (d / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    (d / "report.md").write_text(render_markdown(report), encoding="utf-8")
+    (d / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
+    (d / "report.md").write_text(render_markdown(report), encoding="utf-8", newline="\n")
     return report
 
 
@@ -2733,10 +2733,10 @@ def cross_exam_stage(report: dict, d: Path, sources: dict, clues: list, candidat
         report["cross_exam"] = X.skipped_result("the post could not be read, so there is no evidence to judge")
         return
     evidence = X.build_evidence(report, sources, clues, candidates, audit, _readme_excerpt(quarantine_path))
-    (d / "evidence.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
+    (d / "evidence.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
     if mode == "host":
         pack = X.build_pack(evidence)
-        (d / "judge_pack.json").write_text(json.dumps(pack, ensure_ascii=False, indent=2), encoding="utf-8")
+        (d / "judge_pack.json").write_text(json.dumps(pack, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
         report["cross_exam"] = {"status": "HOST_PACK", "pack": (d / "judge_pack.json").as_posix(), "how_to": pack["how_to"]}
         return
     try:
@@ -3002,8 +3002,8 @@ def attach_answer_gate(r: dict, args) -> None:
                         "mode": "remove" if getattr(args, "note_strict", False) else "mark"}
     d = Path(r["dir"])
     r["family"] = E._sibling("family").family_block(r)
-    (d / "report.json").write_text(json.dumps(r, ensure_ascii=False, indent=2), encoding="utf-8")
-    (d / "report.md").write_text(render_markdown(r), encoding="utf-8")
+    (d / "report.json").write_text(json.dumps(r, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
+    (d / "report.md").write_text(render_markdown(r), encoding="utf-8", newline="\n")
 
 
 def cmd_cross_exam(args):
@@ -3017,7 +3017,7 @@ def cmd_cross_exam(args):
         raise SystemExit(f"{d}: needs evidence.json and report.json; run aibf check <url> --cross-exam first")
     if args.pack:
         pack = X.build_pack(evidence)
-        (d / "judge_pack.json").write_text(json.dumps(pack, ensure_ascii=False, indent=2), encoding="utf-8")
+        (d / "judge_pack.json").write_text(json.dumps(pack, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
         print((d / "judge_pack.json").as_posix())
         return
     def judge(slot: str, file: str | None, family: str | None, reb: str | None):
@@ -3039,12 +3039,12 @@ def cmd_cross_exam(args):
         raise SystemExit(f"cross-examination refused: {e}")
     prompts = ce.get("rebuttal", {}).pop("host_prompts", {})
     for slot, pr in prompts.items():
-        (d / f"rebuttal_pack_{slot}.json").write_text(json.dumps(pr, ensure_ascii=False, indent=2), encoding="utf-8")
+        (d / f"rebuttal_pack_{slot}.json").write_text(json.dumps(pr, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
         ce["rebuttal"].setdefault("host_packs", {})[slot] = (d / f"rebuttal_pack_{slot}.json").as_posix()
     report["cross_exam"] = ce
     report["family"] = E._sibling("family").family_block(report)
-    (d / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    (d / "report.md").write_text(render_markdown(report), encoding="utf-8")
+    (d / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
+    (d / "report.md").write_text(render_markdown(report), encoding="utf-8", newline="\n")
     print(chr(10).join(X.render_markdown(ce)))
 
 
