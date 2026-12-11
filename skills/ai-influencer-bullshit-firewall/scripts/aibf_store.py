@@ -214,6 +214,31 @@ def find_verbatim(text: str, span: str) -> tuple[int, int] | None:
     return None
 
 
+# --------------------------------------------------------------------------- independent origins
+
+
+def origin_roots(cluster_of: dict, publisher_of) -> dict:
+    """One origin id per source: {source id: root source id}. ``cluster_of`` maps a source id to the id of its cluster and
+    ``publisher_of(sid)`` gives its publisher. Sources of one cluster are one origin and so are sources of one publisher, and
+    the two ties chain: a second page of a publisher and a copy of the first page on another site are one origin, not two.
+    The research report and the answer gate both count independence with this one function."""
+    parent = {sid: sid for sid in cluster_of}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    first_with: dict[tuple, str] = {}
+    for sid in cluster_of:
+        for tie in (("cluster", cluster_of[sid]), ("publisher", publisher_of(sid) or sid)):
+            if tie in first_with:
+                parent[find(sid)] = find(first_with[tie])
+            else:
+                first_with[tie] = sid
+    return {sid: find(sid) for sid in cluster_of}
+
+
 # --------------------------------------------------------------------------- file helpers
 
 

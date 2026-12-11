@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import difflib
+from fractions import Fraction
 import json
 import re
 import sys
@@ -819,6 +820,26 @@ def _scoped(text: str, lang: str) -> tuple[set[str], set[str]]:
     return neg_s, aff_s
 
 
+def number_characters(text: str) -> list[str]:
+    """Number characters that are not digits: vulgar fractions (a half, three quarters), circled and other numerals. A superscript
+    or subscript that is only a unit or a formula index (m², CO₂) does not count: it follows a letter."""
+    return [ch for i, ch in enumerate(text) if unicodedata.category(ch) == "No" and not (i and text[i - 1].isalpha())]
+
+
+def _number_character_in(ch: str, span_text: str, span_quantities: list[dict]) -> bool:
+    """The span carries the same number as a sentence's number character: the character itself, its plain fraction ("1/2") or a
+    number of the same value."""
+    if ch in span_text:
+        return True
+    value = unicodedata.numeric(ch, None)
+    if value is None:
+        return False
+    frac = Fraction(value).limit_denominator(1000)
+    if str(frac) in span_text:
+        return True
+    return any(abs(v - value) < 1e-9 for pq in span_quantities if pq["dim"] == "n" for v, _h in pq["cands"])
+
+
 def extract_anchors(sentence_text: str, lang: str) -> dict:
     """Everything the gate holds the sentence to: numbers, dates, years, times, names, quotes, negations."""
     text = sentence_text
@@ -837,7 +858,7 @@ def extract_anchors(sentence_text: str, lang: str) -> dict:
     quotes = [normalize(m.group(1)) for m in _QUOTED.finditer(text)]
     return {"dates": [d for d in dates if not d.get("year_only")],
             "years": [d for d in dates if d.get("year_only")], "times": times,
-            "quantities": quants, "names": extract_names(text), "negations": negation_tokens(text, lang),
+            "quantities": quants, "number_chars": number_characters(text), "names": extract_names(text), "negations": negation_tokens(text, lang),
             "quotes": quotes}
 
 
@@ -873,6 +894,9 @@ def check_anchors(sent_text: str, span_text: str, lang: str, min_overlap: float 
                             hit = True
         if not hit:
             why.append(f"number {q['raw'].strip()!r} is not in the span")
+    for ch in sa["number_chars"]:
+        if not _number_character_in(ch, span_text, pa["quantities"]):
+            why.append(f"number {ch!r} is not in the span")
     for d in sa["dates"]:
         if not date_covered(d, pa["dates"], span_year_set):
             why.append(f"date {d['raw'].strip()!r} is not in the span")
@@ -914,7 +938,7 @@ def check_anchors(sent_text: str, span_text: str, lang: str, min_overlap: float 
             if missing:
                 why.append("negation scope does not match the span for: " + ", ".join(sorted(missing)[:4]))
     # on-topic check
-    has_digits = bool(sa["quantities"] or sa["dates"] or sa["years"] or sa["times"])
+    has_digits = bool(sa["quantities"] or sa["dates"] or sa["years"] or sa["times"] or sa["number_chars"])
     if min_overlap > 0 and not why and not has_digits:
         ss = _stems(sent_text)
         ps = _stems(span_text)
@@ -980,6 +1004,7 @@ class Context:
         self.evidence = {e["id"]: e for e in store.evidence()}
         self.clusters = store.clusters()
         self.cluster_of = {m: c for c in self.clusters for m in c["members"]}
+        self.origin_of: dict[str, str] = {}              # filled on first use: source id -> independent origin (aibf_store.origin_roots)
         self.plan = store.plan()["subquestions"]
         self._text: dict[str, str | Exception] = {}
         self._meta: dict[str, dict] = {}
@@ -989,6 +1014,18 @@ class Context:
         if sid not in self._meta:
             self._meta[sid] = self.store.source_meta(sid)
         return self._meta[sid]
+
+    def origins(self) -> dict[str, str]:
+        """Source id -> the origin it belongs to. Sources of one cluster or of one publisher are one origin, and the ties chain
+        (the rule the research gap report uses)."""
+        if not self.origin_of and self.cluster_of:
+            def publisher_of(sid):
+                try:
+                    return self.source_meta(sid).get("publisher") or sid
+                except StoreError:
+                    return sid
+            self.origin_of = aibf_store.origin_roots({sid: c["id"] for sid, c in self.cluster_of.items()}, publisher_of)
+        return self.origin_of
 
     def source_text(self, sid) -> str:
         if sid not in self._text:
@@ -1058,11 +1095,13 @@ def evaluate_sentence(ctx: Context, unit: dict, idx: int, lang: str, strict_unta
     words = re.findall(r"\w+", clean, re.UNICODE)
     lang_s = detect_lang(clean) if lang == "auto" else lang
     anchors = extract_anchors(clean, lang_s)
-    has_digit_anchor = bool(anchors["quantities"] or anchors["dates"] or anchors["years"] or anchors["times"])
+    has_digit_anchor = bool(anchors["quantities"] or anchors["dates"] or anchors["years"] or anchors["times"] or anchors["number_chars"])
     has_name = bool(anchors["names"])
     if _ABSTAIN.search(clean) and not cites and not bad and not has_digit_anchor and not has_name:
         return dict(res, label="NON-FACTUAL", reason="abstention line", checked=False)
-    if len(words) < 3 and not cites and not bad and not has_digit_anchor and not has_name:
+    # a short declarative sentence ("Inflation fell.") is a claim like a longer one when every untagged sentence has to be backed
+    short_claim = strict_untagged and len(words) >= 2 and clean.rstrip().endswith((".", "!", "…"))
+    if len(words) < 3 and not short_claim and not cites and not bad and not has_digit_anchor and not has_name:
         return dict(res, label="NON-FACTUAL", reason="too short to be a claim", checked=False)
     if tag and not has_digit_anchor:
         return dict(res, label="NON-FACTUAL", reason=f"tagged {tag}", checked=False)
@@ -1125,11 +1164,11 @@ def evaluate_sentence(ctx: Context, unit: dict, idx: int, lang: str, strict_unta
                 failed.append(("G7", f"phrased as current but the source is {status}"))
     # G6
     clusters = sorted({ctx.cluster_of[c["source"]]["id"] for c in supporting if c["source"] in ctx.cluster_of})
-    pubs = {ctx.source_meta(c["source"]).get("publisher") or c["source"] for c in supporting}
+    origins = {ctx.origins()[c["source"]] for c in supporting if c["source"] in ctx.cluster_of}
     res["clusters"] = clusters
     res["primary"] = any(ctx.source_meta(c["source"]).get("kind") == "primary" for c in supporting)
     res["subqs"] = sorted({c["subq"] for c in good if c.get("subq")})
-    res["anchors"] = {"numbers": [q["raw"].strip() for q in anchors["quantities"]],
+    res["anchors"] = {"numbers": [q["raw"].strip() for q in anchors["quantities"]] + anchors["number_chars"],
                       "dates": [d["raw"].strip() for d in anchors["dates"]] + [str(d["cands"][0][0]) for d in anchors["years"]],
                       "names": anchors["names"], "negations": anchors["negations"], "quotes": len(anchors["quotes"])}
     res["citations"] = [{k: v for k, v in c.items() if k not in ("span_text", "flagged")} for c in resolved]
@@ -1139,9 +1178,10 @@ def evaluate_sentence(ctx: Context, unit: dict, idx: int, lang: str, strict_unta
         res.update(label="UNSUPPORTED", gate=first[0], reason="; ".join(r for g, r in failed if g == first[0])[:400])
         res["all_reasons"] = [f"{g}: {r}" for g, r in failed][:10]
         return res
-    if len(clusters) < 2 or len(pubs) < 2:
+    if len(origins) < 2:
         res.update(label="SINGLE-SOURCE", gate="G6",
-                   reason="one independent cluster behind the sentence" + (" (a primary source)" if res["primary"] else ""))
+                   reason="one independent " + ("cluster" if len(clusters) < 2 else "origin (the sources share a publisher or one is a copy of the other)")
+                   + " behind the sentence" + (" (a primary source)" if res["primary"] else ""))
         res["failed_gates"] = ["G6"]
     else:
         res["label"] = "SUPPORTED-BY-SPAN"

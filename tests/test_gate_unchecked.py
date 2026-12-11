@@ -128,3 +128,45 @@ def test_the_command_runs_with_the_switch_and_the_json_summary_has_the_count(run
     assert C.gate_main(["check", "--run", str(run.root), "--report", str(rep), "--strict-untagged"]) == 0
     strict = json.loads(capsys.readouterr().out)
     assert strict["header"]["unchecked_untagged"] == 0 and strict["header"]["labels"]["UNSUPPORTED"] == 11
+
+
+def test_a_sentence_with_a_fraction_or_another_number_character_is_factual_like_any_number(run):
+    uncited = ["Of the 40 staff ½ left the harbour office.", "Only ¾ of the pier was repaired.", "Ferry ③ was late again."]
+    out = G.run_gate(run, report(CITED, *uncited), "mark")
+    rows = by_text(out)
+    for s in uncited:
+        assert rows[s]["label"] == "UNSUPPORTED" and rows[s]["gate"] == "G2" and rows[s]["checked"] is True, (s, rows[s])
+    assert out["header"]["unchecked_untagged"] == 0
+    assert "½" in rows[uncited[0]]["anchors"]["numbers"]
+
+
+def test_a_number_character_must_be_in_the_cited_span(run):
+    story = "A third of the harbour staff left in autumn, ½ of the pier crew stayed, and the committee met a week later. " * 2
+    cr.Engine(run, http_get=None).add_text("https://bridge.example/staff", story)
+    eng = cr.Engine(run, http_get=None)
+    half = eng.add_evidence("S2", "staff", "½ of the pier crew stayed", None)
+    quarter = eng.add_evidence("S2", "staff", "the committee met a week later", None)
+    ok = by_text(G.run_gate(run, report(f"Only ½ of the pier crew stayed. [S2:{half['id']}]"), "mark"))
+    assert next(iter(ok.values()))["label"] == "SINGLE-SOURCE"         # the span carries the same number: only the independence is missing
+    bad = by_text(G.run_gate(run, report(f"The committee met ¾ of a week later. [S2:{quarter['id']}]"), "mark"))
+    row = next(iter(bad.values()))
+    assert row["label"] == "UNSUPPORTED" and row["gate"] == "G5" and "¾" in row["reason"], row
+
+
+def test_a_unit_superscript_or_subscript_after_a_letter_is_not_a_number_character():
+    assert G.number_characters("The pier covers 100 m\u00b2 and CO\u2082 rose.") == []
+    assert G.number_characters("Only \u00bd and 1\u00bd and \u2462 remain.") == ["\u00bd", "\u00bd", "\u2462"]
+
+
+SHORT = ["Inflation fell.", "Prices rose.", "The bridge collapsed."]
+
+
+def test_short_declarative_sentences_stay_non_factual_by_default_and_are_unsupported_when_strict(run):
+    out = G.run_gate(run, report(CITED, *SHORT), "mark")
+    rows = by_text(out)
+    assert rows["Prices rose."]["reason"] == "too short to be a claim" and rows["Prices rose."]["checked"] is False
+    strict = by_text(G.run_gate(run, report(CITED, *SHORT, "Why?", "No.", "[opinion] Prices rose."), "mark", strict_untagged=True))
+    for s in SHORT:
+        assert strict[s]["label"] == "UNSUPPORTED" and strict[s]["gate"] == "G2" and strict[s]["checked"] is True, s
+    assert strict["Why?"]["label"] == "NON-FACTUAL" and strict["No."]["label"] == "NON-FACTUAL"
+    assert strict["[opinion] Prices rose."]["reason"] == "tagged opinion"

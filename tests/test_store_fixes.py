@@ -495,3 +495,38 @@ def test_en_and_em_dash_still_separate_words(dash):
     t = f"the pier{dash}which was repaired{dash}reopened in spring"
     assert S.find_verbatim(t, "which was repaired") is not None
     assert S.find_verbatim(t, "reopened in spring") is not None
+
+
+# ------------------------------------------------------------------ the answer gate counts independence as the gap report does
+
+def _gate_run(tmp_path, pages):
+    plan = {"subquestions": [{"id": "Q1", "question": "What happened?", "needs_primary": False}]}
+    st, eng = _fetch_engine(tmp_path, pages, plan)
+    for u in pages:
+        eng.fetch(u)
+    return st, eng
+
+
+def test_the_gate_does_not_count_a_publisher_and_a_copy_of_its_other_page_as_two_sources(tmp_path):
+    G = _load("aibf_gate")
+    story_one = "The ferry committee met on a cold morning to discuss timetables, pier repairs and winter staffing for the coming year. " * 2
+    story_two = "A completely different report describes orchard harvests, apple crates, cider presses and the autumn market in the valley. " * 2
+    st, eng = _gate_run(tmp_path, {"https://example.com/one": _page(story_one), "https://example.com/two": _page(story_two),
+                                   "https://copy.example/one": _page(story_one)})
+    e2 = eng.add_evidence("S2", "orchards", "describes orchard harvests, apple crates", "Q1")
+    e3 = eng.add_evidence("S3", "ferry", "The ferry committee met on a cold morning", "Q1")
+    assert len(st.clusters()) == 2                               # the clusters are not changed by this: the copy stays with its page
+    out = G.run_gate(st, f"The ferry committee met on a cold morning and the report describes orchard harvests. [S2:{e2['id']}] [S3:{e3['id']}]")
+    sent = out["sentences"][0]
+    assert sent["label"] == "SINGLE-SOURCE" and "origin" in sent["reason"], sent
+
+
+def test_the_gate_still_accepts_two_independent_outlets(tmp_path):
+    G = _load("aibf_gate")
+    story_one = "The ferry committee met on a cold morning to discuss timetables, pier repairs and winter staffing for the coming year. " * 2
+    story_two = "A completely different report describes orchard harvests, apple crates, cider presses and the autumn market in the valley. " * 2
+    st, eng = _gate_run(tmp_path, {"https://example.com/one": _page(story_one), "https://other.example/two": _page(story_two)})
+    e1 = eng.add_evidence("S1", "ferry", "The ferry committee met on a cold morning", "Q1")
+    e2 = eng.add_evidence("S2", "orchards", "describes orchard harvests, apple crates", "Q1")
+    out = G.run_gate(st, f"The ferry committee met on a cold morning and the report describes orchard harvests. [S1:{e1['id']}] [S2:{e2['id']}]")
+    assert out["sentences"][0]["label"] == "SUPPORTED-BY-SPAN", out["sentences"][0]

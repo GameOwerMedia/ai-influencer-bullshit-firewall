@@ -1457,31 +1457,18 @@ class Engine:
         ev = self.store.evidence()
         clusters = self.store.clusters()
         cluster_of = {m: c for c in clusters for m in c["members"]}
-        # Sources of one cluster are one origin and so are sources of one publisher, and the two ties chain: a copy of a page
-        # of publisher A on another site is still A. Independent origins are the connected components among all sources.
-        parent = {sid: sid for sid in cluster_of}
-
-        def find(x):
-            while parent[x] != x:
-                parent[x] = parent[parent[x]]
-                x = parent[x]
-            return x
-        first_with: dict[tuple, str] = {}
-        for sid in cluster_of:
+        # Independent origins are counted by the one rule the answer gate uses too (aibf_store.origin_roots).
+        def publisher_of(sid):
             try:
-                pub = self.store.source_meta(sid).get("publisher") or sid
+                return self.store.source_meta(sid).get("publisher") or sid
             except StoreError:
-                pub = sid
-            for tie in (("cluster", cluster_of[sid]["id"]), ("publisher", pub)):
-                if tie in first_with:
-                    parent[find(sid)] = find(first_with[tie])
-                else:
-                    first_with[tie] = sid
+                return sid
+        root = aibf_store.origin_roots({sid: c["id"] for sid, c in cluster_of.items()}, publisher_of)
         rows, gaps, covered = [], [], 0
         for s in plan:
             items = [e for e in ev if e.get("subq") == s["id"]]
             cl = {cluster_of[e["source"]]["id"] for e in items if e["source"] in cluster_of}
-            indep = len({find(e["source"]) for e in items if e["source"] in cluster_of})
+            indep = len({root[e["source"]] for e in items if e["source"] in cluster_of})
             primary = any(self.store.source_meta(e["source"]).get("kind") == "primary"
                           for e in items if e["source"] in cluster_of)
             conflicts = sorted({(e["id"], c) for e in items for c in e.get("conflicts_with", [])})

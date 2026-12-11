@@ -261,7 +261,9 @@ class GateRegressionTests(unittest.TestCase):
             e1 = eng.add_evidence(s_b, "c", "Beta orchard revenue was 10 million dollars in 2024.", "Q1")
             e2 = eng.add_evidence(s_blog, "c", "Beta orchard revenue was 10 million dollars in 2024.", "Q1")
             out = aibf_gate.run_gate(st, f"Beta orchard revenue was 10 million dollars in 2024. [{s_b}:{e1['id']}] [{s_blog}:{e2['id']}]")
-            self.assertEqual(out["sentences"][0]["label"], "SUPPORTED-BY-SPAN")
+            # The clusters stay apart (above), but a page of publisher bbc and a copy of another bbc page are one origin for
+            # independence, as the research gap report counts it: two citations are not two independent sources.
+            self.assertEqual(out["sentences"][0]["label"], "SINGLE-SOURCE")
 
     # IP literals stay full addresses in publisher()
     def test_publisher_ip_address(self):
