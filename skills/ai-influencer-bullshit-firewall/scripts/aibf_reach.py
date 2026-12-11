@@ -261,6 +261,16 @@ def _host(url: str) -> str:
         return ""
 
 
+def _moved(final: str, requested: str) -> bool:
+    """True when an answer says it came from another address than the one requested (scheme, host, port, path or query differ):
+    the fetcher followed a redirect by itself."""
+    try:
+        a, b = urllib.parse.urlsplit(final), urllib.parse.urlsplit(requested)
+    except ValueError:
+        return True
+    return (a.scheme.lower(), a.netloc.lower(), a.path or "/", a.query) != (b.scheme.lower(), b.netloc.lower(), b.path or "/", b.query)
+
+
 class _Resp:
     __slots__ = ("status", "headers", "body", "url", "truncated")
 
@@ -838,7 +848,14 @@ class Reach:
             rp = run.robots[origin]
         else:
             robots = f"{origin}/robots.txt"
-            resp = self._get(run, robots, backend="robots", limit=MAX_ROBOTS_BYTES, accept_404=True)
+            # robots.txt is never read through a redirect: a 3xx answer is not followed, and a fetcher that cannot be told to leave
+            # redirects alone shows where it ended up
+            resp = self._get(run, robots, backend="robots", limit=MAX_ROBOTS_BYTES, accept_404=True, follow=False)
+            if resp is not None and (300 <= resp.status < 400 or _moved(resp.url, robots)):
+                run.notes.append("robots.txt answered with a redirect: not followed, assumed disallowed")
+                run.fail(ROBOTS_UNCHECKED, f"robots.txt of {p.netloc} answered with a redirect (HTTP {resp.status}), which is not followed, so its rules "
+                                           "cannot be known; nothing was fetched. The site did not say it disallows this page")
+                return False
             if resp is None:
                 if run.status in (REFUSED_BY_GUARD, RATE_LIMITED, BAD_INPUT):
                     return False                   # a refusal is never read as "allowed"

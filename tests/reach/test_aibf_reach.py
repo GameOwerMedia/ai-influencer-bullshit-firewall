@@ -1660,6 +1660,34 @@ def test_a_robots_txt_that_is_redirected_to_another_host_could_not_be_checked_wh
         assert res["status"] == "ROBOTS_UNCHECKED" and PAGE not in net.urls() and res["content"] == [], answer
 
 
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+@pytest.mark.parametrize("page,robots,target", [
+    ("http://news.example.com/harbour", "http://news.example.com/robots.txt", "https://news.example.com/robots.txt"),            # another scheme
+    ("https://news.example.com/harbour", "https://news.example.com/robots.txt", "https://www.news.example.com/robots.txt"),      # a www. variant
+    ("https://news.example.com/harbour", "https://news.example.com/robots.txt", "https://news.example.com/robots.txt?v=2"),      # the same host
+    ("https://news.example.com/harbour", "https://news.example.com/robots.txt", "https://news.example.com/other/robots.txt"),
+])
+def test_a_robots_txt_is_never_read_through_a_redirect_even_to_the_same_host(status, page, robots, target):
+    net = FakeNet().add(robots, status, b"", {"location": target})
+    net.add(target, 200, "User-agent: *\nAllow: /\n", {"content-type": "text/plain"})
+    net.add(page, 200, fx_bytes("web_article.html"), {"content-type": "text/html"})
+    res = check_envelope(mk(net, http_get_nofollow=net)[0].web(page))
+    assert res["status"] == "ROBOTS_UNCHECKED" and res["content"] == [], res["status"]
+    assert net.urls() == [robots]                                            # the redirect was not followed, and the page was not requested
+
+
+def test_a_fetcher_that_follows_redirects_by_itself_cannot_make_another_address_the_robots_txt_of_this_origin():
+    page = "http://news.example.com/harbour"
+    for final in ("https://news.example.com/robots.txt", "https://www.news.example.com/robots.txt", "http://news.example.com/robots.txt?x=1"):
+        net = FakeNet().add("http://news.example.com/robots.txt", 200, "User-agent: *\nAllow: /\n", {"content-type": "text/plain"}, final_url=final)
+        net.add(page, 200, fx_bytes("web_article.html"), {"content-type": "text/html"})
+        res = check_envelope(mk(net)[0].web(page))
+        assert res["status"] == "ROBOTS_UNCHECKED" and page not in net.urls(), (final, res["status"])
+    ok = FakeNet().add("http://news.example.com/robots.txt", 404, "")
+    ok.add(page, 200, fx_bytes("web_article.html"), {"content-type": "text/html"})
+    assert check_envelope(mk(ok)[0].web(page))["status"] == "OK"                       # an answer from the address that was asked is used as before
+
+
 def test_a_guard_that_cannot_decide_or_fails_does_not_let_a_url_go_to_the_archive():
     class BadHost(Exception):
         code = "BAD_INPUT"

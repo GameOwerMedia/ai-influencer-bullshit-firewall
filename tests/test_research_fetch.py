@@ -185,6 +185,44 @@ def test_a_robots_txt_that_is_redirected_to_the_other_scheme_is_not_the_file_of_
     assert res["code"] == cr.ROBOTS_UNCHECKED, res
 
 
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+@pytest.mark.parametrize("page,target", [
+    ("http://h.example/page", "https://h.example/robots.txt"),
+    ("https://h.example/page", "https://www.h.example/robots.txt"),
+    ("https://h.example/page", "https://h.example/robots.txt?v=2"),
+])
+def test_a_robots_txt_is_never_read_through_a_redirect_even_to_the_same_host(run, status, page, target):
+    class Redirecting(Net):
+        def __init__(self):
+            super().__init__()
+            self.nofollow = self._nofollow
+
+        def _nofollow(self, url):
+            self.requests.append(url)
+            if url.endswith("/robots.txt") and url == page.rsplit("/", 1)[0] + "/robots.txt":
+                return {"status": status, "headers": {"location": target}, "body": b"", "url": url}
+            if url.endswith("/robots.txt"):
+                return {"status": 200, "headers": {}, "body": b"User-agent: *\nAllow: /\n", "url": url}
+            return {"status": 200, "headers": {"content-type": "text/html"}, "body": PAGE, "url": url}
+    net = Redirecting()
+    res = engine(run, net).fetch(page)
+    assert res["code"] == cr.ROBOTS_UNCHECKED and net.page_requests() == [], res
+    assert net.robots_requests() == [page.rsplit("/", 1)[0] + "/robots.txt"]            # the redirect target was never asked
+
+
+def test_a_fetcher_that_follows_a_robots_txt_redirect_by_itself_shows_the_other_address_and_is_not_believed(run):
+    for final in ("https://h.example/robots.txt", "https://www.h.example/robots.txt", "http://h.example/robots.txt?x=1", "http://h.example/a/robots.txt"):
+        class Followed(Net):
+            def __call__(self, url, final=final):
+                self.requests.append(url)
+                if url.endswith("/robots.txt"):
+                    return {"status": 200, "headers": {}, "body": b"User-agent: *\nAllow: /\n", "url": final}
+                return {"status": 200, "headers": {"content-type": "text/html"}, "body": PAGE, "url": url}
+        net = Followed()
+        res = engine(run, net).fetch("http://h.example/page")
+        assert res["code"] == cr.ROBOTS_UNCHECKED and net.page_requests() == [], (final, res)
+
+
 def test_a_robots_txt_that_could_not_be_read_because_the_page_deadline_ran_out_is_not_kept_for_the_origin(run, monkeypatch):
     import time
     monkeypatch.setattr(cr, "PAGE_DEADLINE", 0.05)

@@ -1185,8 +1185,10 @@ class Engine:
         self.store.log_fetch({"url": robots, "outcome": "robots", "reason": f"HTTP {status}"})
         answered = urllib.parse.urlsplit(resp.url)
         answered_by = f"{answered.scheme.lower()}://{answered.netloc.lower()}"
-        if answered_by != f"{scheme.lower()}://{host}":     # the robots.txt of one origin is the answer of that origin, not of the one it points to
-            return ("blocked", ROBOTS_UNCHECKED, f"robots.txt of {scheme}://{host} was redirected to another host or scheme ({answered_by[:80]}), so it "
+        if answered_by != f"{scheme.lower()}://{host}" or (answered.path or "/") != "/robots.txt" or answered.query:
+            # robots.txt is never read through a redirect: the file of one origin is the answer of that origin at that path (a fetcher
+            # that follows redirects by itself shows it here; one that leaves them alone shows a 3xx status, judged below)
+            return ("blocked", ROBOTS_UNCHECKED, f"robots.txt of {scheme}://{host} was redirected to another host, scheme or path ({answered_by[:80]}{answered.path[:40]}), so it "
                     "could not be checked, assumed disallowed; nothing was fetched. The site did not say it disallows this page")
         if status == 429:
             return ("blocked", "RATE_LIMITED", f"robots.txt of {host} answered HTTP 429; nothing was fetched")
