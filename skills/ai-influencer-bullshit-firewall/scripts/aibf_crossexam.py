@@ -414,6 +414,20 @@ def build_evidence(report: dict, post: dict[str, str], clues: list[dict], candid
         "claims": build_claims(post_out, audit is not None),
     }
     flat = {**{"post." + k: v for k, v in post_out.items()}, "readme": untrusted["readme_excerpt"]}
+    cc = report.get("claim_checks")
+    if cc:
+        # What the claim checks (part F) found. The numbers are the engine's; the quoted brags are the post's own words,
+        # so they sit with the untrusted data. A hard fact still wins over a judge.
+        rows = (cc.get("benchmarks") or {}).get("claims") or []
+        wr = cc.get("wrapper") or {}
+        facts["claim_checks"] = {"points": cc.get("points"), "benchmark_brags": len(rows),
+                                 "benchmark_brags_unchecked": sum(1 for r in rows if r.get("status") != "CHECKED"),
+                                 "wrapper_class": wr.get("class"), "wrapper_mismatch": bool(wr.get("mismatch"))}
+        untrusted["claim_checks"] = {"benchmark_brags": [{"span": str(r.get("span"))[:200], "benchmark": r.get("benchmark"),
+                                                          "wording": r.get("wording"), "status": r.get("status")} for r in rows[:12]],
+                                     "wrapper_claim_hits": [{"path": str(h.get("path"))[:120], "line": h.get("line"), "phrase": str(h.get("phrase"))[:60]}
+                                                            for h in (wr.get("claim_hits") or [])[:6]]}
+        flat["claim_checks"] = json.dumps(untrusted["claim_checks"], ensure_ascii=False)
     return {"version": 1, "facts": facts, "untrusted": untrusted, "injection_in_evidence": find_injection(flat)}
 
 

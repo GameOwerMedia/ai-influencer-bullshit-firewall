@@ -1,0 +1,8 @@
+{
+  "name": "acme-fictional-mailwriter",
+  "version": "0.1.0",
+  "description": "Fictional example for the AIBF wrapper check. Not a real project.",
+  "dependencies": {
+    "openai": "^4.0.0"
+  }
+}

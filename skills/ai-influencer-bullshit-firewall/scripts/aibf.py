@@ -19,6 +19,8 @@ Commands:
   ledger add <json-file>    append verdicts (one object or a list) to the ledger
   accounts                  reputation per account, built from the ledger
   doctor                    which optional tools are installed and where state lives
+  benchmarks --text|--file  benchmark brags in a text (offline, extraction only)
+  wrapper <directory>       is a folder a thin wrapper around a provider API, behind a claim of its own AI? (offline)
 
 State lives in $AIBF_HOME, else "home" in local.json next to the skill, else ~/.aibf.
 Project roots for `inventory`: $AIBF_PROJECT_ROOTS (os.pathsep-separated), else
@@ -1820,7 +1822,10 @@ def cmd_doctor(args):
               "claude_dir": claude_dir().as_posix(), "modules": mods, "executables": exes,
               # The audit's YARA rules and typosquatting list; "false" means a copy that lost its aibf_rules folder
               # (the built-in lists are used instead).
-              "rules": {name: (Path(__file__).resolve().parent / "aibf_rules" / name).is_file() for name in ("aibf.yar", "popular.txt")}}
+              "rules": {name: (Path(__file__).resolve().parent / "aibf_rules" / name).is_file()
+                        for name in ("aibf.yar", "popular.txt", "benchmarks.json", "wrapper-signals.json")},
+              # Optional sister tools, called as external programs and only when configured. Nothing is run to find out.
+              "integrations": {"shbf": _sibling("hooks").shbf_status()}}
     print(json.dumps(report, indent=2))
 
 

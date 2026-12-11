@@ -2117,12 +2117,69 @@ def source_status(clues: list[dict], candidates: list[dict], audit_failure: str 
     return None, ""
 
 
+def claim_checks_part(claim_checks: dict | None) -> dict | None:
+    """The named part F ("claim checks") of the level for a claim_checks block, or None when it adds nothing."""
+    if not claim_checks or not claim_checks.get("points"):
+        return None
+    ev = []
+    bench = claim_checks.get("benchmarks") or {}
+    rows = bench.get("claims") or []
+    if rows:
+        unchecked = sum(1 for r in rows if r.get("status") != "CHECKED")
+        ev.append(f"{len(rows)} benchmark brag(s), {unchecked} unchecked ({bench.get('points', 0)} points)")
+        ev += [str(r.get("span"))[:80] for r in rows[:2]]
+    wr = claim_checks.get("wrapper") or {}
+    if wr.get("points"):
+        ev.append(f"{wr.get('class')} behind a claim of own AI: WRAPPER_CLAIM_MISMATCH ({wr['points']} points)")
+    return {"part": "claim checks", "points": int(claim_checks["points"]), "evidence": ev}
+
+
+def claim_stage(post_text: str, quarantine: Path | None, audit: dict | None, mode: str = "auto", offline: bool = False) -> dict | None:
+    """Part F. Benchmark brags in the post (offline extraction; the sister tool SHBF is asked only when configured) and the
+    wrapper check of the audited repository (its files read as text, never run). Returns the claim_checks block, or None
+    when mode is "off" or nothing was found, so a post without a brag and a repository without a wrapper finding give a
+    report that is the same as before part F existed."""
+    if mode == "off":
+        return None
+    H = E._sibling("hooks")
+    W = E._sibling("wrapper")
+    block: dict = {"mode": mode}
+    bench = H.benchmark_block(post_text, mode, offline=offline)
+    bench_pts = 0
+    if bench:
+        unchecked, levels = H.bench_inputs(bench)
+        bench_pts = S.bench_points(unchecked, levels)
+        bench["points"] = bench_pts
+        block["benchmarks"] = bench
+    wrap_pts = 0
+    if quarantine is not None and audit is not None:
+        try:
+            files, notes = W.read_tree(quarantine)
+            res = W.classify(files)
+        except OSError as e:
+            res, notes, files = None, [f"wrapper check skipped: {type(e).__name__}"], {}
+        if res is not None and res["class"] != "UNKNOWN":
+            wrap_pts = S.wrapper_points(res["class"], res["mismatch"])
+            res["points"] = wrap_pts
+            res["files_read"] = len(files)
+            if notes:
+                res["notes"] = notes
+            block["wrapper"] = res
+    if "benchmarks" not in block and "wrapper" not in block:
+        return None
+    block["points"] = S.claim_points(bench_pts, wrap_pts)
+    return block
+
+
 def bullshit_level(post_text: str, clues: list[dict], candidates: list[dict], audit: dict | None, blocked_site: bool,
                    provenance: dict | None = None, reputation: dict | None = None, blocklisted: str | None = None,
-                   audit_failure: str | None = None, search_failure: str | None = None) -> dict:
+                   audit_failure: str | None = None, search_failure: str | None = None,
+                   claim_checks: dict | None = None) -> dict:
     """0..999, a meme scale built from named parts (aibf_score.py) so every point can be explained.
     A post that could not be read is not scored at all (level None, verdict UNREACHABLE): failing to fetch is not
-    evidence about the post. A repository that could not be confirmed adds no points and no REAL verdict: UNVERIFIABLE."""
+    evidence about the post. A repository that could not be confirmed adds no points and no REAL verdict: UNVERIFIABLE.
+    Part F (claim checks) is zero, and absent from the parts, unless the post brags about a benchmark or the code is a
+    thin wrapper behind a claim of its own AI."""
     if blocked_site and not (post_text or "").strip() and not blocklisted:
         return {"bullshit_level": None, "scale_max": LEVEL_MAX, "verdict": "UNREACHABLE",
                 "parts": [{"part": "post could not be read: not scored", "points": 0,
@@ -2160,6 +2217,9 @@ def bullshit_level(post_text: str, clues: list[dict], candidates: list[dict], au
     if reputation and reputation.get("points"):
         parts.append({"part": "reputation of the posting account", "points": S.reputation_points(reputation["points"]),
                       "evidence": [reputation.get("summary") or ""]})
+    f_part = claim_checks_part(claim_checks)
+    if f_part:
+        parts.append(f_part)
     summed = min(S.LEVEL_MAX, LEVEL_MAX, sum(p["points"] for p in parts))
     malware = bool(audit) and not skip_repo_signals and S.is_malware(audit.get("categories"))
     total, floors = S.apply_floors(summed, malware=malware, blocklisted=bool(blocklisted))
@@ -2408,7 +2468,10 @@ def _is_url(s: str) -> bool:
 def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = None, offline: bool = False,
              do_audit: bool = True, out_dir: Path | None = None, stealth: bool = False, screenshots: bool = False,
              shot_interval: float = 2.0, shot_max_seconds: float = 60.0, sandbox: str = "none",
-             cross_exam: str | None = None, rebuttal: bool = True, account: str | None = None, full: bool = False) -> dict:
+             cross_exam: str | None = None, rebuttal: bool = True, account: str | None = None, full: bool = False,
+             claims: str = "auto") -> dict:
+    if claims not in ("auto", "off"):
+        raise ValueError("claims must be auto or off")
     urls = [x for x in inputs if _is_url(x)]
     files = [E.abs_path(x) for x in inputs if not _is_url(x) and Path(x).is_file()]
     texts = [x for x in inputs if not _is_url(x) and not Path(x).is_file()]
@@ -2426,6 +2489,7 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
         if why:
             report.update({"status": "BLOCK", "note": why, **bullshit_level("", [], [], None, False, blocklisted=why)})
             _set_action(report, S.decide_action(report["bullshit_level"], blocklisted=True))
+            report["family"] = E._sibling("family").family_block(report)
             return report
 
     # Reputation (part E). A repeat offender gets the cheap pass: page text and clues only, no clip, frames,
@@ -2596,6 +2660,11 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
     if prov is not None:
         report["provenance"] = prov
 
+    # 7b. claim checks (part F): benchmark brags in the post, and the wrapper check of the audited repository
+    claim_checks = claim_stage(post_text, quarantine_path, audit, claims, offline=offline)
+    if claim_checks:
+        report["claim_checks"] = claim_checks
+
     # 8. level
     rep_part = {"points": rep["points"], "summary": rep["summary"]} if rep and rep["points"] else None
     fail_reasons = list(m.get("search_errors") or [])
@@ -2603,7 +2672,7 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
         fail_reasons.insert(0, "offline: page not fetched")
     search_failure = "; ".join(dict.fromkeys(fail_reasons)) if fail_reasons else None
     lvl = bullshit_level(post_text, clues, m["candidates"], audit, blocked_site, provenance=prov, reputation=rep_part,
-                         audit_failure=audit_failure, search_failure=search_failure)
+                         audit_failure=audit_failure, search_failure=search_failure, claim_checks=claim_checks)
     report.update(lvl)
     if blocked_site and not post_text.strip():
         if offline:
@@ -2624,6 +2693,7 @@ def pipeline(inputs: list[str], browser: str = "auto", caption: str | None = Non
     _set_action(report, action_for(report, audit, facts))
     if cross_exam:
         cross_exam_stage(report, d, sources, clues, m["candidates"], audit, quarantine_path, cross_exam, rebuttal)
+    report["family"] = E._sibling("family").family_block(report)
     (d / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     (d / "report.md").write_text(render_markdown(report), encoding="utf-8")
     return report
@@ -2734,6 +2804,13 @@ def report_flags(r: dict) -> list[str]:
     a = r.get("audit")
     if a and a.get("verdict") and not unconfirmed:
         out.append("AUDIT: " + str(a["verdict"]))
+    cc = r.get("claim_checks") or {}
+    rows = (cc.get("benchmarks") or {}).get("claims") or []
+    if rows:
+        un = sum(1 for x in rows if x.get("status") != "CHECKED")
+        out.append(f"BENCHMARK BRAGS: {len(rows)}" + (f" ({un} UNCHECKED)" if un else ""))
+    if (cc.get("wrapper") or {}).get("mismatch"):
+        out.append("WRAPPER_CLAIM_MISMATCH")
     ce = r.get("cross_exam") or {}
     if ce.get("status") == "OK":
         out.append("CROSS-EXAM: " + ("DISAGREE" if ce.get("disagreements") else "AGREE"))
@@ -2750,6 +2827,32 @@ def closing_stamp(r: dict) -> str:
     if any(x.startswith("bait phrasing") for x in parts):
         return "F*** YOU. HERE'S THE ACTUAL REPO."
     return ""
+
+
+def claim_checks_markdown(cc: dict) -> list[str]:
+    """The "Claim checks" section: only written when a brag or a wrapper finding exists."""
+    L = ["## Claim checks", ""]
+    bench = cc.get("benchmarks") or {}
+    rows = bench.get("claims") or []
+    if rows:
+        shbf = bench.get("shbf") or {}
+        how = ("the sister tool SHBF is not configured, so nothing could be reproduced" if shbf.get("status") == "NOT_CONFIGURED"
+               else "offline mode: the sister tool SHBF is not called" if shbf.get("status") == "OFFLINE"
+               else f"SHBF was asked about {shbf.get('called', 0)} of them")
+        L += [f"Benchmark brags in the post: {len(rows)}; {how}. A number only the author states is OVERSOLD until somebody reproduces it.", "",
+              "| # | Brag | Benchmark | Status | What would settle it |", "|---|---|---|---|---|"]
+        for i, x in enumerate(rows, 1):
+            st = x.get("status")
+            if st == "CHECKED":
+                st = f"CHECKED by SHBF (level {x.get('shbf_level')})"
+            else:
+                st = "UNCHECKED" + (f" ({x['reason']})" if x.get("reason") and x.get("reason") != "NOT_CONFIGURED" else "")
+            L.append(f"| {i} | {str(x.get('span'))[:120]} | {x.get('benchmark') or '-'} | {st} | {str(x.get('would_settle') or '')[:160]} |")
+        L.append("")
+    wr = cc.get("wrapper")
+    if wr:
+        L += E._sibling("wrapper").render(wr, wr.get("notes")) + [""]
+    return L
 
 
 def render_markdown(r: dict) -> str:
@@ -2803,6 +2906,8 @@ def render_markdown(r: dict) -> str:
         for t in a.get("trust_signals") or []:
             L.append(f"- trust: {t['signal']}: {t['detail']}")
         L.append("")
+    if r.get("claim_checks"):
+        L += claim_checks_markdown(r["claim_checks"])
     if r.get("cross_exam"):
         L += E._sibling("crossexam").render_markdown(r["cross_exam"])
     if r.get("answer_gate"):
@@ -2829,6 +2934,9 @@ def _add_common(p):
     p.add_argument("--shot-interval", type=float, default=2.0, help="seconds between element screenshots while the video plays (default 2)")
     p.add_argument("--shot-max-seconds", type=float, default=60.0, help="stop after the video length or this many seconds (default 60)")
     p.add_argument("--no-audit", action="store_true", help="skip the quarantine audit of the best match")
+    p.add_argument("--claims", choices=("auto", "off"), default="auto",
+                   help="claim checks (part F): auto extracts benchmark brags from the post and checks the audited repository for a wrapper behind a claim of its own AI; "
+                        "the sister tool SHBF is asked only when it is configured (AIBF_SHBF). off skips both")
     p.add_argument("--sandbox", choices=("none", "docker"), default="none",
                    help="docker: run the quarantine analysis in a container with --network none --read-only --cap-drop ALL")
     p.add_argument("--cross-exam", nargs="?", const="auto", choices=("auto", "host"), dest="cross_exam",
@@ -2855,7 +2963,8 @@ def cmd_check(args):
     r = pipeline(inputs, args.browser, args.caption, args.offline, not args.no_audit, Path(args.out) if args.out else None, stealth=args.stealth,
                  screenshots=args.screenshots, shot_interval=args.shot_interval, shot_max_seconds=args.shot_max_seconds,
                  sandbox=args.sandbox, cross_exam=args.cross_exam, rebuttal=not args.no_rebuttal,
-                 account=getattr(args, "account", None), full=getattr(args, "full", False))
+                 account=getattr(args, "account", None), full=getattr(args, "full", False),
+                 claims=getattr(args, "claims", "auto"))
     if getattr(args, "note", None):
         attach_answer_gate(r, args)
     if getattr(args, "record", False) and r.get("status") in ("OK", "BLOCK"):
@@ -2888,6 +2997,7 @@ def attach_answer_gate(r: dict, args) -> None:
     r["answer_gate"] = {"header": out["header"], "gated_note": out["gated_report"], "entailment_note": out["entailment_note"],
                         "mode": "remove" if getattr(args, "note_strict", False) else "mark"}
     d = Path(r["dir"])
+    r["family"] = E._sibling("family").family_block(r)
     (d / "report.json").write_text(json.dumps(r, ensure_ascii=False, indent=2), encoding="utf-8")
     (d / "report.md").write_text(render_markdown(r), encoding="utf-8")
 
@@ -2928,6 +3038,7 @@ def cmd_cross_exam(args):
         (d / f"rebuttal_pack_{slot}.json").write_text(json.dumps(pr, ensure_ascii=False, indent=2), encoding="utf-8")
         ce["rebuttal"].setdefault("host_packs", {})[slot] = (d / f"rebuttal_pack_{slot}.json").as_posix()
     report["cross_exam"] = ce
+    report["family"] = E._sibling("family").family_block(report)
     (d / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     (d / "report.md").write_text(render_markdown(report), encoding="utf-8")
     print(chr(10).join(X.render_markdown(ce)))
@@ -2992,7 +3103,58 @@ def cmd_deep_audit(args):
     print(json.dumps(out, ensure_ascii=False, indent=2))
 
 
+def benchmarks_result(text: str) -> dict:
+    """Benchmark brags in a text, extraction only: offline, nothing is checked, sent or run."""
+    H = E._sibling("hooks")
+    rows = []
+    for c in H.extract_benchmark_claims(text):
+        rows.append({**c, "status": "UNCHECKED", "would_settle": H.settle_hint(c)})
+    rules = H.load_rules()
+    return {"rules": {"name": "benchmarks", "version": rules.get("version")}, "count": len(rows), "claims": rows,
+            "note": "extraction only: nothing was checked, sent or run; every brag is UNCHECKED until it is reproduced"}
+
+
+def cmd_benchmarks(args):
+    if bool(args.text) == bool(args.file):
+        print("give exactly one of --text and --file", file=sys.stderr)
+        raise SystemExit(2)
+    if args.file:
+        try:
+            text = Path(args.file).read_text(encoding="utf-8", errors="replace")
+        except OSError as e:
+            print(f"cannot read {args.file}: {e.strerror or e}", file=sys.stderr)
+            raise SystemExit(2)
+    else:
+        text = args.text
+    print(json.dumps(benchmarks_result(text), ensure_ascii=False, indent=2))
+
+
+def cmd_wrapper(args):
+    root = Path(args.dir)
+    if not root.is_dir():
+        print(f"not a directory: {root}", file=sys.stderr)
+        raise SystemExit(2)
+    W = E._sibling("wrapper")
+    files, notes = W.read_tree(root)
+    res = W.classify(files)
+    res["files_read"] = len(files)
+    if notes:
+        res["notes"] = notes
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(chr(10).join(W.render(res, notes)))
+
+
 def register(sub):
+    bm = sub.add_parser("benchmarks", help="benchmark brags in a text (offline, extraction only)")
+    bm.add_argument("--text", help="the post text")
+    bm.add_argument("--file", help="a file with the post text")
+    bm.set_defaults(fn=cmd_benchmarks)
+    wp = sub.add_parser("wrapper", help="is a local folder a thin wrapper around a provider API, behind a claim of its own AI? (offline, reads text only)")
+    wp.add_argument("dir")
+    wp.add_argument("--json", action="store_true")
+    wp.set_defaults(fn=cmd_wrapper)
     c = sub.add_parser("check", help="one link in: fetch, clip, frames, OCR, clues, match, audit, BULLSHIT LEVEL")
     c.add_argument("inputs", nargs="*")
     _add_common(c)
@@ -3038,7 +3200,8 @@ def register(sub):
 
 
 KNOWN = {"fetch", "signals", "inventory", "have", "search", "repo", "quarantine", "audit", "ledger", "accounts", "doctor", "bans",
-         "check", "clip", "frames", "shots", "match", "deep-audit", "mcp", "cross-exam", "research", "gate", "handle", "read"}
+         "check", "clip", "frames", "shots", "match", "deep-audit", "mcp", "cross-exam", "research", "gate", "handle", "read",
+         "benchmarks", "wrapper"}
 
 
 def rewrite_argv(argv: list[str]) -> list[str]:

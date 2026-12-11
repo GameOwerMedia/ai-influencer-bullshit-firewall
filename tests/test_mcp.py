@@ -33,8 +33,8 @@ def _result_dict(res):
     return json.loads(res.content[0].text)
 
 
-EXPECTED_TOOLS = ["check_post", "gate_check", "read_public", "research_add_text", "research_evidence", "research_fetch",
-                  "research_gaps", "research_init", "research_plan", "research_read", "research_results", "research_status"]
+EXPECTED_TOOLS = ["benchmarks", "check_post", "gate_check", "read_public", "research_add_text", "research_evidence", "research_fetch",
+                  "research_gaps", "research_init", "research_plan", "research_read", "research_results", "research_status", "wrapper"]
 
 
 def test_mcp_lists_the_check_the_research_steps_the_gate_and_the_readers(aibf):

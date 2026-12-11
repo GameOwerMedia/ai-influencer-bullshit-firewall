@@ -1,7 +1,9 @@
 """AIBF as a stdio MCP server: aibf mcp
 
 check_post(url | text, browser) runs the same one-link pipeline as "aibf <url>" and returns the report as JSON plus
-the markdown report. The research steps (research_init, research_plan, research_results, research_fetch,
+the markdown report, the claim_checks block (benchmark brags, wrapper check) and the family block (bf.verdict/1). The
+offline tools benchmarks(text) and wrapper(files) are the commands `aibf benchmarks` and `aibf wrapper`; wrapper takes
+the TEXT of the files as {path: text}, never a path. The research steps (research_init, research_plan, research_results, research_fetch,
 research_add_text, research_read, research_evidence, research_gaps, research_status), gate_check and read_public are
 the same modules as the commands `aibf research`, `aibf gate` and `aibf read`; run folders live under
 <AIBF home>/research/<name> and are addressed by name only.
@@ -78,7 +80,24 @@ def check_post(url: str | None = None, text: str | None = None, browser: str = "
                              cross_exam="auto" if os.environ.get("AIBF_MCP_CROSS_EXAM", "").strip() == "1" else None)
         markdown = T.render_markdown(report)
     return {"report": report, "markdown": markdown, "bullshit_level": report.get("bullshit_level"),
-            "verdict": report.get("verdict"), "action": report.get("action")}
+            "verdict": report.get("verdict"), "action": report.get("action"),
+            "claim_checks": report.get("claim_checks"), "family": report.get("family")}
+
+
+def benchmarks(text: str) -> dict:
+    """Benchmark brags in a text: offline extraction only. Nothing is checked, sent or run; every brag is UNCHECKED."""
+    if not isinstance(text, str) or not text.strip():
+        return {"error": "text must be a non-empty string"}
+    return _load("aibf_trace").benchmarks_result(text)
+
+
+def wrapper(files: dict) -> dict:
+    """Is this repository a thin wrapper around a provider API, behind a claim of its own AI? files maps a relative path to
+    the TEXT of that file (manifests, source, docs, landing-page copy). No path is taken from the caller and no file is read
+    from the disk: the caller sends the text. Offline."""
+    if not isinstance(files, dict) or not files or not all(isinstance(k, str) and isinstance(v, str) for k, v in files.items()):
+        return {"error": "files must be a non-empty object that maps a path (string) to the text of the file (string)"}
+    return _load("aibf_wrapper").classify(files)
 
 
 RUN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
@@ -246,6 +265,19 @@ def build_server():
                               "two-judge cross-examination; the server operator enables them in the server environment."))
     def _check_post(url: str | None = None, text: str | None = None, browser: str = "auto") -> dict:
         return check_post(url=url, text=text, browser=browser)
+
+    @server.tool(name="benchmarks", description=("Find the benchmark brags in a post text (\"beats X on Y\", \"outperforms\", \"SOTA\", \"#1 on\", \"+N% on\"). "
+                                                 "Offline extraction only: nothing is checked, so every brag is UNCHECKED until somebody reproduces it."))
+    def _benchmarks(text: str) -> dict:
+        return benchmarks(text)
+
+    @server.tool(name="wrapper", description=("Is a repository a thin wrapper around a provider API, and does its marketing claim its own AI? "
+                                              "Send {path: text} for the manifests, source, docs and landing-page copy. Returns class (OWN_MODEL, "
+                                              "THIN_WRAPPER, WRAPPER_PLUS, UNKNOWN), signals with file:line, claim hits and whether there is a "
+                                              "WRAPPER_CLAIM_MISMATCH. A wrapper alone is a legal product shape and is not penalised. Offline; a key-shaped "
+                                              "string is reported by file, never as a value."))
+    def _wrapper(files: dict) -> dict:
+        return wrapper(files)
 
     @server.tool(name="research_init", description="Start a research run (a folder under the AIBF home, addressed by `run`, a short name). The question is stored verbatim.")
     def _research_init(run: str, question: str, language: str = "en") -> dict:

@@ -1,0 +1,3 @@
+NEW: Zeta-7B (a fictional model) just beat GPT-4o on HumanEval and MMLU.
++12% on SWE-bench and #1 on LMArena. State of the art, better than the rest.
+Comment "ZETA" and I'll DM you the link.
