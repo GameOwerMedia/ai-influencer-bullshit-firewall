@@ -1753,6 +1753,20 @@ def test_a_bot_check_sentence_behind_an_unclosed_title_is_a_bot_check_on_a_404_a
     assert mk(web_net(page_status=404, page_body="<html><head><title>Just a moment...</title></head><body></body></html>"))[0].web(PAGE)["status"] == "PLATFORM_BLOCKED"
 
 
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 407, 410, 429, 451, 500])
+@pytest.mark.parametrize("final", ["https://news.example.com/denied", "http://news.example.com/robots.txt", "https://news.example.com:8443/robots.txt",
+                                   "https://news.example.com/robots.txt?x=1"])
+def test_a_robots_txt_answer_that_came_from_another_address_of_the_same_host_is_never_no_rules(status, final):
+    net = FakeNet().add(ROBOTS, status, "", final_url=final)
+    net.add(PAGE, 200, fx_bytes("web_article.html"), {"content-type": "text/html"})
+    res = check_envelope(mk(net)[0].web(PAGE))
+    assert res["status"] == "ROBOTS_UNCHECKED" and PAGE not in net.urls() and res["content"] == [], (status, final, res["status"])
+    for st in (400, 401, 403, 404, 410):                                 # a 4xx from the exact address asked is still "no rules"
+        exact = FakeNet().add(ROBOTS, st, "")
+        exact.add(PAGE, 200, fx_bytes("web_article.html"), {"content-type": "text/html"})
+        assert check_envelope(mk(exact)[0].web(PAGE))["status"] == "OK", st
+
+
 def test_a_script_file_name_or_markup_never_makes_a_404_or_any_other_error_page_a_bot_check():
     body = '<html><head><script src="/static/captcha.js"></script><link href="/px-captcha.css"></head><body><p>No such page</p></body></html>'
     for st, want in ((404, "NOT_FOUND"), (410, "NOT_FOUND"), (403, "PLATFORM_BLOCKED"), (503, "UPSTREAM_BROKEN")):

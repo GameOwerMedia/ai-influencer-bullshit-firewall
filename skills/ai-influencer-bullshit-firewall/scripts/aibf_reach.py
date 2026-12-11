@@ -763,6 +763,8 @@ class Reach:
             att["off_host"] = True
             run.fail(UPSTREAM_BROKEN, f"request to {host} redirected off-host to {final_host}; the response was not used")
             return None
+        if backend == "robots" and not follow and _moved(resp.url, url):
+            return resp                    # a fetcher that follows redirects by itself answered from another address: whatever its status, the caller must see it is not this file's answer
         self._note_rate_limit(run, resp)
         st = resp.status
         if st == 429:
