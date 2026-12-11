@@ -816,7 +816,7 @@ A full verdict report from the skill depends on live posts, the model and the us
 
 This section states what the repository tests, how to reproduce it, and what is not evaluated.
 
-**Test suite.** The suite has 1919 collected tests in 47 modules; `tests/test_mcp.py` is skipped when the optional `mcp` package is absent. On the reference run (Windows, Python 3.14, `mcp` installed) 1909 tests pass and 10 are skipped (4 need a resolver that accepts an unusual address spelling, 2 need permission to create symlinks, 2 are account-check rules whose documented signal is a bare status code, 1 needs a path longer than the system can make, and 1 needs named pipes, which Windows does not have). Of these, `tests/deep` holds 155 (154 passed, 1 skipped) and `tests/reach` 949 (947 passed, 2 skipped). No test uses the network, a model, or the optional media tools. Coverage by area:
+**Test suite.** The suite has 1966 collected tests in 47 modules; `tests/test_mcp.py` is skipped when the optional `mcp` package is absent. On the reference run (Windows, Python 3.14, `mcp` installed) 1956 tests pass and 10 are skipped (4 need a resolver that accepts an unusual address spelling, 2 need permission to create symlinks, 2 are account-check rules whose documented signal is a bare status code, 1 needs a path longer than the system can make, and 1 needs named pipes, which Windows does not have). Of these, `tests/deep` holds 155 (154 passed, 1 skipped) and `tests/reach` 991 (989 passed, 2 skipped). No test uses the network, a model, or the optional media tools. Coverage by area:
 
 | What | How | Command |
 |---|---|---|
